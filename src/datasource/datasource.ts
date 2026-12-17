@@ -1,7 +1,8 @@
 import { CoreApp, DataSourceInstanceSettings, ScopedVars } from '@grafana/data';
 import { DataSourceWithBackend, getTemplateSrv } from '@grafana/runtime';
 
-import { Manifest, MyDataSourceOptions, MyQuery, parseManifest } from './types';
+import { Manifest, parseManifest } from '../shared/manifest';
+import { MyDataSourceOptions, MyQuery } from './types';
 
 export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptions> {
   manifest?: Manifest;

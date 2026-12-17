@@ -81,7 +81,7 @@ type Field struct {
 // Parse decodes a manifest and checks the few things the runtime needs.
 func Parse(raw string) (*Manifest, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil, fmt.Errorf("manifest is empty: add one in the datasource settings")
+		return nil, fmt.Errorf("no manifest: pick a manifest version in this connection's settings (manifests are managed in the Entire app)")
 	}
 	var m Manifest
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {

@@ -137,6 +137,8 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	switch auth {
 	case "basic":
 		req.SetBasicAuth(v.settings.Username, v.settings.Password)
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+v.settings.Token)
 	case "apiKey":
 		if !strings.EqualFold(m.Auth.APIKey.In, "query") {
 			req.Header.Set(apiKeyName(m), v.settings.APIKey)

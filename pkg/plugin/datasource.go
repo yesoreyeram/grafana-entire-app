@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -93,21 +95,27 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
 	frame.RefID = q.RefID
-	frame.SetMeta(&data.FrameMeta{ExecutedQueryString: req.Method + " " + redact(req)})
+	frame.SetMeta(&data.FrameMeta{
+		ExecutedQueryString: req.Method + " " + d.redact(req.URL.String()),
+		Custom:              map[string]any{"manifest": d.settings.ManifestRef},
+	})
 	return backend.DataResponse{Frames: data.Frames{frame}}
 }
 
-// redact hides an API key sent as a query parameter from the query inspector.
-func redact(req *http.Request) string {
-	u := *req.URL
-	q := u.Query()
-	for k := range q {
-		if k == "api_key" || k == "apikey" || k == "key" || k == "token" {
-			q.Set(k, "***")
+// redact hides secrets (API keys, tokens, secret connection fields) from the query inspector.
+func (d *Datasource) redact(s string) string {
+	secrets := []string{d.settings.APIKey, d.settings.Token, d.settings.Password}
+	for _, v := range d.settings.SecretConfig {
+		secrets = append(secrets, v)
+	}
+	for _, v := range secrets {
+		if len(v) >= 3 {
+			s = strings.ReplaceAll(s, url.QueryEscape(v), "***")
+			s = strings.ReplaceAll(s, url.PathEscape(v), "***")
+			s = strings.ReplaceAll(s, v, "***")
 		}
 	}
-	u.RawQuery = q.Encode()
-	return u.String()
+	return s
 }
 
 // CheckHealth backs "Save & test": it parses the manifest and, if the manifest
@@ -119,7 +127,7 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 	if d.manifest.Health == nil {
 		return &backend.CheckHealthResult{
 			Status:  backend.HealthStatusOk,
-			Message: fmt.Sprintf("Manifest %q loaded with %d queries (no health request declared).", d.manifest.Name, len(d.manifest.Queries)),
+			Message: fmt.Sprintf("Manifest %s loaded with %d queries (no health request declared).", d.ref(), len(d.manifest.Queries)),
 		}, nil
 	}
 	now := time.Now()
@@ -130,5 +138,12 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 	if _, err := doJSON(d.client, req); err != nil {
 		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
 	}
-	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s", req.URL.Host)}, nil
+	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, d.ref())}, nil
+}
+
+func (d *Datasource) ref() string {
+	if d.settings.ManifestRef != "" {
+		return d.settings.ManifestRef
+	}
+	return d.manifest.Name
 }

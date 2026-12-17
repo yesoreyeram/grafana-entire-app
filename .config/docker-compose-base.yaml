@@ -1,7 +1,7 @@
 services:
   grafana:
     user: root
-    container_name: 'yesoreyeram-entire-datasource'
+    container_name: 'yesoreyeram-entire-app'
 
     build:
       context: .
@@ -20,13 +20,13 @@ services:
     cap_add:
       - SYS_PTRACE
     volumes:
-      - ../dist:/var/lib/grafana/plugins/yesoreyeram-entire-datasource
+      - ../dist:/var/lib/grafana/plugins/yesoreyeram-entire-app
       - ../provisioning:/etc/grafana/provisioning
-      - ..:/root/yesoreyeram-entire-datasource
+      - ..:/root/yesoreyeram-entire-app
 
     environment:
       NODE_ENV: development
-      GF_LOG_FILTERS: plugin.yesoreyeram-entire-datasource:debug
+      GF_LOG_FILTERS: plugin.yesoreyeram-entire-app:debug
       GF_LOG_LEVEL: debug
       GF_DATAPROXY_LOGGING: 1
-      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: yesoreyeram-entire-datasource
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: yesoreyeram-entire-app

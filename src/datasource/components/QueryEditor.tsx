@@ -3,7 +3,8 @@ import { Alert, InlineField, Input, MultiSelect, Select, Stack } from '@grafana/
 import { QueryEditorProps, SelectableValue } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
 import { DataSource } from '../datasource';
-import { ManifestInput, MyDataSourceOptions, MyQuery } from '../types';
+import { ManifestInput } from '../../shared/manifest';
+import { MyDataSourceOptions, MyQuery } from '../types';
 
 type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
 

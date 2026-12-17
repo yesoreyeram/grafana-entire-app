@@ -92,3 +92,26 @@ func TestBrokenManifestIsReported(t *testing.T) {
 		t.Fatalf("expected error, got %+v", res)
 	}
 }
+
+func TestBearerAuthAndRedaction(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok123" {
+			t.Errorf("bearer header missing: %q", r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"a":1}`))
+	}))
+	defer srv.Close()
+	ds := newDS(t, srv.URL, map[string]any{"authType": "bearer", "manifestRef": "demo@3", "config": map[string]any{"team": "core"}}, map[string]string{"token": "tok123", "config.team": "s3cret-team"})
+
+	res := run(t, ds, `{"queryId":"users"}`)
+	if res.Error != nil {
+		t.Fatalf("unexpected error: %v", res.Error)
+	}
+	meta := res.Frames[0].Meta
+	if strings.Contains(meta.ExecutedQueryString, "s3cret-team") || !strings.Contains(meta.ExecutedQueryString, "***") {
+		t.Errorf("secret config not redacted: %s", meta.ExecutedQueryString)
+	}
+	if meta.Custom.(map[string]any)["manifest"] != "demo@3" {
+		t.Errorf("manifest ref missing from frame meta")
+	}
+}

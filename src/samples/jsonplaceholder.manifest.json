@@ -43,7 +43,10 @@
         { "key": "completed", "label": "Completed", "type": "select", "options": ["true", "false"] },
         { "key": "userId", "label": "User IDs", "type": "multiselect", "options": ["1", "2", "3", "4", "5"] }
       ],
-      "request": { "path": "/todos", "query": { "completed": "${completed}", "userId": "${userId}", "_limit": "${config.pageSize}" } }
+      "request": {
+        "path": "/todos",
+        "query": { "completed": "${completed}", "userId": "${userId}", "_limit": "${config.pageSize}" }
+      }
     }
   ]
 }

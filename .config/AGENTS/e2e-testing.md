@@ -116,20 +116,6 @@ Fixtures follow a naming convention that indicates how the resource is obtained:
 
 Default options like `featureToggles`, `user`, `userPreferences` and `provisioningRootDir` can be overridden per project in `playwright.config.ts` via `use`. Per-test overrides work the same way using `test.use()`.
 
-### Custom matchers
-
-`@grafana/plugin-e2e` extends Playwright's `expect` with Grafana-specific assertions:
-
-- `toBeOK()` - asserts a response status is 200-299. Use with `saveAndTest()`, `refreshPanel()`, `runQuery()` and `evaluate()`.
-- `toHaveAlert(severity, options?)` - asserts an alert box is visible. Severity is `'success'`, `'warning'`, `'error'` or `'info'`. Supports `hasText` filtering.
-- `toDisplayPreviews(values)` - asserts variable query preview matches expected values. Use with `variableEditPage`.
-
-```typescript
-await expect(configPage.saveAndTest()).toBeOK();
-await expect(configPage).toHaveAlert('error', { hasText: 'API key is missing' });
-await expect(variableEditPage).toDisplayPreviews(['value1', 'value2']);
-```
-
 ## Resources
 
 Tests often need pre-configured datasources, dashboards or alert rules. Use [Grafana provisioning](https://grafana.com/docs/grafana/latest/administration/provisioning/) to set these up - place YAML/JSON files in the `provisioning/` folder and they will be loaded when the Grafana test server starts.
