@@ -1,0 +1,34 @@
+# Security
+
+Manifests let users make the Grafana server call arbitrary hosts, so the runtime is a
+server-side request surface. Security requirements here take priority over features.
+
+## Threats
+
+- SSRF: a manifest or connection points at internal services or cloud metadata endpoints.
+- Credential leakage: secrets sent to the wrong host, or shown in errors, logs or the inspector.
+- Privilege escalation: a viewer changes manifests that editors' connections use.
+- Injection: template values change the request target, or SQL values change the statement.
+- Resource exhaustion: huge responses, slow upstreams, unbounded fan-out.
+
+## Functional requirements
+
+| ID        | Requirement                                                                                                                                           | Priority | Status  |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
+| SEC-FR-01 | Admin-configured host allow-list and deny-list (default deny: link-local, metadata IPs, loopback) applied after DNS resolution and on every redirect. | P0       | Todo    |
+| SEC-FR-02 | Only `http`/`https` schemes; `https` required unless the admin allows `http`.                                                                         | P0       | Todo    |
+| SEC-FR-03 | Template values can't change scheme, host or port (encoded as data only).                                                                             | P0       | Partial |
+| SEC-FR-04 | Header deny-list (`Host`, `Cookie`, `X-Grafana-*`, hop-by-hop headers).                                                                               | P0       | Todo    |
+| SEC-FR-05 | Registry writes validated server-side and restricted by RBAC (REG-FR-08, REG-NFR-04).                                                                 | P0       | Todo    |
+| SEC-FR-06 | SQL uses bound parameters only (SQL-FR-03) and read-only sessions (SQL-NFR-01).                                                                       | P0       | Todo    |
+| SEC-FR-07 | Max redirects 3; cross-host redirects drop auth (AUTH-NFR-02).                                                                                        | P0       | Todo    |
+
+## Non-functional requirements
+
+| ID         | Requirement                                                                                | Priority | Status |
+| ---------- | ------------------------------------------------------------------------------------------ | -------- | ------ |
+| SEC-NFR-01 | `govulncheck`, `npm audit` (high+), CodeQL and secret scanning run in CI and block merges. | P0       | Todo   |
+| SEC-NFR-02 | Dependencies pinned; Dependabot enabled.                                                   | P1       | Todo   |
+| SEC-NFR-03 | A threat model document is kept current and reviewed for each new connector kind.          | P1       | Todo   |
+| SEC-NFR-04 | `SECURITY.md` with a disclosure process.                                                   | P1       | Todo   |
+| SEC-NFR-05 | Fuzz tests for the template renderer, JSONPath evaluator and URL builder.                  | P1       | Todo   |
