@@ -3,32 +3,46 @@ package models
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 )
 
-// PluginSettings are the per-instance settings: the endpoint, the auth mode and
-// the definition the instance runs. Secrets live in secureJsonData only.
+// PluginSettings are one datasource instance's settings.
+//
+// jsonData:       { manifest, authType, username, config: {key: value} }
+// secureJsonData: { password, apiKey, "config.<key>" for secret fields }
 type PluginSettings struct {
-	URL          string `json:"-"`
-	Definition   string `json:"definition"`
-	AuthMode     string `json:"authMode"`     // none, bearer, apiKeyHeader
-	APIKeyHeader string `json:"apiKeyHeader"` // header name for apiKeyHeader
-	Token        string `json:"-"`
+	URL      string         `json:"-"`
+	Manifest string         `json:"manifest"`
+	AuthType string         `json:"authType"` // none, basic, apiKey
+	Username string         `json:"username"`
+	Config   map[string]any `json:"config"`
+
+	Password     string            `json:"-"`
+	APIKey       string            `json:"-"`
+	SecretConfig map[string]string `json:"-"`
 }
 
-// LoadPluginSettings reads instance settings sent by Grafana.
+// LoadPluginSettings reads the settings Grafana sends with each request.
 func LoadPluginSettings(source backend.DataSourceInstanceSettings) (*PluginSettings, error) {
-	settings := PluginSettings{}
+	s := PluginSettings{}
 	if len(source.JSONData) > 0 {
-		if err := json.Unmarshal(source.JSONData, &settings); err != nil {
+		if err := json.Unmarshal(source.JSONData, &s); err != nil {
 			return nil, fmt.Errorf("could not read datasource settings: %w", err)
 		}
 	}
-	settings.URL = source.URL
-	settings.Token = source.DecryptedSecureJSONData["token"]
-	if settings.AuthMode == "" {
-		settings.AuthMode = "none"
+	s.URL = source.URL
+	s.Password = source.DecryptedSecureJSONData["password"]
+	s.APIKey = source.DecryptedSecureJSONData["apiKey"]
+	s.SecretConfig = map[string]string{}
+	for k, v := range source.DecryptedSecureJSONData {
+		if key, ok := strings.CutPrefix(k, "config."); ok {
+			s.SecretConfig[key] = v
+		}
 	}
-	return &settings, nil
+	if s.AuthType == "" {
+		s.AuthType = "none"
+	}
+	return &s, nil
 }

@@ -11,64 +11,83 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 )
 
-func newTestDatasource(t *testing.T, serverURL string, definition string) *Datasource {
+const testManifest = `{
+  "name": "demo",
+  "auth": { "types": ["basic", "apiKey"], "apiKey": { "in": "header", "name": "X-Api-Key" } },
+  "connection": { "fields": [ { "key": "team", "type": "string" } ] },
+  "queries": [
+    {
+      "id": "users",
+      "params": [ { "key": "role", "type": "multiselect", "options": ["admin", "viewer"] } ],
+      "request": { "path": "/teams/${config.team}/users", "query": { "role": "${role}", "since": "${__from:ms}" } },
+      "frame": { "rows": "$.users", "fields": [
+        { "name": "name", "path": "$.name" },
+        { "name": "logins", "path": "$.logins", "type": "number" },
+        { "name": "seen", "path": "$.last_seen", "type": "time" }
+      ] }
+    },
+    { "id": "raw", "request": { "path": "/stats" } }
+  ]
+}`
+
+func newDS(t *testing.T, url string, jsonData map[string]any, secure map[string]string) *Datasource {
 	t.Helper()
-	jsonData, _ := json.Marshal(map[string]any{"definition": definition, "authMode": "bearer"})
-	inst, err := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{
-		URL:                     serverURL,
-		JSONData:                jsonData,
-		DecryptedSecureJSONData: map[string]string{"token": "t0ken"},
-	})
-	if err != nil {
-		t.Fatalf("new datasource: %v", err)
-	}
+	jsonData["manifest"] = testManifest
+	b, _ := json.Marshal(jsonData)
+	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{URL: url, JSONData: b, DecryptedSecureJSONData: secure})
 	return inst.(*Datasource)
 }
 
-const def = `{
-  "name": "demo", "version": 2,
-  "guardrails": { "allowedHosts": ["127.0.0.1"], "allowInsecureHTTP": true, "paths": ["/items"] },
-  "params": { "kind": { "type": "enum", "values": ["a", "b"] } },
-  "queryTypes": [ {
-    "id": "items", "params": ["kind"],
-    "request": { "path": "/items", "query": { "kind": "${kind}" } },
-    "frame": { "rows": "$.items[*]", "fields": [ { "name": "value", "path": "$.v", "type": "number" } ] }
-  } ]
-}`
-
-func TestQueryData(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"items":[{"v":1},{"v":2}]}`))
-	}))
-	defer srv.Close()
-	ds := newTestDatasource(t, srv.URL, def)
-
-	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{
-		Queries: []backend.DataQuery{
-			{RefID: "A", QueryType: "items", JSON: []byte(`{"params":{"kind":"a"}}`), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()}},
-			{RefID: "B", QueryType: "items", JSON: []byte(`{"params":{"kind":"zzz"}}`), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()}},
-		},
-	})
+func run(t *testing.T, ds *Datasource, queryJSON string) backend.DataResponse {
+	t.Helper()
+	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{Queries: []backend.DataQuery{{
+		RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()},
+	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := resp.Responses["A"]
-	if a.Error != nil || len(a.Frames) != 1 || a.Frames[0].Rows() != 2 {
-		t.Fatalf("A: %+v", a)
-	}
-	if a.Frames[0].Meta.ExecutedQueryString == "" {
-		t.Error("executed request not recorded for the inspector")
-	}
-	b := resp.Responses["B"]
-	if b.Error == nil || b.Status != backend.StatusBadRequest {
-		t.Fatalf("B should fail validation: %+v", b)
+	return resp.Responses["A"]
+}
+
+func TestQueryWithBasicAuthAndMapping(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); !ok || u != "bob" || p != "pw" {
+			t.Errorf("basic auth missing: %v %v %v", u, p, ok)
+		}
+		if r.URL.Path != "/teams/core/users" || r.URL.Query().Get("role") != "admin,viewer" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"users":[{"name":"ann","logins":3,"last_seen":"2026-12-01T10:00:00Z"}]}`))
+	}))
+	defer srv.Close()
+	ds := newDS(t, srv.URL, map[string]any{"authType": "basic", "username": "bob", "config": map[string]any{"team": "core"}}, map[string]string{"password": "pw"})
+
+	res := run(t, ds, `{"queryId":"users","params":{"role":["admin","viewer"]}}`)
+	if res.Error != nil || res.Frames[0].Rows() != 1 || len(res.Frames[0].Fields) != 3 {
+		t.Fatalf("unexpected response: %+v", res)
 	}
 }
 
-func TestCheckHealthReportsLintErrors(t *testing.T) {
-	ds := newTestDatasource(t, "https://example.com", `{"name":"x","guardrails":{"allowedHosts":[],"paths":[]},"queryTypes":[]}`)
-	res, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+func TestQueryWithAPIKeyAndInferredColumns(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "k1" {
+			t.Errorf("api key header missing")
+		}
+		_, _ = w.Write([]byte(`[{"a":1,"b":"x"},{"a":2,"b":"y"}]`))
+	}))
+	defer srv.Close()
+	ds := newDS(t, srv.URL, map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": "k1"})
+
+	res := run(t, ds, `{"queryId":"raw"}`)
+	if res.Error != nil || res.Frames[0].Rows() != 2 || res.Frames[0].Fields[0].Name != "a" {
+		t.Fatalf("unexpected response: %+v", res)
+	}
+}
+
+func TestBrokenManifestIsReported(t *testing.T) {
+	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{JSONData: []byte(`{"manifest":"{"}`)})
+	res, _ := inst.(*Datasource).CheckHealth(context.Background(), &backend.CheckHealthRequest{})
 	if res.Status != backend.HealthStatusError {
-		t.Fatalf("expected an error, got %+v", res)
+		t.Fatalf("expected error, got %+v", res)
 	}
 }
