@@ -92,6 +92,18 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	u.Path = strings.TrimSuffix(base.Path, "/") + v.render(r.Path, url.PathEscape)
 	q := u.Query()
 	for k, tmpl := range r.Query {
+		// A query value that is exactly one multi-value param is sent as a
+		// repeated parameter: ?id=1&id=2. Anything else is rendered as text.
+		if m := placeholder.FindStringSubmatch(tmpl); m != nil && m[0] == tmpl {
+			if list, ok := v.params[m[1]].([]any); ok {
+				for _, x := range list {
+					if s := stringify(x); s != "" {
+						q.Add(k, s)
+					}
+				}
+				continue
+			}
+		}
 		if s := v.render(tmpl, nil); s != "" {
 			q.Set(k, s)
 		}

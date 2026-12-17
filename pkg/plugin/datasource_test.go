@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func TestQueryWithBasicAuthAndMapping(t *testing.T) {
 		if u, p, ok := r.BasicAuth(); !ok || u != "bob" || p != "pw" {
 			t.Errorf("basic auth missing: %v %v %v", u, p, ok)
 		}
-		if r.URL.Path != "/teams/core/users" || r.URL.Query().Get("role") != "admin,viewer" {
+		if r.URL.Path != "/teams/core/users" || strings.Join(r.URL.Query()["role"], ",") != "admin,viewer" {
 			t.Errorf("unexpected request %s", r.URL)
 		}
 		_, _ = w.Write([]byte(`{"users":[{"name":"ann","logins":3,"last_seen":"2026-12-01T10:00:00Z"}]}`))

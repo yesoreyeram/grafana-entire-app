@@ -1,136 +1,133 @@
-# Grafana data source plugin template
+# grafana-entire-app
 
-This template is a starting point for building a Data Source Plugin for Grafana.
+POC of **composable datasources**: build a Grafana datasource for any JSON HTTP API by writing a
+**manifest** in the Grafana UI. You don't write or deploy a plugin. One generic backend plugin
+(`yesoreyeram-entire-datasource`) runs any manifest. The config form and the query builder are
+generated from the manifest.
 
-## What are Grafana data source plugins?
+> **MVP scope.** This is deliberately minimal. There are no guardrails, no request validation, no
+> pagination, no versioning and no manifest registry. The manifest lives in each datasource
+> instance's settings. See [Next steps](#next-steps).
 
-Grafana supports a wide range of data sources, including Prometheus, MySQL, and even Datadog. There’s a good chance you can already visualize metrics from the systems you have set up. In some cases, though, you already have an in-house metrics solution that you’d like to add to your Grafana dashboards. Grafana Data Source Plugins enables integrating such solutions with Grafana.
+## How it works
 
-## Getting started
+```
+Manifest (JSON, authored in the config page)
+  ├─ connection.fields ──► generated config form (stored in jsonData.config / secureJsonData)
+  ├─ auth.types        ──► auth picker: none | basic | apiKey
+  └─ queries[]         ──► generated query builder (one form per query, from its params)
+                            │
+Panel / alert / recorded query ──► Go backend: render request ─► call API ─► JSON → data frame
+```
 
-### Backend
+Everything runs in the **Go backend** through `QueryData`, so alerting, recorded queries and
+public dashboards work like with any other backend datasource. Dashboard variables are resolved in
+the frontend (`applyTemplateVariables`), so the backend always receives concrete values.
 
-1. Update [Grafana plugin SDK for Go](https://grafana.com/developers/plugin-tools/key-concepts/backend-plugins/grafana-plugin-sdk-for-go) dependency to the latest minor version:
+## Try it
 
-   ```bash
-   go get -u github.com/grafana/grafana-plugin-sdk-go
-   go mod tidy
-   ```
+```bash
+npm install
+npm run dev                  # frontend (watch)
+mage -v build:linux          # backend; or: go run github.com/magefile/mage -v build:linux
+docker compose up            # Grafana on http://localhost:3000
+```
 
-2. Build plugin backend binaries for Linux, Windows and Darwin:
+A datasource called **JSONPlaceholder (manifest)** is provisioned from
+[`examples/jsonplaceholder.manifest.json`](examples/jsonplaceholder.manifest.json). Open a new
+panel, pick it and choose **Users**, **Posts by user** or **Todos**.
 
-   ```bash
-   mage -v
-   ```
+To author your own: **Connections → Add new connection → Entire**. Paste a manifest or click
+**Load sample manifest**, then fill in the generated **Connection** and **Authentication**
+sections, then **Save & test**.
 
-3. List all available Mage targets for additional commands:
+## Manifest reference
 
-   ```bash
-   mage -l
-   ```
+```jsonc
+{
+  "name": "my-api",
+  "description": "optional",
 
-### Frontend
+  // Extra config fields, rendered in the config page.
+  // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
+  "connection": {
+    "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "default": "acme" }]
+  },
 
-1. Install dependencies
+  // Auth types the instance may choose ("none" is always offered).
+  "auth": {
+    "types": ["basic", "apiKey"],
+    "apiKey": { "in": "header", "name": "X-API-Key" }   // or { "in": "query", "name": "api_key" }
+  },
 
-   ```bash
-   npm install
-   ```
+  // Optional request used by "Save & test".
+  "health": { "path": "/health" },
 
-2. Build plugin in development mode and run in watch mode
+  "queries": [
+    {
+      "id": "orders",
+      "label": "Orders",
+      // Query builder inputs. type: string | number | select | multiselect
+      "params": [
+        { "key": "status", "type": "multiselect", "options": ["open", "paid"] },
+        { "key": "customer", "type": "string", "placeholder": "any" }
+      ],
+      "request": {
+        "method": "GET",                                   // default GET
+        "path": "/tenants/${config.tenant}/orders",
+        "query": {
+          "status": "${status}",          // multi-value → ?status=open&status=paid
+          "customer": "${customer}",      // empty values are left out
+          "from": "${__from}",            // ISO time; also ${__to}, ${__from:ms}, ${__to:ms}
+          "_limit": "${config.pageSize}"
+        },
+        "headers": { "X-Tenant": "${config.tenant}" },
+        "body": ""                        // optional JSON body template
+      },
+      // Optional. Without fields, columns are inferred from the first row.
+      "frame": {
+        "rows": "$.data",                 // JSON path to the rows; default "$"
+        "fields": [
+          { "name": "time", "path": "$.created_at", "type": "time" },
+          { "name": "total", "path": "$.amount", "type": "number" },
+          { "name": "status", "path": "$.status" }
+        ]
+      }
+    }
+  ]
+}
+```
 
-   ```bash
-   npm run dev
-   ```
+**Placeholders:** `${param}` (query builder input), `${config.key}` (connection field, including
+secrets), and `${__from}` / `${__to}` (ISO) or `${__from:ms}` / `${__to:ms}`.
 
-3. Build plugin in production mode
+**JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
 
-   ```bash
-   npm run build
-   ```
+**Auth:** `basic` sends HTTP basic auth with the username and password. `apiKey` sends the key
+in the header or query parameter the manifest names. Secrets stay in `secureJsonData`.
 
-4. Run the tests (using Jest)
+## Layout
 
-   ```bash
-   # Runs the tests and watches for changes, requires git init first
-   npm run test
+| Path | What |
+| --- | --- |
+| `pkg/manifest` | Manifest types, parsing, JSONPath subset |
+| `pkg/plugin/runtime.go` | Template rendering, auth, HTTP call, JSON → frame |
+| `pkg/plugin/datasource.go` | `QueryData`, `CheckHealth` |
+| `src/components/ConfigEditor.tsx` | Manifest editor + generated connection and auth forms |
+| `src/components/QueryEditor.tsx` | Generated query builder |
+| `examples/` | Sample manifest |
 
-   # Exits after running all the tests
-   npm run test:ci
-   ```
+## Next steps
 
-5. Spin up a Grafana instance and run the plugin inside it (using Docker)
+These come from the design doc and are not in the MVP:
 
-   ```bash
-   npm run server
-   ```
+1. Store manifests as versioned, org-level resources instead of per-instance settings.
+2. Guardrails: allowed hosts, methods and paths; blocked headers; time-range limits.
+3. Parameter validation, pagination, discovery-driven dropdowns, `repeat` fan-out.
+4. AI-assisted authoring and a playground with request/response tracing.
+5. SQL and cloud-auth packs.
 
-6. Run the E2E tests (using Playwright)
+## Development notes
 
-   ```bash
-   # Spins up a Grafana instance first that we tests against
-   npm run server
-
-   # If you wish to start a certain Grafana version. If not specified will use latest by default
-   GRAFANA_VERSION=11.3.0 npm run server
-
-   # Starts the tests
-   npm run e2e
-   ```
-
-7. Run the linter
-
-   ```bash
-   npm run lint
-
-   # or
-
-   npm run lint:fix
-   ```
-
-# Distributing your plugin
-
-When distributing a Grafana plugin either within the community or privately the plugin must be signed so the Grafana application can verify its authenticity. This can be done with the `@grafana/sign-plugin` package.
-
-_Note: It's not necessary to sign a plugin during development. The docker development environment that is scaffolded with `@grafana/create-plugin` caters for running the plugin without a signature._
-
-## Initial steps
-
-Before signing a plugin please read the Grafana [plugin publishing and signing criteria](https://grafana.com/legal/plugins/#plugin-publishing-and-signing-criteria) documentation carefully.
-
-`@grafana/create-plugin` has added the necessary commands and workflows to make signing and distributing a plugin via the grafana plugins catalog as straightforward as possible.
-
-Before signing a plugin for the first time please consult the Grafana [plugin signature levels](https://grafana.com/legal/plugins/#what-are-the-different-classifications-of-plugins) documentation to understand the differences between the types of signature level.
-
-1. Create a [Grafana Cloud account](https://grafana.com/signup).
-2. Make sure that the first part of the plugin ID matches the slug of your Grafana Cloud account.
-   - _You can find the plugin ID in the `plugin.json` file inside your plugin directory. For example, if your account slug is `acmecorp`, you need to prefix the plugin ID with `acmecorp-`._
-3. Create a Grafana Cloud API key with the `PluginPublisher` role.
-4. Keep a record of this API key as it will be required for signing a plugin
-
-## Signing a plugin
-
-### Using Github actions release workflow
-
-If the plugin is using the github actions supplied with `@grafana/create-plugin` signing a plugin is included out of the box. The [release workflow](./.github/workflows/release.yml) can prepare everything to make submitting your plugin to Grafana as easy as possible. Before being able to sign the plugin however a secret needs adding to the Github repository.
-
-1. Please navigate to "settings > secrets > actions" within your repo to create secrets.
-2. Click "New repository secret"
-3. Name the secret "GRAFANA_API_KEY"
-4. Paste your Grafana Cloud API key in the Secret field
-5. Click "Add secret"
-
-#### Push a version tag
-
-To trigger the workflow we need to push a version tag to github. This can be achieved with the following steps:
-
-1. Run `npm version <major|minor|patch>`
-2. Run `git push origin main --follow-tags`
-
-## Learn more
-
-Below you can find source code for existing app plugins and other related documentation.
-
-- [Basic data source plugin example](https://github.com/grafana/grafana-plugin-examples/tree/master/examples/datasource-basic#readme)
-- [`plugin.json` documentation](https://grafana.com/developers/plugin-tools/reference/plugin-json)
-- [How to sign a plugin?](https://grafana.com/developers/plugin-tools/publish-a-plugin/sign-a-plugin)
+- Go 1.24 with `grafana-plugin-sdk-go` v0.284.0.
+- `.config/` is managed by `@grafana/create-plugin`. Don't edit it.
