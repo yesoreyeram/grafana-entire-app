@@ -1,22 +1,31 @@
 import { CoreApp, DataSourceInstanceSettings, ScopedVars } from '@grafana/data';
 import { DataSourceWithBackend, getTemplateSrv } from '@grafana/runtime';
 
-import { Manifest, parseManifest } from '../shared/manifest';
+import { Manifest } from '../shared/manifest';
 import { MyDataSourceOptions, MyQuery } from './types';
 
 export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptions> {
-  manifest?: Manifest;
-  manifestError?: string;
+  manifestRef?: string;
+  private manifestPromise?: Promise<Manifest>;
 
   constructor(instanceSettings: DataSourceInstanceSettings<MyDataSourceOptions>) {
     super(instanceSettings);
-    const { manifest, error } = parseManifest(instanceSettings.jsonData.manifest);
-    this.manifest = manifest;
-    this.manifestError = error;
+    this.manifestRef = instanceSettings.jsonData.manifestRef;
+  }
+
+  /** The pinned manifest version, resolved by the backend from the app's registry. */
+  loadManifest(): Promise<Manifest> {
+    if (!this.manifestPromise) {
+      this.manifestPromise = this.getResource<Manifest>('manifest').catch((e) => {
+        this.manifestPromise = undefined;
+        throw e;
+      });
+    }
+    return this.manifestPromise;
   }
 
   getDefaultQuery(_: CoreApp): Partial<MyQuery> {
-    return { queryId: this.manifest?.queries[0]?.id, params: {} };
+    return { params: {} };
   }
 
   // Dashboard variables are resolved here, so the backend (and alerting) always

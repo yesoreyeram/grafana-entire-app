@@ -12,11 +12,7 @@
     "author": {
       "name": "Yesoreyeram"
     },
-    "keywords": [
-      "datasource",
-      "manifest",
-      "http"
-    ],
+    "keywords": ["datasource", "manifest", "http"],
     "logos": {
       "small": "img/logo.svg",
       "large": "img/logo.svg"

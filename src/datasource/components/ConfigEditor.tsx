@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Field, FieldSet, Input, RadioButtonGroup, SecretInput, Select, Stack, TextLink } from '@grafana/ui';
 import { DataSourcePluginOptionsEditorProps } from '@grafana/data';
-import { AUTH_LABELS, AuthType, formatRef, ManifestInput, parseManifest, parseRef } from '../../shared/manifest';
-import { APP_ID, loadRegistry, Registry } from '../../shared/registry';
+import { AUTH_LABELS, AuthType, formatRef, ManifestInput, parseRef } from '../../shared/manifest';
+import { APP_ID, findVersion, loadRegistry, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
 
 interface Props extends DataSourcePluginOptionsEditorProps<MyDataSourceOptions, MySecureJsonData> {}
@@ -17,8 +17,15 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
   const { jsonData, secureJsonFields, secureJsonData } = options;
   const [registry, setRegistry] = useState<Registry>();
   const [registryError, setRegistryError] = useState<string>();
-  const { manifest, error } = parseManifest(jsonData.manifest);
   const ref = parseRef(jsonData.manifestRef);
+  // The connection stores only the reference; the manifest is read from the registry.
+  const manifest = registry ? findVersion(registry, jsonData.manifestRef)?.manifest : undefined;
+  const error =
+    registry && jsonData.manifestRef && !manifest
+      ? `${jsonData.manifestRef} is not in the registry. Pick another version.`
+      : registry && !jsonData.manifestRef
+        ? 'Pick a manifest and version.'
+        : undefined;
 
   useEffect(() => {
     loadRegistry()
@@ -39,13 +46,8 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       secureJsonData: { ...secureJsonData, [key]: '' },
     });
 
-  // Pinning a version stores its ref plus a read-only copy for the backend.
-  const pin = (name: string, version: number) => {
-    const mv = registry?.manifests[name]?.versions.find((v) => v.version === version);
-    if (mv) {
-      setJsonData({ manifestRef: formatRef(name, version), manifest: JSON.stringify(mv.manifest) });
-    }
-  };
+  // Pinning a version stores only its reference.
+  const pin = (name: string, version: number) => setJsonData({ manifestRef: formatRef(name, version) });
 
   const manifestOptions = Object.keys(registry?.manifests ?? {}).map((n) => ({ label: n, value: n }));
   const versionOptions = (ref ? (registry?.manifests[ref.name]?.versions ?? []) : []).map((v) => ({

@@ -6,9 +6,8 @@
 //   This stands in for a `DatasourceDefinition` App Platform kind.
 // - Connections: ordinary datasources of the nested `yesoreyeram-entire-datasource`
 //   type. Each stores its own URL, config and secrets, plus `manifestRef` (name@version).
-//   The app also writes a read-only copy of that version into the connection
-//   (`jsonData.manifest`). That copy works as the runtime cache: a datasource
-//   backend can't read another plugin's settings without a managed service account.
+//   The manifest itself is not stored in the connection: the datasource backend reads
+//   the pinned version from this registry (with its managed service account) and caches it.
 import { lastValueFrom } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import { formatRef, Manifest, parseRef } from './manifest';
@@ -116,7 +115,6 @@ export async function createConnection(name: string, mv: ManifestVersion): Promi
     access: 'proxy',
     jsonData: {
       manifestRef: formatRef(mv.manifest.name, mv.version),
-      manifest: JSON.stringify(mv.manifest),
       authType: 'none',
     },
   });
@@ -131,7 +129,7 @@ export async function pinConnection(uid: string, mv: ManifestVersion): Promise<v
     jsonData: {
       ...(ds.jsonData ?? {}),
       manifestRef: formatRef(mv.manifest.name, mv.version),
-      manifest: JSON.stringify(mv.manifest),
+      manifest: undefined, // drop copies written by earlier versions of this app
     },
   });
 }

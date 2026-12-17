@@ -14,9 +14,14 @@ import {
   Stack,
 } from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
-import { AUTH_LABELS, BLANK_MANIFEST, formatRef, parseManifest, parseRef } from '../shared/manifest';
+import { AUTH_LABELS, BLANK_MANIFEST, formatRef, Manifest, parseManifest, parseRef } from '../shared/manifest';
 import { connectionSettingsUrl, createConnection, latest, pinConnection, publish } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
+
+const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+
+/** The editor shows the manifest body; the name is a separate field. */
+const bodyText = ({ name: _name, ...body }: Manifest) => JSON.stringify(body, null, 2);
 
 /** Edit a manifest, publish new versions, and manage the connections that use it. */
 function ManifestPage() {
@@ -31,13 +36,10 @@ function ManifestPage() {
   const [message, setMessage] = useState<{ severity: 'success' | 'error'; text: string }>();
   const [busy, setBusy] = useState(false);
   const [connectionName, setConnectionName] = useState('');
+  const [newName, setNewName] = useState('');
 
   // Until edited, the editor shows the latest published version (or a blank manifest).
-  const initialText = isNew
-    ? JSON.stringify(BLANK_MANIFEST, null, 2)
-    : head
-      ? JSON.stringify(head.manifest, null, 2)
-      : undefined;
+  const initialText = isNew ? bodyText(BLANK_MANIFEST) : head ? bodyText(head.manifest) : undefined;
   const editorText = text ?? initialText;
 
   if (loading && !registry) {
@@ -51,24 +53,28 @@ function ManifestPage() {
     );
   }
 
-  const { manifest: draft, error: draftError } = parseManifest(editorText);
-  const changed = !!head && editorText !== JSON.stringify(head.manifest, null, 2);
+  // The name comes from the Name field (new) or the URL (existing), never from the JSON.
+  const manifestName = isNew ? newName.trim() : name;
+  const nameError = !manifestName
+    ? 'Give the manifest a name.'
+    : !NAME_PATTERN.test(manifestName)
+      ? 'Use lowercase letters, digits and dashes.'
+      : isNew && registry?.manifests[manifestName]
+        ? `A manifest called "${manifestName}" already exists.`
+        : undefined;
+  let draftText = editorText;
+  try {
+    draftText = JSON.stringify({ ...JSON.parse(editorText ?? ''), name: manifestName });
+  } catch {
+    // parseManifest reports the JSON error below
+  }
+  const { manifest: draft, error: draftError } = parseManifest(draftText);
+  const changed = !!head && editorText !== bodyText(head.manifest);
   const nextVersion = (head?.version ?? 0) + 1;
   const used = connections.filter((c) => parseRef(c.manifestRef)?.name === name);
 
   const onPublish = async () => {
-    if (!draft || draftError) {
-      return;
-    }
-    if (!isNew && draft.name !== name) {
-      setMessage({
-        severity: 'error',
-        text: `The manifest name must stay "${name}". To make a new manifest, use New manifest.`,
-      });
-      return;
-    }
-    if (isNew && registry?.manifests[draft.name]) {
-      setMessage({ severity: 'error', text: `A manifest called "${draft.name}" already exists.` });
+    if (!draft || draftError || nameError) {
       return;
     }
     setBusy(true);
@@ -124,7 +130,25 @@ function ManifestPage() {
     >
       {message && <Alert severity={message.severity} title={message.text} onRemove={() => setMessage(undefined)} />}
 
-      <FieldSet label={isNew ? 'Manifest' : `Manifest (latest: v${head?.version})`}>
+      <FieldSet label={isNew ? 'New manifest' : `Manifest (latest: v${head?.version})`}>
+        <Field
+          label="Name"
+          description={
+            isNew
+              ? 'Registry key for this manifest. Connections refer to it as name@version. It cannot be changed later.'
+              : 'Connections refer to this manifest as name@version.'
+          }
+          invalid={isNew && !!newName && !!nameError}
+          error={isNew && newName ? nameError : undefined}
+        >
+          <Input
+            width={40}
+            value={isNew ? newName : name}
+            disabled={!isNew}
+            placeholder="my-api"
+            onChange={(e) => setNewName(e.currentTarget.value)}
+          />
+        </Field>
         <Stack direction="column" gap={1}>
           <CodeEditor
             language="json"
@@ -144,8 +168,12 @@ function ManifestPage() {
             </div>
           )}
           <Stack gap={1}>
-            <Button icon="upload" disabled={busy || !!draftError || (!isNew && !changed)} onClick={onPublish}>
-              {isNew ? 'Publish v1' : `Publish as v${nextVersion}`}
+            <Button
+              icon="upload"
+              disabled={busy || !!draftError || !!nameError || (!isNew && !changed)}
+              onClick={onPublish}
+            >
+              {isNew ? `Publish ${manifestName || 'manifest'}@1` : `Publish ${name}@${nextVersion}`}
             </Button>
             {!isNew && !changed && (
               <span>Edit the manifest to publish a new version. Published versions never change.</span>
@@ -196,7 +224,7 @@ function ManifestPage() {
         <FieldSet label="Version history">
           {[...entry.versions].reverse().map((v) => (
             <Card key={v.version}>
-              <Card.Heading>v{v.version}</Card.Heading>
+              <Card.Heading>{formatRef(name, v.version)}</Card.Heading>
               <Card.Meta>
                 {[
                   `Published ${new Date(v.publishedAt).toLocaleString()}${v.publishedBy ? ` by ${v.publishedBy}` : ''}`,
@@ -204,7 +232,7 @@ function ManifestPage() {
                 ]}
               </Card.Meta>
               <Card.Actions>
-                <Button size="sm" variant="secondary" onClick={() => setText(JSON.stringify(v.manifest, null, 2))}>
+                <Button size="sm" variant="secondary" onClick={() => setText(bodyText(v.manifest))}>
                   Load into editor
                 </Button>
               </Card.Actions>

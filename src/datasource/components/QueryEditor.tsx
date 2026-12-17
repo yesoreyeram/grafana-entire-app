@@ -1,22 +1,39 @@
-import React from 'react';
-import { Alert, InlineField, Input, MultiSelect, Select, Stack } from '@grafana/ui';
+import React, { useEffect, useState } from 'react';
+import { Alert, InlineField, Input, LoadingPlaceholder, MultiSelect, Select, Stack } from '@grafana/ui';
 import { QueryEditorProps, SelectableValue } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
 import { DataSource } from '../datasource';
-import { ManifestInput } from '../../shared/manifest';
+import { Manifest, ManifestInput } from '../../shared/manifest';
 import { MyDataSourceOptions, MyQuery } from '../types';
 
 type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
 
 /** The query builder is generated from the selected query's params in the manifest. */
 export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) {
-  const manifest = datasource.manifest;
-  if (!manifest) {
+  const [manifest, setManifest] = useState<Manifest>();
+  const [error, setError] = useState<string>();
+
+  // The manifest comes from the registry (via the backend), not from the connection's settings.
+  useEffect(() => {
+    let cancelled = false;
+    datasource
+      .loadManifest()
+      .then((m) => !cancelled && setManifest(m))
+      .catch((e) => !cancelled && setError(e?.data?.message ?? String(e)));
+    return () => {
+      cancelled = true;
+    };
+  }, [datasource]);
+
+  if (error) {
     return (
-      <Alert severity="warning" title="No manifest">
-        {datasource.manifestError ?? 'Add a manifest in the datasource settings.'}
+      <Alert severity="warning" title={`Could not load manifest ${datasource.manifestRef ?? ''}`}>
+        {error}
       </Alert>
     );
+  }
+  if (!manifest) {
+    return <LoadingPlaceholder text="Loading manifest" />;
   }
 
   const selected = manifest.queries.find((q) => q.id === query.queryId);

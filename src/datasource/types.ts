@@ -7,13 +7,9 @@ export interface MyQuery extends DataQuery {
   params?: Record<string, string | string[]>;
 }
 
-/**
- * Connection settings. `manifestRef` points at a registry version; `manifest` is the
- * read-only copy of that version written by the app (the runtime cache).
- */
+/** Connection settings. `manifestRef` ("name@version") points at a version in the app's registry. */
 export interface MyDataSourceOptions extends DataSourceJsonData {
   manifestRef?: string;
-  manifest?: string;
   authType?: AuthType;
   username?: string;
   config?: Record<string, string>;

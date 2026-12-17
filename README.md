@@ -26,24 +26,28 @@ This follows the design doc's split between **definitions** (manifests) and **in
 | Connection settings | The datasource's own `url` and `jsonData` (`manifestRef`, `authType`, `username`, `config`) | One manifest → many connections, for example prod and staging with different URLs and credentials |
 | Connection secrets | The datasource's `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`) | Encrypted by Grafana; never sent back to the browser |
 | Permissions | Standard datasource RBAC | Per connection |
-| Runtime copy | The datasource's `jsonData.manifest`, written by the app | A read-only copy of the pinned version (see below) |
 
-**Why the runtime copy.** A datasource backend can't read another plugin's settings. The supported
-way is a managed service account for the app, which needs the `externalServiceAccounts` feature
-toggle and only works in single-org setups. So when a connection is created or moved to another
-version, the app writes a copy of that exact version into it. The copy is keyed by
-`manifestRef`, versions never change, and only the app writes it. That makes it the "cache by
-`id@version`" from the design, kept on disk. Moving a connection to a new version is an explicit
-**Upgrade**.
+**How a connection gets its manifest.** A connection stores only `manifestRef`. The datasource
+backend reads that version from the app's settings through the Grafana API, using the managed
+service account Grafana creates for the datasource plugin (`iam` in `src/datasource/plugin.json`).
+It caches the result by `name@version`, which is safe because versions never change. The query
+editor asks the backend for the same resolved manifest (`resources/manifest`), and the connection
+settings page reads the registry directly. Moving a connection to a new version is an explicit
+**Upgrade** that only changes `manifestRef`.
+
+Managed service accounts need the `externalServiceAccounts` feature toggle and
+`auth.managed_service_accounts_enabled = true`, and they only support single-org setups. The dev
+`docker-compose.yaml` sets both.
 
 ```
 Entire app ── Manifests page ──► registry (app jsonData)      httpbin@1, httpbin@2, jsonplaceholder@1
    │                                   │ create / upgrade connection
    ▼                                   ▼
-Connections page             datasource "httpbin (prod)"     url, auth, secrets, manifestRef=httpbin@2 (+copy)
-                             datasource "httpbin (staging)"  url, auth, secrets, manifestRef=httpbin@1 (+copy)
+Connections page             datasource "httpbin (prod)"     url, auth, secrets, manifestRef=httpbin@2
+                             datasource "httpbin (staging)"  url, auth, secrets, manifestRef=httpbin@1
                                        │
-Panel / alert / recorded query ──► Go backend: render request → call API → JSON → data frame
+Panel / alert / recorded query ──► Go backend: resolve manifestRef from the registry (cached)
+                                                → render request → call API → JSON → data frame
 ```
 
 ## Try it
@@ -75,7 +79,8 @@ reset. Remove `provisioning/plugins/app.yaml` to keep them.
 
 ### In the UI
 
-1. **Apps → Entire → Manifests.** Open `httpbin`, edit the JSON, then **Publish as v2**.
+1. **Apps → Entire → Manifests.** Open `httpbin`, edit the JSON, then **Publish httpbin@2**. For a
+   new manifest, choose **New manifest**, enter its **Name**, write the JSON and publish `name@1`.
 2. Under **Connections** on that page, choose **Create connection from v2**. You land on its
    settings: set the URL (`https://httpbin.org`) and pick an auth type, then **Save & test**.
 3. **Apps → Entire → Connections** shows every connection and its version, with **Upgrade** when a
@@ -86,7 +91,7 @@ reset. Remove `provisioning/plugins/app.yaml` to keep them.
 
 ```jsonc
 {
-  "name": "my-api",                       // registry key; versions are tracked per name
+  // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
 
   // Extra connection fields, rendered in each connection's settings.
@@ -155,9 +160,8 @@ query inspector.
 
 ## Next steps
 
-1. Replace the app-settings registry with a `DatasourceDefinition` App Platform kind (core app), and
-   have the runtime load versions by `id@version` through a service identity. That removes the
-   copy in each connection.
+1. Replace the app-settings registry with a `DatasourceDefinition` App Platform kind (core app), so
+   it works in multi-org setups and doesn't depend on a managed service account.
 2. Guardrails, parameter validation, pagination, discovery-driven dropdowns.
 3. AI-assisted authoring and a playground with request and response traces.
 4. SQL and cloud-auth packs.
