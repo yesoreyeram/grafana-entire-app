@@ -1,22 +1,27 @@
 // Generates dev provisioning from src/samples/*.manifest.json:
 // - provisioning/plugins/app.yaml: enables the app and seeds the registry with the samples
-// - provisioning/datasources/datasources.yml: connections pinned to those versions
+// - provisioning/datasources/datasources.yml: connections that follow those manifests
 // Run: npm run provisioning
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const load = (name) => JSON.parse(readFileSync(`src/samples/${name}.manifest.json`, 'utf8'));
-const samples = { httpbin: load('httpbin'), jsonplaceholder: load('jsonplaceholder'), grafanaStack: load('grafana-stack') };
+const samples = {
+  httpbin: load('httpbin'),
+  jsonplaceholder: load('jsonplaceholder'),
+  grafanaStack: load('grafana-stack'),
+};
 // Grafana expands $VAR and ${VAR} in provisioning files as environment variables.
 // Manifests use ${param} placeholders, so every literal $ is written as $$.
 const esc = (s) => s.replaceAll('$', () => '$$');
 
-const publishedAt = '2026-01-01T00:00:00Z';
+const publishedAt = new Date().toISOString();
 
 const registry = { manifests: {} };
 for (const m of Object.values(samples)) {
   registry.manifests[m.name] = {
     name: m.name,
-    versions: [{ version: 1, manifest: m, publishedAt, publishedBy: 'provisioning' }],
+    current: { revision: 1, manifest: m, publishedAt, publishedBy: 'provisioning' },
+    history: [],
   };
 }
 

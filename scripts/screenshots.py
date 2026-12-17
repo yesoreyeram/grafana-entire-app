@@ -1,0 +1,156 @@
+"""Captures screenshots of the app and connection pages from a running Grafana.
+
+Usage: python3 scripts/screenshots.py [grafana-url]   (default http://localhost:3000, admin/admin)
+Writes PNGs to docs/screenshots/. Expects the dev provisioning (npm run provisioning) to be loaded.
+"""
+
+import base64
+import json
+import os
+import shutil
+import sys
+import urllib.request
+
+from playwright.sync_api import sync_playwright
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:3000"
+APP = "/a/yesoreyeram-entire-app"
+OUT = os.path.join(os.path.dirname(__file__), "..", "docs", "screenshots")
+
+
+def api(method, path, body=None):
+    """Calls the Grafana API as admin (used to stage a draft for the breaking-change screenshots)."""
+    req = urllib.request.Request(f"{BASE}{path}", method=method, data=json.dumps(body).encode() if body else None)
+    req.add_header("Authorization", "Basic " + base64.b64encode(b"admin:admin").decode())
+    req.add_header("Content-Type", "application/json")
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req) as r:
+        return json.loads(r.read() or b"null")
+
+
+def set_draft(name, manifest):
+    s = api("GET", "/api/plugins/yesoreyeram-entire-app/settings")
+    reg = s["jsonData"]["registry"]
+    if manifest is None:
+        reg["manifests"][name].pop("draft", None)
+    else:
+        reg["manifests"][name]["draft"] = {"manifest": manifest, "updatedAt": "2026-12-17T10:00:00Z", "updatedBy": "admin"}
+    api("POST", "/api/plugins/yesoreyeram-entire-app/settings", {"enabled": True, "pinned": s.get("pinned", False), "jsonData": s["jsonData"]})
+
+
+def chrome():
+    for p in ("google-chrome", "chromium", "chromium-browser"):
+        if shutil.which(p):
+            return shutil.which(p)
+    return None
+
+
+def settle(page, text=None):
+    page.wait_for_load_state("networkidle")
+    if text:
+        page.get_by_text(text, exact=False).first.wait_for(timeout=20000)
+    page.wait_for_timeout(1200)
+
+
+def shot(page, name, full=True):
+    path = os.path.join(OUT, f"{name}.png")
+    page.screenshot(path=path, full_page=full)
+    print("wrote", path)
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    with sync_playwright() as p:
+        exe = chrome()
+        browser = p.chromium.launch(executable_path=exe) if exe else p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1600, "height": 1000}, device_scale_factor=1)
+
+        page.goto(f"{BASE}/login")
+        page.get_by_label("Email or username").fill("admin")
+        page.get_by_label("Password").first.fill("admin")
+        page.get_by_role("button", name="Log in").click()
+        page.wait_for_timeout(1500)
+        skip = page.get_by_role("button", name="Skip")
+        if skip.count():
+            skip.click()
+        page.wait_for_load_state("networkidle")
+
+        # Manifests
+        page.goto(f"{BASE}{APP}/manifests")
+        settle(page, "httpbin")
+        shot(page, "01-manifests")
+
+        page.goto(f"{BASE}{APP}/manifests/httpbin")
+        settle(page, "Valid manifest")
+        shot(page, "02-manifest-definition")
+
+        page.get_by_role("tab", name="Preview").click()
+        settle(page, "Connection settings")
+        shot(page, "03-manifest-preview")
+
+        page.goto(f"{BASE}{APP}/manifests/jsonplaceholder")
+        settle(page, "Valid manifest")
+        page.get_by_role("tab", name="Test").click()
+        settle(page, "Run against")
+        page.get_by_role("button", name="Run").click()
+        page.get_by_text("rows ·").first.wait_for(timeout=30000)
+        page.wait_for_timeout(800)
+        shot(page, "04-manifest-test")
+
+        page.get_by_role("tab", name="Connections").click()
+        settle(page, "Configure")
+        shot(page, "05-manifest-connections")
+
+        page.get_by_role("tab", name="History").click()
+        settle(page, "rev 1")
+        shot(page, "06-manifest-history")
+
+        # Breaking change check: a saved draft that drops queries, then Publish
+        set_draft("jsonplaceholder", {
+            "name": "jsonplaceholder",
+            "description": "Users only",
+            "url": {"type": "input"},
+            "queries": [{"id": "users", "label": "Users", "request": {"path": "/users"}}],
+        })
+        page.goto(f"{BASE}{APP}/manifests/jsonplaceholder")
+        settle(page, "Breaking for existing connections")
+        shot(page, "07-manifest-breaking-changes")
+        page.get_by_role("button", name="Publish", exact=True).click()
+        settle(page, "Publish breaking changes?")
+        shot(page, "08-publish-confirm", full=False)
+        page.get_by_role("button", name="Cancel").click()
+        set_draft("jsonplaceholder", None)
+
+        page.goto(f"{BASE}{APP}/manifests/new")
+        settle(page, "Connections refer to the manifest by this name")
+        page.get_by_placeholder("my-api").fill("billing-api")
+        settle(page)
+        shot(page, "09-new-manifest")
+
+        # Connections
+        page.goto(f"{BASE}{APP}/connections")
+        settle(page, "httpbin (basic auth)")
+        shot(page, "10-connections")
+
+        # Connection settings for each URL type
+        for uid, name in (("httpbin-bearer", "11-connection-static-url"), ("grafana-play", "12-connection-template-url"), ("jsonplaceholder", "13-connection-input-url")):
+            page.goto(f"{BASE}/connections/datasources/edit/{uid}")
+            settle(page, "Follows manifest")
+            shot(page, name)
+
+        # Query builder in Explore
+        page.goto(f"{BASE}/explore?schemaVersion=1&orgId=1")
+        settle(page)
+        page.goto(
+            f"{BASE}/explore?orgId=1&left="
+            + '%7B%22datasource%22:%22jsonplaceholder%22,%22queries%22:%5B%7B%22refId%22:%22A%22,%22datasource%22:%7B%22uid%22:%22jsonplaceholder%22%7D,'
+            + '%22queryId%22:%22todos%22,%22params%22:%7B%22userId%22:%5B%221%22,%222%22%5D,%22completed%22:%22true%22%7D%7D%5D,%22range%22:%7B%22from%22:%22now-1h%22,%22to%22:%22now%22%7D%7D'
+        )
+        settle(page, "User IDs")
+        page.wait_for_timeout(2500)
+        shot(page, "14-explore-query-builder", full=False)
+
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

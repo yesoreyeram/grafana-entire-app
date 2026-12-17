@@ -1,91 +1,86 @@
 # grafana-entire-app
 
 POC of **composable datasources**. You describe any JSON HTTP API in a **manifest**, publish it
-once to a versioned registry, and create as many **connections** (datasources) from it as you
-need. Each connection has its own URL, credentials and permissions. You don't write or deploy a
-plugin per API.
+once to a shared registry, and create as many **connections** (datasources) from it as you need.
+Each connection has its own URL, credentials and permissions. You don't write or deploy a plugin
+per API.
 
-> **MVP scope.** This is deliberately minimal. There are no guardrails, no request validation, no
-> pagination and no AI authoring. See [Next steps](#next-steps).
+> **MVP scope.** No guardrails, pagination or AI authoring yet. Requirements live in
+> [`docs/requirements/`](docs/requirements/) and the work is tracked as epics in GitHub issues.
+
+![Manifests](docs/screenshots/01-manifests.png)
 
 ## Plugins
 
 | Plugin | ID | Role |
 | --- | --- | --- |
-| App (root, `src/`) | `yesoreyeram-entire-app` | Manifest registry UI: write, publish and version manifests; create and upgrade connections |
-| Datasource (nested, `src/datasource/`) | `yesoreyeram-entire-datasource` | A connection: one instance per API endpoint and credentials. Its Go backend runs the manifest. |
+| App (root, `src/`) | `yesoreyeram-entire-app` | **Manifests** and **Connections** pages: author, test and publish manifests; create connections |
+| Datasource (nested, `src/datasource/`) | `yesoreyeram-entire-datasource` | A connection: one instance per endpoint and credentials. Its Go backend runs the manifest. |
 
 ## Storage model
 
-This follows the design doc's split between **definitions** (manifests) and **instances**
-(connections), mapped to what a plugin can do today:
-
 | What | Stored in | Notes |
 | --- | --- | --- |
-| Manifest registry | App plugin settings, `jsonData.registry` (org-wide) | Stand-in for a `DatasourceDefinition` App Platform kind. Versions are numbered and **immutable**: editing publishes `v(n+1)`. |
-| Connection settings | The datasource's own `url` and `jsonData` (`manifestRef`, `authType`, `username`, `config`) | One manifest → many connections, for example prod and staging with different URLs and credentials |
-| Connection secrets | The datasource's `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`) | Encrypted by Grafana; never sent back to the browser |
+| Manifest registry | App plugin settings, `jsonData.registry` (one per org) | Each entry: the **published** manifest, an optional **draft**, and the last 10 published revisions |
+| Connection settings | Datasource `url` and `jsonData` (`manifest`, `authType`, `username`, `config`) | One manifest → many connections |
+| Connection secrets | Datasource `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`) | Encrypted by Grafana; redacted (`***`) in the query inspector |
 | Permissions | Standard datasource RBAC | Per connection |
 
-**How a connection gets its manifest.** A connection stores only `manifestRef`. The datasource
-backend reads that version from the app's settings through the Grafana API, using the managed
-service account Grafana creates for the datasource plugin (`iam` in `src/datasource/plugin.json`).
-It caches the result by `name@version`, which is safe because versions never change. The query
-editor asks the backend for the same resolved manifest (`resources/manifest`), and the connection
-settings page reads the registry directly. Moving a connection to a new version is an explicit
-**Upgrade** that only changes `manifestRef`.
+**Live manifests.** A connection stores only the manifest **name** and always runs the currently
+published manifest. There is no version pinning. Editing saves a **draft**, which you can run in
+the **Test** tab without affecting connections. **Publish** compares the draft with the published
+manifest and asks for confirmation when a change would break existing panels or alerts (a removed
+query, column or connection field). Older revisions are kept in **History** and can be restored.
 
-Managed service accounts need the `externalServiceAccounts` feature toggle and
-`auth.managed_service_accounts_enabled = true`, and they only support single-org setups. The dev
-`docker-compose.yaml` sets both.
+The datasource backend reads the registry through the Grafana API with the managed service
+account Grafana creates for it (`iam` in `src/datasource/plugin.json`), and caches it for 30 s.
+This needs the `externalServiceAccounts` feature toggle and
+`auth.managed_service_accounts_enabled = true` (single-org only). `docker-compose.yaml` sets both.
 
 ```
-Entire app ── Manifests page ──► registry (app jsonData)      httpbin@1, httpbin@2, jsonplaceholder@1
-   │                                   │ create / upgrade connection
-   ▼                                   ▼
-Connections page             datasource "httpbin (prod)"     url, auth, secrets, manifestRef=httpbin@2
-                             datasource "httpbin (staging)"  url, auth, secrets, manifestRef=httpbin@1
-                                       │
-Panel / alert / recorded query ──► Go backend: resolve manifestRef from the registry (cached)
-                                                → render request → call API → JSON → data frame
+Entire app ── Manifests ──► registry (app jsonData)   httpbin {published, draft?, history}
+   │                              │ create connection
+   ▼                              ▼
+Connections page       datasource "httpbin (prod)"     manifest=httpbin, auth, secrets
+                                  │
+Panel / alert ──► Go backend: resolve published manifest (30 s cache)
+                              → render request → call API → JSON → data frame
 ```
+
+## URL modes
+
+The manifest's `url` decides whether a connection asks for a URL:
+
+| `url.type` | Connection sees | Use for |
+| --- | --- | --- |
+| `input` (default) | A URL field | Self-hosted APIs |
+| `static` | Nothing; read-only "Calls" shows `url.value` | Multi-tenant SaaS where only the token changes |
+| `template` | Only the connection fields used in `url.value` | e.g. `https://${config.stack}.grafana.net` |
 
 ## Try it
 
 ```bash
 npm install
 npm run build                 # or: npm run dev
-mage -v build:linux           # or: go run github.com/magefile/mage -v build:linux
+mage -v build:linux
 docker compose up             # Grafana on http://localhost:3000
 ```
 
-Provisioning (`npm run provisioning` regenerates it from `src/samples/`) does three things:
-
-- Enables the app and seeds the registry with **httpbin@1** and **jsonplaceholder@1**.
-- Creates connections for each auth type against httpbin.org:
+Provisioning (`npm run provisioning` regenerates it from `src/samples/`) seeds the registry with
+**httpbin** (static URL; none, basic, bearer and API-key auth), **jsonplaceholder** (input URL) and
+**grafana-stack** (template URL), and creates connections:
 
 | Connection | Auth | Try the query |
 | --- | --- | --- |
 | `httpbin (basic auth)` | Basic, `user` / `passwd` | **Check basic auth** → `authenticated: true` |
 | `httpbin (bearer token)` | Bearer, `demo-token-123` | **Check bearer token** → `authenticated: true` |
-| `httpbin (API key)` | API key header `X-API-Key: demo-api-key` | **Request headers** → shows `X-Api-Key` |
+| `httpbin (API key)` | Header `X-API-Key: demo-api-key` | **Request headers** |
 | `JSONPlaceholder` | None | **Users**, **Posts by user**, **Todos** |
 
-The app is `autoEnabled`, so it's on in every org even without provisioning. Grafana expands
-`$VAR` in provisioning files, so the generator writes manifest placeholders as `$${...}`.
+These are test values only. Grafana re-applies app provisioning on every start, which resets
+registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep them.
 
-Grafana re-applies the app provisioning on every start, so registry changes made in the UI are
-reset. Remove `provisioning/plugins/app.yaml` to keep them.
-
-### In the UI
-
-1. **Apps → Entire → Manifests.** Open `httpbin`, edit the JSON, then **Publish httpbin@2**. For a
-   new manifest, choose **New manifest**, enter its **Name**, write the JSON and publish `name@1`.
-2. Under **Connections** on that page, choose **Create connection from v2**. You land on its
-   settings: set the URL (`https://httpbin.org`) and pick an auth type, then **Save & test**.
-3. **Apps → Entire → Connections** shows every connection and its version, with **Upgrade** when a
-   newer version exists. You can also switch the version in the connection's settings.
-4. In a panel, pick the connection, choose a query, and fill in the generated parameters.
+`python3 scripts/screenshots.py http://localhost:3000` regenerates `docs/screenshots/`.
 
 ## Manifest reference
 
@@ -93,6 +88,9 @@ reset. Remove `provisioning/plugins/app.yaml` to keep them.
 {
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
+
+  // Optional. type: input (default) | static | template
+  "url": { "type": "template", "value": "https://${config.tenant}.example.com" },
 
   // Extra connection fields, rendered in each connection's settings.
   // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
@@ -150,21 +148,18 @@ query inspector.
 
 | Path | What |
 | --- | --- |
-| `src/pages/` | App pages: manifests list, manifest editor (publish, versions, connections), connections |
+| `src/pages/` | App pages: manifests grid, manifest editor (definition, preview, test, connections, history), connections |
 | `src/shared/registry.ts` | Registry and connection storage (app settings and datasource API) |
 | `src/shared/manifest.ts` | Manifest types and helpers, shared by the app and the datasource |
-| `src/datasource/` | Nested datasource: connection config (manifest version picker, generated fields and auth) and generated query builder |
-| `src/samples/` | `httpbin` and `jsonplaceholder` manifests |
+| `src/datasource/` | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
+| `src/samples/` | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests |
+| `docs/` | Requirements and screenshots |
 | `pkg/` | Go backend of the datasource: manifest parsing, request rendering, auth, JSON → frame |
 | `scripts/provisioning.mjs` | Generates dev provisioning from the samples |
 
 ## Next steps
 
-1. Replace the app-settings registry with a `DatasourceDefinition` App Platform kind (core app), so
-   it works in multi-org setups and doesn't depend on a managed service account.
-2. Guardrails, parameter validation, pagination, discovery-driven dropdowns.
-3. AI-assisted authoring and a playground with request and response traces.
-4. SQL and cloud-auth packs.
+See the epics in GitHub issues and [`docs/requirements/`](docs/requirements/).
 
 ## Development notes
 

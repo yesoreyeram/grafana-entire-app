@@ -49,6 +49,10 @@ type registryEntry struct {
 	Draft *struct {
 		Manifest json.RawMessage `json:"manifest"`
 	} `json:"draft"`
+	// Versions is the format of earlier builds; the last version is treated as published.
+	Versions []struct {
+		Manifest json.RawMessage `json:"manifest"`
+	} `json:"versions"`
 }
 
 type registryDoc struct {
@@ -105,6 +109,8 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) 
 		raw = entry.Draft.Manifest
 	case entry.Current != nil:
 		raw = entry.Current.Manifest
+	case len(entry.Versions) > 0:
+		raw = entry.Versions[len(entry.Versions)-1].Manifest
 	default:
 		return nil, fmt.Errorf("manifest %q has not been published yet", name)
 	}

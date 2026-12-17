@@ -12,7 +12,7 @@ interface Props {
 }
 
 /** JSON editor with live validation and a summary of changes against the published manifest. */
-export function DefinitionTab({ text, onChange, error, diff, isNew, dirty }: Props) {
+export function DefinitionTab({ text, onChange, error, diff, isNew }: Props) {
   const s = usePageStyles();
   const [help, setHelp] = React.useState(false);
   return (
@@ -39,7 +39,6 @@ export function DefinitionTab({ text, onChange, error, diff, isNew, dirty }: Pro
         {!error && diff && (
           <div className={s.panel}>
             <h4>{isNew ? 'New manifest' : 'Compared with published'}</h4>
-            {!dirty && !isNew && <p className={s.muted}>No unsaved edits.</p>}
             {diff.breaking.length > 0 && (
               <>
                 <p>

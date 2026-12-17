@@ -6,7 +6,7 @@
   "autoEnabled": true,
   "info": {
     "keywords": ["app", "datasource", "manifest", "http", "api"],
-    "description": "Build datasources for any JSON HTTP API from versioned manifests, without writing a plugin",
+    "description": "Build datasources for any JSON HTTP API from shared manifests, without writing a plugin",
     "author": {
       "name": "Yesoreyeram"
     },
@@ -24,7 +24,7 @@
       "name": "Manifests",
       "path": "/a/%PLUGIN_ID%/manifests",
       "addToNav": true,
-      "defaultNav": true
+      "defaultNav": false
     },
     {
       "type": "page",
