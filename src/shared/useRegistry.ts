@@ -1,30 +1,39 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Connection, listConnections, loadRegistry, Registry } from './registry';
 
+interface State {
+  registry?: Registry;
+  connections: Connection[];
+  error?: string;
+  loading: boolean;
+}
+
+async function fetchAll(): Promise<State> {
+  try {
+    const [registry, connections] = await Promise.all([loadRegistry(), listConnections()]);
+    return { registry, connections, loading: false };
+  } catch (e) {
+    const error = (e as { data?: { message?: string } }).data?.message ?? String(e);
+    return { connections: [], error, loading: false };
+  }
+}
+
 /** Loads the registry and all connections, with a reload function. */
 export function useRegistry() {
-  const [registry, setRegistry] = useState<Registry>();
-  const [connections, setConnections] = useState<Connection[]>([]);
-  const [error, setError] = useState<string>();
-  const [loading, setLoading] = useState(true);
-
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [r, c] = await Promise.all([loadRegistry(), listConnections()]);
-      setRegistry(r);
-      setConnections(c);
-      setError(undefined);
-    } catch (e) {
-      setError((e as { data?: { message?: string } }).data?.message ?? String(e));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const [state, setState] = useState<State>({ connections: [], loading: true });
 
   useEffect(() => {
-    reload();
-  }, [reload]);
+    let cancelled = false;
+    fetchAll().then((s) => !cancelled && setState(s));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  return { registry, connections, error, loading, reload };
+  const reload = useCallback(async () => {
+    setState((s) => ({ ...s, loading: true }));
+    setState(await fetchAll());
+  }, []);
+
+  return { ...state, reload };
 }

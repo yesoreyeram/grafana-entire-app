@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { PluginPage, config, locationService } from '@grafana/runtime';
 import {
@@ -32,12 +32,13 @@ function ManifestPage() {
   const [busy, setBusy] = useState(false);
   const [connectionName, setConnectionName] = useState('');
 
-  // Start from the latest published version, or a blank manifest.
-  useEffect(() => {
-    if (text === undefined && (isNew || head)) {
-      setText(JSON.stringify(isNew ? BLANK_MANIFEST : head!.manifest, null, 2));
-    }
-  }, [isNew, head, text]);
+  // Until edited, the editor shows the latest published version (or a blank manifest).
+  const initialText = isNew
+    ? JSON.stringify(BLANK_MANIFEST, null, 2)
+    : head
+      ? JSON.stringify(head.manifest, null, 2)
+      : undefined;
+  const editorText = text ?? initialText;
 
   if (loading && !registry) {
     return <LoadingPlaceholder text="Loading manifest" />;
@@ -50,8 +51,8 @@ function ManifestPage() {
     );
   }
 
-  const { manifest: draft, error: draftError } = parseManifest(text);
-  const changed = !!head && text !== JSON.stringify(head.manifest, null, 2);
+  const { manifest: draft, error: draftError } = parseManifest(editorText);
+  const changed = !!head && editorText !== JSON.stringify(head.manifest, null, 2);
   const nextVersion = (head?.version ?? 0) + 1;
   const used = connections.filter((c) => parseRef(c.manifestRef)?.name === name);
 
@@ -128,7 +129,7 @@ function ManifestPage() {
           <CodeEditor
             language="json"
             height={420}
-            value={text ?? ''}
+            value={editorText ?? ''}
             showLineNumbers
             showMiniMap={false}
             onBlur={setText}
