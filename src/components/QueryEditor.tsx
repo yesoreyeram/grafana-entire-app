@@ -1,45 +1,105 @@
-import React, { ChangeEvent } from 'react';
-import { InlineField, Input, Stack } from '@grafana/ui';
-import { QueryEditorProps } from '@grafana/data';
+import React from 'react';
+import { Alert, InlineField, Input, MultiSelect, Select, Stack } from '@grafana/ui';
+import { QueryEditorProps, SelectableValue } from '@grafana/data';
+import { getTemplateSrv } from '@grafana/runtime';
 import { DataSource } from '../datasource';
-import { MyDataSourceOptions, MyQuery } from '../types';
+import { ManifestInput, MyDataSourceOptions, MyQuery } from '../types';
 
 type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
 
-export function QueryEditor({ query, onChange, onRunQuery }: Props) {
-  const onQueryTextChange = (event: ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...query, queryText: event.target.value });
+/** The query builder is generated from the selected query's params in the manifest. */
+export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) {
+  const manifest = datasource.manifest;
+  if (!manifest) {
+    return (
+      <Alert severity="warning" title="No manifest">
+        {datasource.manifestError ?? 'Add a manifest in the datasource settings.'}
+      </Alert>
+    );
+  }
+
+  const selected = manifest.queries.find((q) => q.id === query.queryId);
+  const params = query.params ?? {};
+  // Dashboard variables are offered as options so they can be used in any param.
+  const variables = getTemplateSrv()
+    .getVariables()
+    .map((v) => ({ label: `$${v.name}`, value: `$${v.name}` }));
+
+  const setParam = (key: string, value: string | string[], run = true) => {
+    onChange({ ...query, params: { ...params, [key]: value } });
+    if (run) {
+      onRunQuery();
+    }
   };
 
-  const onConstantChange = (event: ChangeEvent<HTMLInputElement>) => {
-    onChange({ ...query, constant: parseFloat(event.target.value) });
-    // executes the query
-    onRunQuery();
-  };
+  const renderParam = (p: ManifestInput) => {
+    const label = p.label ?? p.key;
+    const value = params[p.key] ?? p.default;
+    const options: Array<SelectableValue<string>> = [
+      ...(p.options ?? []).map((o) => ({ label: o, value: o })),
+      ...variables,
+    ];
 
-  const { queryText, constant } = query;
+    if (p.type === 'multiselect') {
+      const current = Array.isArray(value) ? value : value !== undefined ? [String(value)] : [];
+      return (
+        <InlineField key={p.key} label={label} tooltip={p.description}>
+          <MultiSelect
+            width={40}
+            options={options}
+            value={current}
+            allowCustomValue
+            onChange={(vals) => setParam(p.key, vals.map((v) => v.value!).filter(Boolean))}
+          />
+        </InlineField>
+      );
+    }
+    if (p.type === 'select') {
+      return (
+        <InlineField key={p.key} label={label} tooltip={p.description}>
+          <Select
+            width={24}
+            options={options}
+            value={value !== undefined ? String(value) : null}
+            isClearable
+            allowCustomValue
+            onChange={(o) => setParam(p.key, o?.value ?? '')}
+          />
+        </InlineField>
+      );
+    }
+    return (
+      <InlineField key={p.key} label={label} tooltip={p.description}>
+        <Input
+          width={24}
+          type={p.type === 'number' ? 'number' : 'text'}
+          placeholder={p.placeholder}
+          value={value !== undefined ? String(value) : ''}
+          onChange={(e) => setParam(p.key, e.currentTarget.value, false)}
+          onBlur={() => onRunQuery()}
+        />
+      </InlineField>
+    );
+  };
 
   return (
-    <Stack gap={0}>
-      <InlineField label="Constant">
-        <Input
-          id="query-editor-constant"
-          onChange={onConstantChange}
-          value={constant}
-          width={8}
-          type="number"
-          step="0.1"
+    <Stack direction="column" gap={1}>
+      <InlineField label="Query" labelWidth={12}>
+        <Select
+          width={40}
+          options={manifest.queries.map((q) => ({ label: q.label ?? q.id, value: q.id }))}
+          value={query.queryId ?? null}
+          onChange={(o) => {
+            onChange({ ...query, queryId: o.value, params: {} });
+            onRunQuery();
+          }}
         />
       </InlineField>
-      <InlineField label="Query Text" labelWidth={16} tooltip="Not used yet">
-        <Input
-          id="query-editor-query-text"
-          onChange={onQueryTextChange}
-          value={queryText || ''}
-          required
-          placeholder="Enter a query"
-        />
-      </InlineField>
+      {selected && (selected.params ?? []).length > 0 && (
+        <Stack wrap="wrap" gap={1}>
+          {(selected.params ?? []).map(renderParam)}
+        </Stack>
+      )}
     </Stack>
   );
 }
