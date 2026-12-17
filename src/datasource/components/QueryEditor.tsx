@@ -27,7 +27,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
 
   if (error) {
     return (
-      <Alert severity="warning" title={`Could not load manifest ${datasource.manifestRef ?? ''}`}>
+      <Alert severity="warning" title={`Could not load manifest ${datasource.manifestName ?? ''}`}>
         {error}
       </Alert>
     );

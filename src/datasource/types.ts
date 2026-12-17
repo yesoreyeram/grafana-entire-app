@@ -5,10 +5,14 @@ import type { AuthType } from '../shared/manifest';
 export interface MyQuery extends DataQuery {
   queryId?: string;
   params?: Record<string, string | string[]>;
+  /** Run the manifest's unpublished draft (manifest editor tests only). */
+  draft?: boolean;
 }
 
-/** Connection settings. `manifestRef` ("name@version") points at a version in the app's registry. */
+/** Connection settings. `manifest` is the name of a manifest in the app's registry. */
 export interface MyDataSourceOptions extends DataSourceJsonData {
+  manifest?: string;
+  /** Older builds stored "name@version". */
   manifestRef?: string;
   authType?: AuthType;
   username?: string;

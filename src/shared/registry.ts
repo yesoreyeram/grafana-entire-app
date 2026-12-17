@@ -1,30 +1,37 @@
 // The manifest registry and connections.
 //
-// Storage model (MVP stand-in for the design doc):
-// - Registry: versioned manifests, stored org-wide in the app plugin's settings
-//   (jsonData.registry). Published versions are immutable; editing publishes a new one.
-//   This stands in for a `DatasourceDefinition` App Platform kind.
-// - Connections: ordinary datasources of the nested `yesoreyeram-entire-datasource`
-//   type. Each stores its own URL, config and secrets, plus `manifestRef` (name@version).
-//   The manifest itself is not stored in the connection: the datasource backend reads
-//   the pinned version from this registry (with its managed service account) and caches it.
+// - Registry: one live manifest per name, stored org-wide in the app plugin's settings
+//   (jsonData.registry). Each entry has the published definition, an optional unpublished
+//   draft, and a short history of earlier published definitions for audit and restore.
+// - Connections: datasources of the nested `yesoreyeram-entire-datasource` type. Each stores
+//   its own URL, config and secrets, plus the manifest *name*. Connections always run the
+//   published definition; the datasource backend reads it from this registry.
 import { lastValueFrom } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
-import { formatRef, Manifest, parseRef } from './manifest';
+import { Manifest } from './manifest';
 
 export const APP_ID = 'yesoreyeram-entire-app';
 export const DATASOURCE_TYPE = 'yesoreyeram-entire-datasource';
+export const HISTORY_LIMIT = 10;
 
-export interface ManifestVersion {
-  version: number;
+export interface Revision {
+  revision: number;
   manifest: Manifest;
   publishedAt: string;
   publishedBy?: string;
 }
 
+export interface Draft {
+  manifest: Manifest;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface RegistryEntry {
   name: string;
-  versions: ManifestVersion[];
+  current?: Revision;
+  draft?: Draft;
+  history: Revision[];
 }
 
 export interface Registry {
@@ -35,103 +42,137 @@ export interface Connection {
   uid: string;
   name: string;
   url?: string;
-  manifestRef?: string;
+  manifest?: string;
+  authType?: string;
+  config?: Record<string, string>;
 }
 
 interface AppSettings {
   enabled: boolean;
   pinned: boolean;
-  jsonData?: { registry?: Registry };
+  jsonData?: { registry?: unknown };
 }
 
 const settingsUrl = `/api/plugins/${APP_ID}/settings`;
 
 async function getAppSettings(): Promise<AppSettings> {
-  return lastValueFrom(getBackendSrv().fetch<AppSettings>({ url: settingsUrl, showErrorAlert: false })).then(
-    (r) => r.data
-  );
+  const r = await lastValueFrom(getBackendSrv().fetch<AppSettings>({ url: settingsUrl, showErrorAlert: false }));
+  return r.data;
+}
+
+/** Reads the registry, upgrading entries saved by the earlier versioned format. */
+function normalize(raw: unknown): Registry {
+  const manifests: Record<string, RegistryEntry> = {};
+  const src = (raw as { manifests?: Record<string, any> } | undefined)?.manifests ?? {};
+  for (const [name, e] of Object.entries(src)) {
+    if (Array.isArray(e.versions)) {
+      const revs: Revision[] = e.versions.map((v: any) => ({
+        revision: v.version,
+        manifest: v.manifest,
+        publishedAt: v.publishedAt,
+        publishedBy: v.publishedBy,
+      }));
+      manifests[name] = { name, current: revs[revs.length - 1], history: revs.slice(0, -1).reverse() };
+    } else {
+      manifests[name] = { name, current: e.current, draft: e.draft, history: e.history ?? [] };
+    }
+  }
+  return { manifests };
 }
 
 export async function loadRegistry(): Promise<Registry> {
   const s = await getAppSettings();
-  return s.jsonData?.registry ?? { manifests: {} };
+  return normalize(s.jsonData?.registry);
 }
 
-async function saveRegistry(registry: Registry): Promise<void> {
+/** Read-modify-write of the whole registry. Re-reads right before writing to keep the race window small. */
+async function update(fn: (r: Registry) => void): Promise<Registry> {
   const s = await getAppSettings();
+  const registry = normalize(s.jsonData?.registry);
+  fn(registry);
   await getBackendSrv().post(settingsUrl, {
     enabled: s.enabled,
     pinned: s.pinned,
     jsonData: { ...(s.jsonData ?? {}), registry },
   });
+  return registry;
 }
 
-export function latest(entry?: RegistryEntry): ManifestVersion | undefined {
-  return entry?.versions[entry.versions.length - 1];
+const now = () => new Date().toISOString();
+
+export function saveDraft(name: string, manifest: Manifest, user?: string) {
+  return update((r) => {
+    const e = r.manifests[name] ?? { name, history: [] };
+    e.draft = { manifest: { ...manifest, name }, updatedAt: now(), updatedBy: user };
+    r.manifests[name] = e;
+  });
 }
 
-export function findVersion(registry: Registry, ref?: string): ManifestVersion | undefined {
-  const r = parseRef(ref);
-  return r ? registry.manifests[r.name]?.versions.find((v) => v.version === r.version) : undefined;
+export function discardDraft(name: string) {
+  return update((r) => {
+    if (r.manifests[name]) {
+      delete r.manifests[name].draft;
+    }
+  });
 }
 
-/** Publishes a manifest as the next version of its name. Earlier versions never change. */
-export async function publish(manifest: Manifest, publishedBy?: string): Promise<ManifestVersion> {
-  const registry = await loadRegistry();
-  const entry = registry.manifests[manifest.name] ?? { name: manifest.name, versions: [] };
-  const version: ManifestVersion = {
-    version: (latest(entry)?.version ?? 0) + 1,
-    manifest,
-    publishedAt: new Date().toISOString(),
-    publishedBy,
-  };
-  entry.versions = [...entry.versions, version];
-  registry.manifests[manifest.name] = entry;
-  await saveRegistry(registry);
-  return version;
+/** Publishes: the manifest becomes the live definition for every connection; the old one goes to history. */
+export function publish(name: string, manifest: Manifest, user?: string) {
+  return update((r) => {
+    const e = r.manifests[name] ?? { name, history: [] };
+    if (e.current) {
+      e.history = [e.current, ...e.history].slice(0, HISTORY_LIMIT);
+    }
+    e.current = {
+      revision: (e.current?.revision ?? 0) + 1,
+      manifest: { ...manifest, name },
+      publishedAt: now(),
+      publishedBy: user,
+    };
+    delete e.draft;
+    r.manifests[name] = e;
+  });
 }
 
-export async function deleteManifest(name: string): Promise<void> {
-  const registry = await loadRegistry();
-  delete registry.manifests[name];
-  await saveRegistry(registry);
+export function deleteManifest(name: string) {
+  return update((r) => {
+    delete r.manifests[name];
+  });
 }
+
+/** The manifest name a connection uses. Older builds stored "name@version". */
+export const manifestNameOf = (jsonData?: { manifest?: string; manifestRef?: string }) =>
+  (jsonData?.manifest || jsonData?.manifestRef || '').replace(/@\d+$/, '') || undefined;
 
 export async function listConnections(): Promise<Connection[]> {
   const all =
     await getBackendSrv().get<
-      Array<{ uid: string; name: string; type: string; url?: string; jsonData?: { manifestRef?: string } }>
+      Array<{ uid: string; name: string; type: string; url?: string; jsonData?: Record<string, any> }>
     >('/api/datasources');
   return all
     .filter((d) => d.type === DATASOURCE_TYPE)
-    .map((d) => ({ uid: d.uid, name: d.name, url: d.url, manifestRef: d.jsonData?.manifestRef }));
+    .map((d) => ({
+      uid: d.uid,
+      name: d.name,
+      url: d.url,
+      manifest: manifestNameOf(d.jsonData),
+      authType: d.jsonData?.authType,
+      config: d.jsonData?.config,
+    }));
 }
 
-/** Creates a connection pinned to a manifest version and returns its uid. */
-export async function createConnection(name: string, mv: ManifestVersion): Promise<string> {
+/** Creates a connection that follows a manifest and returns its uid. */
+export async function createConnection(name: string, manifestName: string): Promise<string> {
   const res = await getBackendSrv().post<{ datasource: { uid: string } }>('/api/datasources', {
     name,
     type: DATASOURCE_TYPE,
     access: 'proxy',
-    jsonData: {
-      manifestRef: formatRef(mv.manifest.name, mv.version),
-      authType: 'none',
-    },
+    jsonData: { manifest: manifestName, authType: 'none' },
   });
   return res.datasource.uid;
 }
 
-/** Moves an existing connection to another version of its manifest. Secrets are left untouched. */
-export async function pinConnection(uid: string, mv: ManifestVersion): Promise<void> {
-  const ds = await getBackendSrv().get(`/api/datasources/uid/${uid}`);
-  await getBackendSrv().put(`/api/datasources/uid/${uid}`, {
-    ...ds,
-    jsonData: {
-      ...(ds.jsonData ?? {}),
-      manifestRef: formatRef(mv.manifest.name, mv.version),
-      manifest: undefined, // drop copies written by earlier versions of this app
-    },
-  });
-}
-
 export const connectionSettingsUrl = (uid: string) => `/connections/datasources/edit/${uid}`;
+
+export const exploreUrl = (uid: string) =>
+  `/explore?left=${encodeURIComponent(JSON.stringify({ datasource: uid, queries: [{ refId: 'A', datasource: { uid } }] }))}`;

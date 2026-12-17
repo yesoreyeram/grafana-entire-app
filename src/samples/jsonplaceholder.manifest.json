@@ -1,7 +1,14 @@
 {
   "name": "jsonplaceholder",
   "description": "Users, posts and todos from https://jsonplaceholder.typicode.com",
-  "auth": { "types": ["none", "basic", "apiKey"], "apiKey": { "in": "header", "name": "X-API-Key" } },
+  "url": {
+    "type": "input",
+    "placeholder": "https://jsonplaceholder.typicode.com",
+    "description": "JSONPlaceholder or any API with the same shape"
+  },
+  "auth": {
+    "types": ["none"]
+  },
   "connection": {
     "fields": [
       {
@@ -14,38 +21,86 @@
       }
     ]
   },
-  "health": { "path": "/users/1" },
+  "health": {
+    "path": "/users/1"
+  },
   "queries": [
     {
       "id": "users",
       "label": "Users",
-      "request": { "path": "/users" },
+      "request": {
+        "path": "/users"
+      },
       "frame": {
         "fields": [
-          { "name": "id", "path": "$.id", "type": "number" },
-          { "name": "name", "path": "$.name" },
-          { "name": "email", "path": "$.email" },
-          { "name": "city", "path": "$.address.city" },
-          { "name": "company", "path": "$.company.name" }
+          {
+            "name": "id",
+            "path": "$.id",
+            "type": "number"
+          },
+          {
+            "name": "name",
+            "path": "$.name"
+          },
+          {
+            "name": "email",
+            "path": "$.email"
+          },
+          {
+            "name": "city",
+            "path": "$.address.city"
+          },
+          {
+            "name": "company",
+            "path": "$.company.name"
+          }
         ]
       }
     },
     {
       "id": "posts",
       "label": "Posts by user",
-      "params": [{ "key": "userId", "label": "User ID", "type": "string", "placeholder": "1", "default": "1" }],
-      "request": { "path": "/posts", "query": { "userId": "${userId}", "_limit": "${config.pageSize}" } }
+      "params": [
+        {
+          "key": "userId",
+          "label": "User ID",
+          "type": "string",
+          "placeholder": "1",
+          "default": "1"
+        }
+      ],
+      "request": {
+        "path": "/posts",
+        "query": {
+          "userId": "${userId}",
+          "_limit": "${config.pageSize}"
+        }
+      }
     },
     {
       "id": "todos",
       "label": "Todos",
       "params": [
-        { "key": "completed", "label": "Completed", "type": "select", "options": ["true", "false"] },
-        { "key": "userId", "label": "User IDs", "type": "multiselect", "options": ["1", "2", "3", "4", "5"] }
+        {
+          "key": "completed",
+          "label": "Completed",
+          "type": "select",
+          "options": ["true", "false"]
+        },
+        {
+          "key": "userId",
+          "label": "User IDs",
+          "type": "multiselect",
+          "options": ["1", "2", "3", "4", "5"]
+        }
       ],
       "request": {
         "path": "/todos",
-        "query": { "completed": "${completed}", "userId": "${userId}", "_limit": "${config.pageSize}" }
+        "query": {
+          "completed": "${completed}",
+          "userId": "${userId}",
+          "_limit": "${config.pageSize}"
+        }
       }
     }
   ]

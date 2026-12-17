@@ -1,75 +1,157 @@
 import React, { useState } from 'react';
-import { PluginPage } from '@grafana/runtime';
-import { Alert, Badge, Button, Card, EmptyState, LoadingPlaceholder } from '@grafana/ui';
+import { locationService, PluginPage } from '@grafana/runtime';
+import {
+  Alert,
+  Badge,
+  Button,
+  EmptyState,
+  Icon,
+  Input,
+  LinkButton,
+  LoadingPlaceholder,
+  Select,
+  Stack,
+  TextLink,
+} from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
-import { parseRef } from '../shared/manifest';
-import { connectionSettingsUrl, latest, pinConnection } from '../shared/registry';
+import { AUTH_LABELS, AuthType, resolveBaseUrl } from '../shared/manifest';
+import { connectionSettingsUrl, createConnection, exploreUrl } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
+import { NewConnectionModal, usePageStyles } from '../components/shared';
 
-/** Every connection (datasource) and the manifest version it is pinned to. */
+/** Every connection (datasource) and the manifest it follows. */
 function ConnectionsPage() {
-  const { registry, connections, error, loading, reload } = useRegistry();
-  const [busy, setBusy] = useState(false);
+  const s = usePageStyles();
+  const { registry, connections, error, loading } = useRegistry();
+  const [search, setSearch] = useState('');
+  const [manifestFilter, setManifestFilter] = useState<string>();
+  const [creating, setCreating] = useState(false);
 
-  const upgrade = async (uid: string, name: string) => {
-    const head = latest(registry?.manifests[name]);
-    if (!head) {
-      return;
-    }
-    setBusy(true);
-    try {
-      await pinConnection(uid, head);
-      await reload();
-    } finally {
-      setBusy(false);
-    }
-  };
+  const names = Object.keys(registry?.manifests ?? {}).filter((n) => registry?.manifests[n].current);
+  const rows = connections.filter(
+    (c) =>
+      (!manifestFilter || c.manifest === manifestFilter) &&
+      `${c.name} ${c.manifest ?? ''}`.toLowerCase().includes(search.toLowerCase())
+  );
 
   return (
-    <PluginPage>
-      <p>
-        Connections are datasources. Each keeps its own URL, credentials and permissions, and is pinned to one manifest
-        version.
+    <PluginPage
+      actions={
+        <Button icon="plus" disabled={names.length === 0} onClick={() => setCreating(true)}>
+          New connection
+        </Button>
+      }
+    >
+      <p className={s.intro}>
+        Connections are datasources. Each has its own URL, credentials and permissions, and follows one manifest: use
+        them in panels, alerts and Explore like any other datasource.
       </p>
       {error && <Alert title="Could not load connections">{error}</Alert>}
       {loading && !registry && <LoadingPlaceholder text="Loading connections" />}
-      {registry && connections.length === 0 && (
-        <EmptyState variant="call-to-action" message="No connections yet">
-          Open a manifest and choose Create connection.
+
+      {registry && connections.length === 0 ? (
+        <EmptyState
+          variant="call-to-action"
+          message="No connections yet"
+          button={
+            names.length > 0 ? (
+              <Button icon="plus" onClick={() => setCreating(true)}>
+                New connection
+              </Button>
+            ) : (
+              <LinkButton icon="file-alt" href={prefixRoute(ROUTES.Manifests)}>
+                Go to manifests
+              </LinkButton>
+            )
+          }
+        >
+          Create a connection from a published manifest.
         </EmptyState>
+      ) : (
+        registry && (
+          <>
+            <div className={s.toolbar}>
+              <Input
+                width={40}
+                prefix={<Icon name="search" />}
+                placeholder="Search connections"
+                value={search}
+                onChange={(e) => setSearch(e.currentTarget.value)}
+              />
+              <Select
+                width={30}
+                isClearable
+                placeholder="All manifests"
+                options={names.map((n) => ({ label: n, value: n }))}
+                value={manifestFilter ?? null}
+                onChange={(o) => setManifestFilter(o?.value)}
+              />
+            </div>
+            <table className={s.table}>
+              <thead>
+                <tr>
+                  <th>Connection</th>
+                  <th>Manifest</th>
+                  <th>Calls</th>
+                  <th>Auth</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((c) => {
+                  const entry = c.manifest ? registry.manifests[c.manifest] : undefined;
+                  const m = entry?.current?.manifest;
+                  return (
+                    <tr key={c.uid}>
+                      <td>
+                        <TextLink href={connectionSettingsUrl(c.uid)}>{c.name}</TextLink>
+                      </td>
+                      <td>
+                        {m ? (
+                          <TextLink href={prefixRoute(`${ROUTES.Manifests}/${c.manifest}`)}>{c.manifest!}</TextLink>
+                        ) : (
+                          <Badge
+                            color="red"
+                            icon="exclamation-triangle"
+                            text={c.manifest ? `${c.manifest} (missing)` : 'No manifest'}
+                          />
+                        )}
+                      </td>
+                      <td className={s.mono}>{m ? resolveBaseUrl(m, c.url, c.config) || '—' : '—'}</td>
+                      <td>{AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType}</td>
+                      <td>
+                        <Stack gap={1} justifyContent="flex-end">
+                          <LinkButton
+                            size="sm"
+                            variant="secondary"
+                            fill="text"
+                            icon="cog"
+                            href={connectionSettingsUrl(c.uid)}
+                          >
+                            Configure
+                          </LinkButton>
+                          <LinkButton size="sm" variant="secondary" fill="text" icon="compass" href={exploreUrl(c.uid)}>
+                            Explore
+                          </LinkButton>
+                        </Stack>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </>
+        )
       )}
-      {connections.map((c) => {
-        const ref = parseRef(c.manifestRef);
-        const head = ref && latest(registry?.manifests[ref.name]);
-        const status = !ref || !head ? 'missing' : ref.version < head.version ? 'outdated' : 'latest';
-        return (
-          <Card key={c.uid} href={connectionSettingsUrl(c.uid)}>
-            <Card.Heading>{c.name}</Card.Heading>
-            <Card.Meta>{[c.manifestRef ?? 'no manifest', c.url || 'no URL set']}</Card.Meta>
-            <Card.Tags>
-              {status === 'latest' && <Badge color="green" text="Latest version" />}
-              {status === 'outdated' && <Badge color="orange" text={`v${head!.version} available`} />}
-              {status === 'missing' && <Badge color="red" text="Manifest not in registry" />}
-            </Card.Tags>
-            <Card.Actions>
-              {status === 'outdated' && (
-                <Button size="sm" disabled={busy} onClick={() => upgrade(c.uid, ref!.name)}>
-                  Upgrade to v{head!.version}
-                </Button>
-              )}
-              {ref && head && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => (window.location.href = prefixRoute(`${ROUTES.Manifests}/${ref.name}`))}
-                >
-                  Open manifest
-                </Button>
-              )}
-            </Card.Actions>
-          </Card>
-        );
-      })}
+      <NewConnectionModal
+        isOpen={creating}
+        manifests={names}
+        onDismiss={() => setCreating(false)}
+        onCreate={async (name, manifest) => {
+          const uid = await createConnection(name, manifest);
+          locationService.push(connectionSettingsUrl(uid));
+        }}
+      />
     </PluginPage>
   );
 }

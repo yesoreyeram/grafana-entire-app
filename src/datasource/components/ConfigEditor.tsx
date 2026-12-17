@@ -1,31 +1,46 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Field, FieldSet, Input, RadioButtonGroup, SecretInput, Select, Stack, TextLink } from '@grafana/ui';
-import { DataSourcePluginOptionsEditorProps } from '@grafana/data';
-import { AUTH_LABELS, AuthType, formatRef, ManifestInput, parseRef } from '../../shared/manifest';
-import { APP_ID, findVersion, loadRegistry, Registry } from '../../shared/registry';
+import { css } from '@emotion/css';
+import { DataSourcePluginOptionsEditorProps, GrafanaTheme2 } from '@grafana/data';
+import {
+  Alert,
+  Field,
+  FieldSet,
+  Input,
+  RadioButtonGroup,
+  SecretInput,
+  Select,
+  TextLink,
+  useStyles2,
+} from '@grafana/ui';
+import { AUTH_LABELS, AuthType, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
+import { APP_ID, loadRegistry, manifestNameOf, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
 
 interface Props extends DataSourcePluginOptionsEditorProps<MyDataSourceOptions, MySecureJsonData> {}
 
+const getStyles = (theme: GrafanaTheme2) => ({
+  resolved: css({
+    fontFamily: theme.typography.fontFamilyMonospace,
+    padding: theme.spacing(0.75, 1),
+    background: theme.colors.background.secondary,
+    border: `1px solid ${theme.colors.border.weak}`,
+    borderRadius: theme.shape.radius.default,
+    display: 'inline-block',
+  }),
+});
+
 /**
  * A connection's settings:
- *  1. Manifest: which registry version it runs (authored in the Entire app, not here).
- *  2. Connection: URL plus the fields that version declares.
- *  3. Authentication: the auth types that version allows.
+ *  1. Manifest: which manifest it follows (authored in the Entire app, not here).
+ *  2. Connection: the URL (only when the manifest asks for one) and the manifest's connection fields.
+ *  3. Authentication: the auth types the manifest allows.
  */
 export function ConfigEditor({ options, onOptionsChange }: Props) {
+  const styles = useStyles2(getStyles);
   const { jsonData, secureJsonFields, secureJsonData } = options;
   const [registry, setRegistry] = useState<Registry>();
   const [registryError, setRegistryError] = useState<string>();
-  const ref = parseRef(jsonData.manifestRef);
-  // The connection stores only the reference; the manifest is read from the registry.
-  const manifest = registry ? findVersion(registry, jsonData.manifestRef)?.manifest : undefined;
-  const error =
-    registry && jsonData.manifestRef && !manifest
-      ? `${jsonData.manifestRef} is not in the registry. Pick another version.`
-      : registry && !jsonData.manifestRef
-        ? 'Pick a manifest and version.'
-        : undefined;
+  const name = manifestNameOf(jsonData);
 
   useEffect(() => {
     loadRegistry()
@@ -33,12 +48,18 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       .catch(() => setRegistryError('Could not read the manifest registry. Is the Entire app enabled?'));
   }, []);
 
+  const manifest = name ? registry?.manifests[name]?.current?.manifest : undefined;
+  const error =
+    registry && name && !manifest
+      ? `Manifest "${name}" is not published in the registry.`
+      : registry && !name
+        ? 'Pick the manifest this connection follows.'
+        : undefined;
+
   const setJsonData = (patch: Partial<MyDataSourceOptions>) =>
     onOptionsChange({ ...options, jsonData: { ...jsonData, ...patch } });
-
   const setSecret = (key: string, value: string) =>
     onOptionsChange({ ...options, secureJsonData: { ...secureJsonData, [key]: value } });
-
   const resetSecret = (key: string) =>
     onOptionsChange({
       ...options,
@@ -46,17 +67,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       secureJsonData: { ...secureJsonData, [key]: '' },
     });
 
-  // Pinning a version stores only its reference.
-  const pin = (name: string, version: number) => setJsonData({ manifestRef: formatRef(name, version) });
-
-  const manifestOptions = Object.keys(registry?.manifests ?? {}).map((n) => ({ label: n, value: n }));
-  const versionOptions = (ref ? (registry?.manifests[ref.name]?.versions ?? []) : []).map((v) => ({
-    label: `v${v.version}`,
-    value: v.version,
-    description: `Published ${new Date(v.publishedAt).toLocaleDateString()}`,
-  }));
-  const latestVersion = versionOptions[versionOptions.length - 1]?.value;
-
+  const t = urlType(manifest);
   const authTypes: AuthType[] = Array.from(new Set<AuthType>(['none', ...(manifest?.auth?.types ?? [])]));
   const authType = jsonData.authType ?? 'none';
   const apiKeyIn = manifest?.auth?.apiKey?.in ?? 'header';
@@ -79,14 +90,14 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
     if (f.type === 'secret') {
       return secretField(`config.${f.key}`, label, f.description);
     }
-    const value = jsonData.config?.[f.key] ?? (f.default !== undefined ? String(f.default) : '');
+    const value = jsonData.config?.[f.key] ?? '';
     const setValue = (v: string) => setJsonData({ config: { ...jsonData.config, [f.key]: v } });
     if (f.type === 'select') {
       return (
         <Field key={f.key} label={label} description={f.description}>
           <Select
             width={40}
-            value={value || null}
+            value={value || (f.default !== undefined ? String(f.default) : null)}
             options={(f.options ?? []).map((o) => ({ label: o, value: o }))}
             onChange={(o) => setValue(o?.value ?? '')}
           />
@@ -99,7 +110,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
           width={40}
           type={f.type === 'number' ? 'number' : 'text'}
           value={value}
-          placeholder={f.placeholder}
+          placeholder={f.placeholder ?? (f.default !== undefined ? String(f.default) : undefined)}
           onChange={(e) => setValue(e.currentTarget.value)}
         />
       </Field>
@@ -108,65 +119,65 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
 
   return (
     <>
-      <FieldSet label="1. Manifest">
+      <FieldSet label="Manifest">
         <p>
-          Manifests are written and versioned in the{' '}
-          <TextLink href={`/a/${APP_ID}/manifests${ref ? `/${ref.name}` : ''}`} inline>
+          Manifests are written and published in the{' '}
+          <TextLink href={`/a/${APP_ID}/manifests${name ? `/${name}` : ''}`} inline>
             Entire app
           </TextLink>
-          . This connection runs one version of one manifest.
+          . This connection always uses the published version of the manifest it follows.
         </p>
         {registryError && <Alert severity="warning" title={registryError} />}
-        <Stack gap={2}>
-          <Field label="Manifest">
-            <Select
-              width={30}
-              options={manifestOptions}
-              value={ref?.name ?? null}
-              placeholder="Choose a manifest"
-              onChange={(o) => {
-                const versions = registry?.manifests[o.value!]?.versions ?? [];
-                pin(o.value!, versions[versions.length - 1].version);
-              }}
-            />
-          </Field>
-          <Field label="Version">
-            <Select
-              width={20}
-              options={versionOptions}
-              value={ref?.version ?? null}
-              disabled={!ref}
-              onChange={(o) => ref && pin(ref.name, o.value!)}
-            />
-          </Field>
-        </Stack>
-        {ref && latestVersion && ref.version < latestVersion && (
-          <Alert severity="info" title={`v${latestVersion} of ${ref.name} is available`}>
-            Choose it above and save to upgrade this connection.
-          </Alert>
-        )}
+        <Field label="Follows manifest">
+          <Select
+            width={40}
+            options={Object.values(registry?.manifests ?? {})
+              .filter((e) => e.current)
+              .map((e) => ({ label: e.name, value: e.name, description: e.current?.manifest.description }))}
+            value={name ?? null}
+            placeholder="Choose a manifest"
+            onChange={(o) => setJsonData({ manifest: o.value, manifestRef: undefined })}
+          />
+        </Field>
         {error && <Alert severity="warning" title={error} />}
       </FieldSet>
 
       {manifest && (
-        <FieldSet label="2. Connection">
-          <Field label="URL" description="Base URL; request paths from the manifest are added to it">
-            <Input
-              width={60}
-              value={options.url}
-              placeholder="https://api.example.com"
-              onChange={(e) => onOptionsChange({ ...options, url: e.currentTarget.value })}
-            />
-          </Field>
+        <FieldSet label="Connection">
+          {t === 'input' && (
+            <Field
+              label="URL"
+              description={manifest.url?.description ?? 'Request paths from the manifest are added to it'}
+            >
+              <Input
+                width={60}
+                value={options.url}
+                placeholder={manifest.url?.placeholder ?? 'https://api.example.com'}
+                onChange={(e) => onOptionsChange({ ...options, url: e.currentTarget.value })}
+              />
+            </Field>
+          )}
           {(manifest.connection?.fields ?? []).map(connectionField)}
+          {t !== 'input' && (
+            <Field
+              label="Calls"
+              description={
+                t === 'static'
+                  ? 'The manifest sets this URL. Connections only differ in credentials.'
+                  : 'Built from the fields above by the manifest’s URL template.'
+              }
+            >
+              <span className={styles.resolved}>{resolveBaseUrl(manifest, options.url, jsonData.config)}</span>
+            </Field>
+          )}
         </FieldSet>
       )}
 
       {manifest && (
-        <FieldSet label="3. Authentication">
+        <FieldSet label="Authentication">
           <Field label="Auth type">
             <RadioButtonGroup<AuthType>
-              options={authTypes.map((t) => ({ label: AUTH_LABELS[t] ?? t, value: t }))}
+              options={authTypes.map((a) => ({ label: AUTH_LABELS[a] ?? a, value: a }))}
               value={authType}
               onChange={(v) => setJsonData({ authType: v })}
             />

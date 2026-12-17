@@ -2,15 +2,16 @@ import { CoreApp, DataSourceInstanceSettings, ScopedVars } from '@grafana/data';
 import { DataSourceWithBackend, getTemplateSrv } from '@grafana/runtime';
 
 import { Manifest } from '../shared/manifest';
+import { manifestNameOf } from '../shared/registry';
 import { MyDataSourceOptions, MyQuery } from './types';
 
 export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptions> {
-  manifestRef?: string;
+  manifestName?: string;
   private manifestPromise?: Promise<Manifest>;
 
   constructor(instanceSettings: DataSourceInstanceSettings<MyDataSourceOptions>) {
     super(instanceSettings);
-    this.manifestRef = instanceSettings.jsonData.manifestRef;
+    this.manifestName = manifestNameOf(instanceSettings.jsonData);
   }
 
   /** The pinned manifest version, resolved by the backend from the app's registry. */
