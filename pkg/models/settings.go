@@ -10,14 +10,13 @@ import (
 
 // PluginSettings are one datasource instance's settings.
 //
-// jsonData:       { manifestRef, manifest, authType, username, config: {key: value} }
+// jsonData:       { manifestRef, authType, username, config: {key: value} }
 // secureJsonData: { password, token, apiKey, "config.<key>" for secret fields }
 //
-// manifestRef ("name@version") points at the Entire app's registry; manifest is
-// the read-only copy of that version the app writes for the backend.
+// manifestRef ("name@version") points at a version in the Entire app's registry.
+// The manifest itself is not stored in the connection.
 type PluginSettings struct {
 	URL         string         `json:"-"`
-	Manifest    string         `json:"manifest"`
 	AuthType    string         `json:"authType"` // none, basic, bearer, apiKey
 	ManifestRef string         `json:"manifestRef"`
 	Username    string         `json:"username"`

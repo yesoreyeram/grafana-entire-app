@@ -10,7 +10,18 @@ import (
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
+
+// staticSource stands in for the registry in tests.
+type staticSource struct{ m *manifest.Manifest }
+
+func (s staticSource) Resolve(_ context.Context, ref string) (*manifest.Manifest, error) {
+	if _, _, err := ParseRef(ref); err != nil {
+		return nil, err
+	}
+	return s.m, nil
+}
 
 const testManifest = `{
   "name": "demo",
@@ -33,10 +44,18 @@ const testManifest = `{
 
 func newDS(t *testing.T, url string, jsonData map[string]any, secure map[string]string) *Datasource {
 	t.Helper()
-	jsonData["manifest"] = testManifest
+	if _, ok := jsonData["manifestRef"]; !ok {
+		jsonData["manifestRef"] = "demo@1"
+	}
 	b, _ := json.Marshal(jsonData)
 	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{URL: url, JSONData: b, DecryptedSecureJSONData: secure})
-	return inst.(*Datasource)
+	ds := inst.(*Datasource)
+	m, err := manifest.Parse(testManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds.source = staticSource{m}
+	return ds
 }
 
 func run(t *testing.T, ds *Datasource, queryJSON string) backend.DataResponse {
@@ -85,11 +104,45 @@ func TestQueryWithAPIKeyAndInferredColumns(t *testing.T) {
 	}
 }
 
-func TestBrokenManifestIsReported(t *testing.T) {
-	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{JSONData: []byte(`{"manifest":"{"}`)})
+func TestMissingManifestRefIsReported(t *testing.T) {
+	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{JSONData: []byte(`{}`)})
 	res, _ := inst.(*Datasource).CheckHealth(context.Background(), &backend.CheckHealthRequest{})
-	if res.Status != backend.HealthStatusError {
-		t.Fatalf("expected error, got %+v", res)
+	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, "no manifest version") {
+		t.Fatalf("expected a missing manifest error, got %+v", res)
+	}
+}
+
+func TestRegistryResolvesFromAppSettings(t *testing.T) {
+	var calls int
+	grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/plugins/"+AppID+"/settings" || r.Header.Get("Authorization") != "Bearer sa-token" {
+			t.Errorf("unexpected registry request %s %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"jsonData":{"registry":{"manifests":{"demo":{"name":"demo","versions":[
+			{"version":1,"manifest":` + testManifest + `},
+			{"version":2,"manifest":{"name":"demo","queries":[{"id":"v2only","request":{"path":"/x"}}]}}
+		]}}}}}`))
+	}))
+	defer grafana.Close()
+	ctx := backend.WithGrafanaConfig(context.Background(), backend.NewGrafanaCfg(map[string]string{
+		backend.AppURL:          grafana.URL,
+		backend.AppClientSecret: "sa-token",
+	}))
+	reg := newGrafanaRegistry()
+
+	m, err := reg.Resolve(ctx, "demo@2")
+	if err != nil || m.Queries[0].ID != "v2only" {
+		t.Fatalf("resolve v2: %v %+v", err, m)
+	}
+	if _, err := reg.Resolve(ctx, "demo@2"); err != nil || calls != 1 {
+		t.Fatalf("expected the version to be cached, calls=%d err=%v", calls, err)
+	}
+	if _, err := reg.Resolve(ctx, "demo@9"); err == nil || !strings.Contains(err.Error(), "no version 9") {
+		t.Fatalf("expected missing version error, got %v", err)
+	}
+	if _, err := reg.Resolve(context.Background(), "demo@1"); err == nil {
+		t.Fatal("expected an error without a service account token")
 	}
 }
 

@@ -19,26 +19,37 @@ import (
 var (
 	_ backend.QueryDataHandler      = (*Datasource)(nil)
 	_ backend.CheckHealthHandler    = (*Datasource)(nil)
+	_ backend.CallResourceHandler   = (*Datasource)(nil)
 	_ instancemgmt.InstanceDisposer = (*Datasource)(nil)
 )
 
-// NewDatasource creates one instance: its settings plus the manifest it runs.
-// A broken manifest doesn't fail creation; queries and "Save & test" report it.
+// Registry is where connections resolve their manifest. One per plugin process;
+// it caches resolved versions, which never change.
+var Registry ManifestSource = newGrafanaRegistry()
+
+// NewDatasource creates one connection: its own settings plus a reference
+// (manifestRef) to a manifest version in the app's registry. The manifest itself
+// is not stored here; it is resolved from the registry when needed.
 func NewDatasource(_ context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{client: &http.Client{Timeout: 30 * time.Second}}
+	ds := &Datasource{client: &http.Client{Timeout: 30 * time.Second}, source: Registry}
 	ds.settings, ds.err = models.LoadPluginSettings(s)
-	if ds.err == nil {
-		ds.manifest, ds.err = manifest.Parse(ds.settings.Manifest)
-	}
 	return ds, nil
 }
 
-// Datasource is one configured instance of a manifest.
+// Datasource is one connection.
 type Datasource struct {
 	settings *models.PluginSettings
-	manifest *manifest.Manifest
+	source   ManifestSource
 	client   *http.Client
 	err      error
+}
+
+// manifest resolves this connection's pinned manifest version.
+func (d *Datasource) manifest(ctx context.Context) (*manifest.Manifest, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.source.Resolve(ctx, d.settings.ManifestRef)
 }
 
 // Dispose is called when settings change and a new instance replaces this one.
@@ -60,14 +71,15 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 }
 
 func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.DataResponse {
-	if d.err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, d.err.Error())
+	m, err := d.manifest(ctx)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
 	var qm queryModel
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
-	qt, ok := d.manifest.Query(qm.QueryID)
+	qt, ok := m.Query(qm.QueryID)
 	if !ok {
 		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
 	}
@@ -82,7 +94,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	}
 	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
 
-	req, err := buildRequest(ctx, d.manifest, &qt.Request, v)
+	req, err := buildRequest(ctx, m, &qt.Request, v)
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
@@ -121,29 +133,45 @@ func (d *Datasource) redact(s string) string {
 // CheckHealth backs "Save & test": it parses the manifest and, if the manifest
 // declares a health request, sends it.
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
-	if d.err != nil {
-		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: d.err.Error()}, nil
+	m, err := d.manifest(ctx)
+	if err != nil {
+		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
 	}
-	if d.manifest.Health == nil {
+	if m.Health == nil {
 		return &backend.CheckHealthResult{
 			Status:  backend.HealthStatusOk,
-			Message: fmt.Sprintf("Manifest %s loaded with %d queries (no health request declared).", d.ref(), len(d.manifest.Queries)),
+			Message: fmt.Sprintf("Manifest %s loaded with %d queries (no health request declared).", d.settings.ManifestRef, len(m.Queries)),
 		}, nil
 	}
 	now := time.Now()
-	req, err := buildRequest(ctx, d.manifest, d.manifest.Health, vars{params: map[string]any{}, settings: d.settings, from: now.Add(-time.Hour), to: now})
+	req, err := buildRequest(ctx, m, m.Health, vars{params: map[string]any{}, settings: d.settings, from: now.Add(-time.Hour), to: now})
 	if err != nil {
 		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
 	}
 	if _, err := doJSON(d.client, req); err != nil {
 		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
 	}
-	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, d.ref())}, nil
+	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, d.settings.ManifestRef)}, nil
 }
 
-func (d *Datasource) ref() string {
-	if d.settings.ManifestRef != "" {
-		return d.settings.ManifestRef
+// CallResource serves GET /manifest: the resolved manifest for the query editor,
+// so the browser reads the same version the backend runs.
+func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+	if req.Path != "manifest" {
+		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound})
 	}
-	return d.manifest.Name
+	m, err := d.manifest(ctx)
+	if err != nil {
+		body, _ := json.Marshal(map[string]string{"message": err.Error()})
+		return sender.Send(&backend.CallResourceResponse{Status: http.StatusBadRequest, Body: body})
+	}
+	body, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return sender.Send(&backend.CallResourceResponse{
+		Status:  http.StatusOK,
+		Headers: map[string][]string{"Content-Type": {"application/json"}},
+		Body:    body,
+	})
 }
