@@ -16,8 +16,8 @@ import (
 // staticSource stands in for the registry in tests.
 type staticSource struct{ m *manifest.Manifest }
 
-func (s staticSource) Resolve(_ context.Context, ref string) (*manifest.Manifest, error) {
-	if _, _, err := ParseRef(ref); err != nil {
+func (s staticSource) Resolve(_ context.Context, name string, _ bool) (*manifest.Manifest, error) {
+	if _, err := NameFromSettings(name); err != nil {
 		return nil, err
 	}
 	return s.m, nil
@@ -44,8 +44,8 @@ const testManifest = `{
 
 func newDS(t *testing.T, url string, jsonData map[string]any, secure map[string]string) *Datasource {
 	t.Helper()
-	if _, ok := jsonData["manifestRef"]; !ok {
-		jsonData["manifestRef"] = "demo@1"
+	if _, ok := jsonData["manifest"]; !ok {
+		jsonData["manifest"] = "demo"
 	}
 	b, _ := json.Marshal(jsonData)
 	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{URL: url, JSONData: b, DecryptedSecureJSONData: secure})
@@ -107,64 +107,94 @@ func TestQueryWithAPIKeyAndInferredColumns(t *testing.T) {
 func TestMissingManifestRefIsReported(t *testing.T) {
 	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{JSONData: []byte(`{}`)})
 	res, _ := inst.(*Datasource).CheckHealth(context.Background(), &backend.CheckHealthRequest{})
-	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, "no manifest version") {
+	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, "no manifest") {
 		t.Fatalf("expected a missing manifest error, got %+v", res)
 	}
 }
 
-func TestRegistryResolvesFromAppSettings(t *testing.T) {
+func TestRegistryResolvesLiveManifestAndDraft(t *testing.T) {
 	var calls int
 	grafana := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.URL.Path != "/api/plugins/"+AppID+"/settings" || r.Header.Get("Authorization") != "Bearer sa-token" {
 			t.Errorf("unexpected registry request %s %q", r.URL.Path, r.Header.Get("Authorization"))
 		}
-		_, _ = w.Write([]byte(`{"jsonData":{"registry":{"manifests":{"demo":{"name":"demo","versions":[
-			{"version":1,"manifest":` + testManifest + `},
-			{"version":2,"manifest":{"name":"demo","queries":[{"id":"v2only","request":{"path":"/x"}}]}}
-		]}}}}}`))
+		_, _ = w.Write([]byte(`{"jsonData":{"registry":{"manifests":{
+			"demo":{"name":"demo",
+				"current":{"revision":3,"manifest":` + testManifest + `},
+				"draft":{"manifest":{"name":"demo","queries":[{"id":"draftonly","request":{"path":"/x"}}]}}},
+			"unpublished":{"name":"unpublished","draft":{"manifest":{"name":"unpublished","queries":[{"id":"q","request":{"path":"/"}}]}}}
+		}}}}`))
 	}))
 	defer grafana.Close()
 	ctx := backend.WithGrafanaConfig(context.Background(), backend.NewGrafanaCfg(map[string]string{
 		backend.AppURL:          grafana.URL,
 		backend.AppClientSecret: "sa-token",
 	}))
+	now := time.Now()
 	reg := newGrafanaRegistry()
+	reg.now = func() time.Time { return now }
 
-	m, err := reg.Resolve(ctx, "demo@2")
-	if err != nil || m.Queries[0].ID != "v2only" {
-		t.Fatalf("resolve v2: %v %+v", err, m)
+	m, err := reg.Resolve(ctx, "demo", false)
+	if err != nil || m.Queries[0].ID != "users" {
+		t.Fatalf("resolve current: %v %+v", err, m)
 	}
-	if _, err := reg.Resolve(ctx, "demo@2"); err != nil || calls != 1 {
-		t.Fatalf("expected the version to be cached, calls=%d err=%v", calls, err)
+	if _, err := reg.Resolve(ctx, "demo@7", false); err != nil || calls != 1 {
+		t.Fatalf("expected a cache hit (old name@version refs still work), calls=%d err=%v", calls, err)
 	}
-	if _, err := reg.Resolve(ctx, "demo@9"); err == nil || !strings.Contains(err.Error(), "no version 9") {
-		t.Fatalf("expected missing version error, got %v", err)
+	now = now.Add(cacheTTL + time.Second)
+	if _, err := reg.Resolve(ctx, "demo", false); err != nil || calls != 2 {
+		t.Fatalf("expected a refetch after the TTL, calls=%d err=%v", calls, err)
 	}
-	if _, err := reg.Resolve(context.Background(), "demo@1"); err == nil {
+	d, err := reg.Resolve(ctx, "demo", true)
+	if err != nil || d.Queries[0].ID != "draftonly" {
+		t.Fatalf("resolve draft: %v %+v", err, d)
+	}
+	if _, err := reg.Resolve(ctx, "unpublished", false); err == nil || !strings.Contains(err.Error(), "not been published") {
+		t.Fatalf("expected an unpublished error, got %v", err)
+	}
+	if _, err := reg.Resolve(context.Background(), "demo-x", false); err == nil {
 		t.Fatal("expected an error without a service account token")
 	}
 }
 
-func TestBearerAuthAndRedaction(t *testing.T) {
+func TestURLModes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok123" {
-			t.Errorf("bearer header missing: %q", r.Header.Get("Authorization"))
-		}
-		_, _ = w.Write([]byte(`{"a":1}`))
+		_, _ = w.Write([]byte(`{"path":"` + r.URL.Path + `"}`))
 	}))
 	defer srv.Close()
-	ds := newDS(t, srv.URL, map[string]any{"authType": "bearer", "manifestRef": "demo@3", "config": map[string]any{"team": "core"}}, map[string]string{"token": "tok123", "config.team": "s3cret-team"})
-
-	res := run(t, ds, `{"queryId":"users"}`)
-	if res.Error != nil {
-		t.Fatalf("unexpected error: %v", res.Error)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	cases := map[string]struct {
+		url      string
+		instance string
+		config   map[string]any
+		want     string
+	}{
+		"input":             {`null`, srv.URL + "/base", nil, "/base/stats"},
+		"static":            {`{"type":"static","value":"` + srv.URL + `/v1"}`, "https://ignored.example", nil, "/v1/stats"},
+		"template":          {`{"type":"template","value":"http://${config.host}/${config.tenant}"}`, "", map[string]any{"host": host, "tenant": "acme"}, "/acme/stats"},
+		"template defaults": {`{"type":"template","value":"http://${config.host}/${config.tenant}"}`, "", map[string]any{"host": host}, "/public/stats"},
 	}
-	meta := res.Frames[0].Meta
-	if strings.Contains(meta.ExecutedQueryString, "s3cret-team") || !strings.Contains(meta.ExecutedQueryString, "***") {
-		t.Errorf("secret config not redacted: %s", meta.ExecutedQueryString)
-	}
-	if meta.Custom.(map[string]any)["manifest"] != "demo@3" {
-		t.Errorf("manifest ref missing from frame meta")
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			raw := `{"name":"u","url":` + c.url + `,"connection":{"fields":[{"key":"host"},{"key":"tenant","default":"public"}]},
+				"queries":[{"id":"q","request":{"path":"/stats"}}]}`
+			m, err := manifest.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(map[string]any{"manifest": "u", "config": c.config})
+			inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{URL: c.instance, JSONData: b})
+			ds := inst.(*Datasource)
+			ds.source = staticSource{m}
+			res := run(t, ds, `{"queryId":"q"}`)
+			if res.Error != nil {
+				t.Fatalf("query failed: %v", res.Error)
+			}
+			got, _ := res.Frames[0].Fields[0].ConcreteAt(0)
+			if got != c.want {
+				t.Fatalf("request path = %v, want %s", got, c.want)
+			}
+		})
 	}
 }

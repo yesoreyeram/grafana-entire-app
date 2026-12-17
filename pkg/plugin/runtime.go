@@ -24,6 +24,7 @@ var placeholder = regexp.MustCompile(`\$\{([^}]+)\}`)
 type vars struct {
 	params   map[string]any
 	settings *models.PluginSettings
+	manifest *manifest.Manifest
 	from, to time.Time
 }
 
@@ -39,10 +40,16 @@ func (v vars) lookup(name string) string {
 		return strconv.FormatInt(v.to.UnixMilli(), 10)
 	}
 	if key, ok := strings.CutPrefix(name, "config."); ok {
-		if s, ok := v.settings.SecretConfig[key]; ok {
+		if s, ok := v.settings.SecretConfig[key]; ok && s != "" {
 			return s
 		}
-		return stringify(v.settings.Config[key])
+		if s := stringify(v.settings.Config[key]); s != "" {
+			return s
+		}
+		if v.manifest != nil {
+			return v.manifest.FieldDefault(key)
+		}
+		return ""
 	}
 	return stringify(v.params[name])
 }
@@ -82,11 +89,31 @@ func stringify(v any) string {
 	}
 }
 
-// buildRequest renders a request template against the instance's base URL and auth.
-func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request, v vars) (*http.Request, error) {
-	base, err := url.Parse(v.settings.URL)
+// baseURL resolves the base URL from the manifest's URL type and the connection.
+func baseURL(m *manifest.Manifest, v vars) (*url.URL, error) {
+	raw := v.settings.URL
+	switch m.URLType() {
+	case "static":
+		raw = m.URL.Value
+	case "template":
+		raw = v.render(m.URL.Value, nil)
+	}
+	base, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || base.Host == "" {
-		return nil, fmt.Errorf("set a valid URL in the datasource settings")
+		if m.URLType() == "input" {
+			return nil, fmt.Errorf("set the URL in this connection's settings")
+		}
+		return nil, fmt.Errorf("base URL %q is not valid: fill in the connection fields it uses", raw)
+	}
+	return base, nil
+}
+
+// buildRequest renders a request template against the connection's base URL and auth.
+func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request, v vars) (*http.Request, error) {
+	v.manifest = m
+	base, err := baseURL(m, v)
+	if err != nil {
+		return nil, err
 	}
 	u := *base
 	u.Path = strings.TrimSuffix(base.Path, "/") + v.render(r.Path, url.PathEscape)

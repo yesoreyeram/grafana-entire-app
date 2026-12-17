@@ -13,10 +13,41 @@ import (
 type Manifest struct {
 	Name        string      `json:"name"`
 	Description string      `json:"description,omitempty"`
+	URL         *URL        `json:"url,omitempty"`
 	Connection  Connection  `json:"connection,omitempty"`
 	Auth        Auth        `json:"auth,omitempty"`
 	Health      *Request    `json:"health,omitempty"`
 	Queries     []QueryType `json:"queries"`
+}
+
+// URL says where the base URL comes from:
+//   - "input" (default): each connection enters its own URL
+//   - "static": always Value; connections only differ in credentials (e.g. a multi-tenant SaaS)
+//   - "template": Value with ${config.key} parts that each connection fills in
+//     (e.g. "https://${config.stack}.grafana.net"); empty parts use the field's default
+type URL struct {
+	Type        string `json:"type,omitempty"`
+	Value       string `json:"value,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// URLType returns input, static or template.
+func (m *Manifest) URLType() string {
+	if m.URL == nil || m.URL.Type == "" {
+		return "input"
+	}
+	return m.URL.Type
+}
+
+// FieldDefault returns the default of a connection field, as text.
+func (m *Manifest) FieldDefault(key string) string {
+	for _, f := range m.Connection.Fields {
+		if f.Key == key && f.Default != nil {
+			return fmt.Sprint(f.Default)
+		}
+	}
+	return ""
 }
 
 // Connection lists extra config fields shown in the generated config form.
@@ -89,6 +120,15 @@ func Parse(raw string) (*Manifest, error) {
 	}
 	if len(m.Queries) == 0 {
 		return nil, fmt.Errorf("manifest has no queries")
+	}
+	switch m.URLType() {
+	case "input":
+	case "static", "template":
+		if m.URL.Value == "" {
+			return nil, fmt.Errorf("url.value is required for url type %q", m.URL.Type)
+		}
+	default:
+		return nil, fmt.Errorf("url.type must be input, static or template")
 	}
 	return &m, nil
 }

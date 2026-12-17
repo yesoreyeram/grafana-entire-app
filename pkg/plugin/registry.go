@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,62 +17,113 @@ import (
 // AppID is the plugin whose settings hold the manifest registry.
 const AppID = "yesoreyeram-entire-app"
 
-// ManifestSource resolves a manifest reference ("name@version").
+// cacheTTL bounds how long a published manifest is reused before the registry
+// is read again. Manifests are live (not versioned), so edits reach every
+// connection within this window.
+const cacheTTL = 30 * time.Second
+
+// ManifestSource resolves a manifest by name: the published definition, or
+// the unpublished draft when testing from the manifest editor.
 type ManifestSource interface {
-	Resolve(ctx context.Context, ref string) (*manifest.Manifest, error)
+	Resolve(ctx context.Context, name string, draft bool) (*manifest.Manifest, error)
 }
 
-var refPattern = regexp.MustCompile(`^(.+)@(\d+)$`)
-
-// ParseRef splits "name@version".
-func ParseRef(ref string) (string, int, error) {
-	m := refPattern.FindStringSubmatch(strings.TrimSpace(ref))
-	if m == nil {
-		return "", 0, fmt.Errorf("this connection has no manifest version selected: pick one in its settings")
+// NameFromSettings returns the manifest name a connection uses. Older
+// connections stored "name@version"; the version part is ignored.
+func NameFromSettings(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if i := strings.LastIndex(name, "@"); i > 0 {
+		name = name[:i]
 	}
-	v, _ := strconv.Atoi(m[2])
-	return m[1], v, nil
+	if name == "" {
+		return "", fmt.Errorf("this connection has no manifest: pick one in its settings")
+	}
+	return name, nil
 }
 
-// registryDoc is the part of the app's settings this backend reads.
+type registryEntry struct {
+	Current *struct {
+		Manifest json.RawMessage `json:"manifest"`
+		Revision int             `json:"revision"`
+	} `json:"current"`
+	Draft *struct {
+		Manifest json.RawMessage `json:"manifest"`
+	} `json:"draft"`
+}
+
 type registryDoc struct {
 	JSONData struct {
 		Registry struct {
-			Manifests map[string]struct {
-				Versions []struct {
-					Version  int             `json:"version"`
-					Manifest json.RawMessage `json:"manifest"`
-				} `json:"versions"`
-			} `json:"manifests"`
+			Manifests map[string]registryEntry `json:"manifests"`
 		} `json:"registry"`
 	} `json:"jsonData"`
 }
 
+type cached struct {
+	m       *manifest.Manifest
+	fetched time.Time
+}
+
 // grafanaRegistry reads the registry from the app's settings through the Grafana
 // API, using the service account Grafana creates for this plugin (plugin.json "iam").
-// Published versions never change, so a resolved version is cached for good.
 type grafanaRegistry struct {
 	client *http.Client
 	mu     sync.Mutex
-	cache  map[string]*manifest.Manifest
+	cache  map[string]cached
+	now    func() time.Time
 }
 
 func newGrafanaRegistry() *grafanaRegistry {
-	return &grafanaRegistry{client: &http.Client{Timeout: 10 * time.Second}, cache: map[string]*manifest.Manifest{}}
+	return &grafanaRegistry{client: &http.Client{Timeout: 10 * time.Second}, cache: map[string]cached{}, now: time.Now}
 }
 
-func (r *grafanaRegistry) Resolve(ctx context.Context, ref string) (*manifest.Manifest, error) {
-	name, version, err := ParseRef(ref)
+func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) (*manifest.Manifest, error) {
+	name, err := NameFromSettings(name)
 	if err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	m, ok := r.cache[ref]
-	r.mu.Unlock()
-	if ok {
-		return m, nil
+	if !draft {
+		r.mu.Lock()
+		c, ok := r.cache[name]
+		r.mu.Unlock()
+		if ok && r.now().Sub(c.fetched) < cacheTTL {
+			return c.m, nil
+		}
 	}
 
+	doc, err := r.fetch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := doc.JSONData.Registry.Manifests[name]
+	if !ok {
+		return nil, fmt.Errorf("manifest %q is not in the registry", name)
+	}
+	raw := json.RawMessage(nil)
+	switch {
+	case draft && entry.Draft != nil:
+		raw = entry.Draft.Manifest
+	case entry.Current != nil:
+		raw = entry.Current.Manifest
+	default:
+		return nil, fmt.Errorf("manifest %q has not been published yet", name)
+	}
+	m, err := manifest.Parse(string(raw))
+	if err != nil {
+		return nil, fmt.Errorf("manifest %q: %w", name, err)
+	}
+	if m.Name == "" {
+		m.Name = name
+	}
+	if !draft {
+		r.mu.Lock()
+		r.cache[name] = cached{m: m, fetched: r.now()}
+		r.mu.Unlock()
+	}
+	return m, nil
+}
+
+func (r *grafanaRegistry) fetch(ctx context.Context) (*registryDoc, error) {
 	cfg := backend.GrafanaConfigFromContext(ctx)
 	appURL, err := cfg.AppURL()
 	if err != nil {
@@ -103,24 +152,5 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, ref string) (*manifest.Ma
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("reading the manifest registry: %w", err)
 	}
-	entry, ok := doc.JSONData.Registry.Manifests[name]
-	if !ok {
-		return nil, fmt.Errorf("manifest %q is not in the registry", name)
-	}
-	for _, v := range entry.Versions {
-		if v.Version == version {
-			m, err := manifest.Parse(string(v.Manifest))
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", ref, err)
-			}
-			if m.Name == "" {
-				m.Name = name
-			}
-			r.mu.Lock()
-			r.cache[ref] = m
-			r.mu.Unlock()
-			return m, nil
-		}
-	}
-	return nil, fmt.Errorf("manifest %q has no version %d", name, version)
+	return &doc, nil
 }

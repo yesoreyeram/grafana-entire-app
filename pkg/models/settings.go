@@ -10,15 +10,16 @@ import (
 
 // PluginSettings are one datasource instance's settings.
 //
-// jsonData:       { manifestRef, authType, username, config: {key: value} }
+// jsonData:       { manifest, authType, username, config: {key: value} }
 // secureJsonData: { password, token, apiKey, "config.<key>" for secret fields }
 //
-// manifestRef ("name@version") points at a version in the Entire app's registry.
-// The manifest itself is not stored in the connection.
+// manifest is the name of a manifest in the Entire app's registry. Connections
+// always run its published definition; the manifest itself is not stored here.
 type PluginSettings struct {
 	URL         string         `json:"-"`
 	AuthType    string         `json:"authType"` // none, basic, bearer, apiKey
-	ManifestRef string         `json:"manifestRef"`
+	Manifest    string         `json:"manifest"`
+	ManifestRef string         `json:"manifestRef"` // older builds: "name@version"
 	Username    string         `json:"username"`
 	Config      map[string]any `json:"config"`
 
@@ -45,6 +46,9 @@ func LoadPluginSettings(source backend.DataSourceInstanceSettings) (*PluginSetti
 		if key, ok := strings.CutPrefix(k, "config."); ok {
 			s.SecretConfig[key] = v
 		}
+	}
+	if s.Manifest == "" {
+		s.Manifest = s.ManifestRef
 	}
 	if s.AuthType == "" {
 		s.AuthType = "none"
