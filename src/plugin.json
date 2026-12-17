@@ -3,6 +3,7 @@
   "type": "app",
   "name": "Entire",
   "id": "yesoreyeram-entire-app",
+  "autoEnabled": true,
   "info": {
     "keywords": ["app", "datasource", "manifest", "http", "api"],
     "description": "Build datasources for any JSON HTTP API from versioned manifests, without writing a plugin",

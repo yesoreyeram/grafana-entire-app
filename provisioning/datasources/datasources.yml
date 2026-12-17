@@ -55,18 +55,18 @@ datasources:
               "id": "basicAuth",
               "label": "Check basic auth",
               "request": {
-                "path": "/basic-auth/${config.basicUser}/${config.basicPassword}"
+                "path": "/basic-auth/$${config.basicUser}/$${config.basicPassword}"
               },
               "frame": {
                 "fields": [
                   {
                     "name": "authenticated",
-                    "path": "$.authenticated",
+                    "path": "$$.authenticated",
                     "type": "boolean"
                   },
                   {
                     "name": "user",
-                    "path": "$.user"
+                    "path": "$$.user"
                   }
                 ]
               }
@@ -81,12 +81,12 @@ datasources:
                 "fields": [
                   {
                     "name": "authenticated",
-                    "path": "$.authenticated",
+                    "path": "$$.authenticated",
                     "type": "boolean"
                   },
                   {
                     "name": "token",
-                    "path": "$.token"
+                    "path": "$$.token"
                   }
                 ]
               }
@@ -98,7 +98,7 @@ datasources:
                 "path": "/headers"
               },
               "frame": {
-                "rows": "$.headers"
+                "rows": "$$.headers"
               }
             },
             {
@@ -136,15 +136,15 @@ datasources:
               "request": {
                 "path": "/get",
                 "query": {
-                  "q": "${q}",
-                  "env": "${env}",
-                  "tags": "${tags}",
-                  "from": "${__from}",
-                  "to": "${__to}"
+                  "q": "$${q}",
+                  "env": "$${env}",
+                  "tags": "$${tags}",
+                  "from": "$${__from}",
+                  "to": "$${__to}"
                 }
               },
               "frame": {
-                "rows": "$.args"
+                "rows": "$$.args"
               }
             },
             {
@@ -154,15 +154,15 @@ datasources:
                 "path": "/json"
               },
               "frame": {
-                "rows": "$.slideshow.slides",
+                "rows": "$$.slideshow.slides",
                 "fields": [
                   {
                     "name": "title",
-                    "path": "$.title"
+                    "path": "$$.title"
                   },
                   {
                     "name": "type",
-                    "path": "$.type"
+                    "path": "$$.type"
                   }
                 ]
               }
@@ -185,7 +185,7 @@ datasources:
                 }
               ],
               "request": {
-                "path": "/status/${code}"
+                "path": "/status/$${code}"
               }
             }
           ]
@@ -244,18 +244,18 @@ datasources:
               "id": "basicAuth",
               "label": "Check basic auth",
               "request": {
-                "path": "/basic-auth/${config.basicUser}/${config.basicPassword}"
+                "path": "/basic-auth/$${config.basicUser}/$${config.basicPassword}"
               },
               "frame": {
                 "fields": [
                   {
                     "name": "authenticated",
-                    "path": "$.authenticated",
+                    "path": "$$.authenticated",
                     "type": "boolean"
                   },
                   {
                     "name": "user",
-                    "path": "$.user"
+                    "path": "$$.user"
                   }
                 ]
               }
@@ -270,12 +270,12 @@ datasources:
                 "fields": [
                   {
                     "name": "authenticated",
-                    "path": "$.authenticated",
+                    "path": "$$.authenticated",
                     "type": "boolean"
                   },
                   {
                     "name": "token",
-                    "path": "$.token"
+                    "path": "$$.token"
                   }
                 ]
               }
@@ -287,7 +287,7 @@ datasources:
                 "path": "/headers"
               },
               "frame": {
-                "rows": "$.headers"
+                "rows": "$$.headers"
               }
             },
             {
@@ -325,15 +325,15 @@ datasources:
               "request": {
                 "path": "/get",
                 "query": {
-                  "q": "${q}",
-                  "env": "${env}",
-                  "tags": "${tags}",
-                  "from": "${__from}",
-                  "to": "${__to}"
+                  "q": "$${q}",
+                  "env": "$${env}",
+                  "tags": "$${tags}",
+                  "from": "$${__from}",
+                  "to": "$${__to}"
                 }
               },
               "frame": {
-                "rows": "$.args"
+                "rows": "$$.args"
               }
             },
             {
@@ -343,15 +343,15 @@ datasources:
                 "path": "/json"
               },
               "frame": {
-                "rows": "$.slideshow.slides",
+                "rows": "$$.slideshow.slides",
                 "fields": [
                   {
                     "name": "title",
-                    "path": "$.title"
+                    "path": "$$.title"
                   },
                   {
                     "name": "type",
-                    "path": "$.type"
+                    "path": "$$.type"
                   }
                 ]
               }
@@ -374,7 +374,7 @@ datasources:
                 }
               ],
               "request": {
-                "path": "/status/${code}"
+                "path": "/status/$${code}"
               }
             }
           ]
@@ -432,18 +432,18 @@ datasources:
               "id": "basicAuth",
               "label": "Check basic auth",
               "request": {
-                "path": "/basic-auth/${config.basicUser}/${config.basicPassword}"
+                "path": "/basic-auth/$${config.basicUser}/$${config.basicPassword}"
               },
               "frame": {
                 "fields": [
                   {
                     "name": "authenticated",
-                    "path": "$.authenticated",
+                    "path": "$$.authenticated",
                     "type": "boolean"
                   },
                   {
                     "name": "user",
-                    "path": "$.user"
+                    "path": "$$.user"
                   }
                 ]
               }
@@ -458,12 +458,12 @@ datasources:
                 "fields": [
                   {
                     "name": "authenticated",
-                    "path": "$.authenticated",
+                    "path": "$$.authenticated",
                     "type": "boolean"
                   },
                   {
                     "name": "token",
-                    "path": "$.token"
+                    "path": "$$.token"
                   }
                 ]
               }
@@ -475,7 +475,7 @@ datasources:
                 "path": "/headers"
               },
               "frame": {
-                "rows": "$.headers"
+                "rows": "$$.headers"
               }
             },
             {
@@ -513,15 +513,15 @@ datasources:
               "request": {
                 "path": "/get",
                 "query": {
-                  "q": "${q}",
-                  "env": "${env}",
-                  "tags": "${tags}",
-                  "from": "${__from}",
-                  "to": "${__to}"
+                  "q": "$${q}",
+                  "env": "$${env}",
+                  "tags": "$${tags}",
+                  "from": "$${__from}",
+                  "to": "$${__to}"
                 }
               },
               "frame": {
-                "rows": "$.args"
+                "rows": "$$.args"
               }
             },
             {
@@ -531,15 +531,15 @@ datasources:
                 "path": "/json"
               },
               "frame": {
-                "rows": "$.slideshow.slides",
+                "rows": "$$.slideshow.slides",
                 "fields": [
                   {
                     "name": "title",
-                    "path": "$.title"
+                    "path": "$$.title"
                   },
                   {
                     "name": "type",
-                    "path": "$.type"
+                    "path": "$$.type"
                   }
                 ]
               }
@@ -562,7 +562,7 @@ datasources:
                 }
               ],
               "request": {
-                "path": "/status/${code}"
+                "path": "/status/$${code}"
               }
             }
           ]
@@ -625,24 +625,24 @@ datasources:
                 "fields": [
                   {
                     "name": "id",
-                    "path": "$.id",
+                    "path": "$$.id",
                     "type": "number"
                   },
                   {
                     "name": "name",
-                    "path": "$.name"
+                    "path": "$$.name"
                   },
                   {
                     "name": "email",
-                    "path": "$.email"
+                    "path": "$$.email"
                   },
                   {
                     "name": "city",
-                    "path": "$.address.city"
+                    "path": "$$.address.city"
                   },
                   {
                     "name": "company",
-                    "path": "$.company.name"
+                    "path": "$$.company.name"
                   }
                 ]
               }
@@ -662,8 +662,8 @@ datasources:
               "request": {
                 "path": "/posts",
                 "query": {
-                  "userId": "${userId}",
-                  "_limit": "${config.pageSize}"
+                  "userId": "$${userId}",
+                  "_limit": "$${config.pageSize}"
                 }
               }
             },
@@ -696,9 +696,9 @@ datasources:
               "request": {
                 "path": "/todos",
                 "query": {
-                  "completed": "${completed}",
-                  "userId": "${userId}",
-                  "_limit": "${config.pageSize}"
+                  "completed": "$${completed}",
+                  "userId": "$${userId}",
+                  "_limit": "$${config.pageSize}"
                 }
               }
             }

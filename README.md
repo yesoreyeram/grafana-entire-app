@@ -67,6 +67,9 @@ Provisioning (`npm run provisioning` regenerates it from `src/samples/`) does th
 | `httpbin (API key)` | API key header `X-API-Key: demo-api-key` | **Request headers** → shows `X-Api-Key` |
 | `JSONPlaceholder` | None | **Users**, **Posts by user**, **Todos** |
 
+The app is `autoEnabled`, so it's on in every org even without provisioning. Grafana expands
+`$VAR` in provisioning files, so the generator writes manifest placeholders as `$${...}`.
+
 Grafana re-applies the app provisioning on every start, so registry changes made in the UI are
 reset. Remove `provisioning/plugins/app.yaml` to keep them.
 

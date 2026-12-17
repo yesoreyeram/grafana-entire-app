@@ -6,6 +6,10 @@ import { readFileSync, writeFileSync } from 'node:fs';
 
 const load = (name) => JSON.parse(readFileSync(`src/samples/${name}.manifest.json`, 'utf8'));
 const samples = { httpbin: load('httpbin'), jsonplaceholder: load('jsonplaceholder') };
+// Grafana expands $VAR and ${VAR} in provisioning files as environment variables.
+// Manifests use ${param} placeholders, so every literal $ is written as $$.
+const esc = (s) => s.replaceAll('$', () => '$$');
+
 const publishedAt = '2026-01-01T00:00:00Z';
 
 const registry = { manifests: {} };
@@ -27,7 +31,7 @@ apps:
     org_id: 1
     disabled: false
     jsonData:
-      registry: ${JSON.stringify(registry)}
+      registry: ${esc(JSON.stringify(registry))}
 `
 );
 
@@ -49,7 +53,7 @@ const connection = ({ name, uid, url, manifest, jsonData = {}, secure = {} }) =>
     `    jsonData:`,
     ...Object.entries(jd).map(([k, v]) => `      ${k}: ${JSON.stringify(v)}`),
     `      manifest: |`,
-    indent(JSON.stringify(manifest, null, 2), 8),
+    indent(esc(JSON.stringify(manifest, null, 2)), 8),
   ];
   if (Object.keys(secure).length) {
     lines.push(
