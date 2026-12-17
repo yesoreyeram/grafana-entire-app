@@ -12,19 +12,19 @@ per API.
 
 ## Plugins
 
-| Plugin | ID | Role |
-| --- | --- | --- |
-| App (root, `src/`) | `yesoreyeram-entire-app` | **Manifests** and **Connections** pages: author, test and publish manifests; create connections |
-| Datasource (nested, `src/datasource/`) | `yesoreyeram-entire-datasource` | A connection: one instance per endpoint and credentials. Its Go backend runs the manifest. |
+| Plugin                                 | ID                              | Role                                                                                            |
+| -------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| App (root, `src/`)                     | `yesoreyeram-entire-app`        | **Manifests** and **Connections** pages: author, test and publish manifests; create connections |
+| Datasource (nested, `src/datasource/`) | `yesoreyeram-entire-datasource` | A connection: one instance per endpoint and credentials. Its Go backend runs the manifest.      |
 
 ## Storage model
 
-| What | Stored in | Notes |
-| --- | --- | --- |
-| Manifest registry | App plugin settings, `jsonData.registry` (one per org) | Each entry: the **published** manifest, an optional **draft**, and the last 10 published revisions |
-| Connection settings | Datasource `url` and `jsonData` (`manifest`, `authType`, `username`, `config`) | One manifest → many connections |
-| Connection secrets | Datasource `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`) | Encrypted by Grafana; redacted (`***`) in the query inspector |
-| Permissions | Standard datasource RBAC | Per connection |
+| What                | Stored in                                                                      | Notes                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| Manifest registry   | App plugin settings, `jsonData.registry` (one per org)                         | Each entry: the **published** manifest, an optional **draft**, and the last 10 published revisions |
+| Connection settings | Datasource `url` and `jsonData` (`manifest`, `authType`, `username`, `config`) | One manifest → many connections                                                                    |
+| Connection secrets  | Datasource `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`)    | Encrypted by Grafana; redacted (`***`) in the query inspector                                      |
+| Permissions         | Standard datasource RBAC                                                       | Per connection                                                                                     |
 
 **Live manifests.** A connection stores only the manifest **name** and always runs the currently
 published manifest. There is no version pinning. Editing saves a **draft**, which you can run in
@@ -51,11 +51,11 @@ Panel / alert ──► Go backend: resolve published manifest (30 s cache)
 
 The manifest's `url` decides whether a connection asks for a URL:
 
-| `url.type` | Connection sees | Use for |
-| --- | --- | --- |
-| `input` (default) | A URL field | Self-hosted APIs |
-| `static` | Nothing; read-only "Calls" shows `url.value` | Multi-tenant SaaS where only the token changes |
-| `template` | Only the connection fields used in `url.value` | e.g. `https://${config.stack}.grafana.net` |
+| `url.type`        | Connection sees                                | Use for                                        |
+| ----------------- | ---------------------------------------------- | ---------------------------------------------- |
+| `input` (default) | A URL field                                    | Self-hosted APIs                               |
+| `static`          | Nothing; read-only "Calls" shows `url.value`   | Multi-tenant SaaS where only the token changes |
+| `template`        | Only the connection fields used in `url.value` | e.g. `https://${config.stack}.grafana.net`     |
 
 ## Try it
 
@@ -70,12 +70,12 @@ Provisioning (`npm run provisioning` regenerates it from `src/samples/`) seeds t
 **httpbin** (static URL; none, basic, bearer and API-key auth), **jsonplaceholder** (input URL) and
 **grafana-stack** (template URL), and creates connections:
 
-| Connection | Auth | Try the query |
-| --- | --- | --- |
-| `httpbin (basic auth)` | Basic, `user` / `passwd` | **Check basic auth** → `authenticated: true` |
-| `httpbin (bearer token)` | Bearer, `demo-token-123` | **Check bearer token** → `authenticated: true` |
-| `httpbin (API key)` | Header `X-API-Key: demo-api-key` | **Request headers** |
-| `JSONPlaceholder` | None | **Users**, **Posts by user**, **Todos** |
+| Connection               | Auth                             | Try the query                                  |
+| ------------------------ | -------------------------------- | ---------------------------------------------- |
+| `httpbin (basic auth)`   | Basic, `user` / `passwd`         | **Check basic auth** → `authenticated: true`   |
+| `httpbin (bearer token)` | Bearer, `demo-token-123`         | **Check bearer token** → `authenticated: true` |
+| `httpbin (API key)`      | Header `X-API-Key: demo-api-key` | **Request headers**                            |
+| `JSONPlaceholder`        | None                             | **Users**, **Posts by user**, **Todos**        |
 
 These are test values only. Grafana re-applies app provisioning on every start, which resets
 registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep them.
@@ -95,16 +95,16 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
   // Extra connection fields, rendered in each connection's settings.
   // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
   "connection": {
-    "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "default": "acme" }]
+    "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "default": "acme" }],
   },
 
   // Auth types a connection may choose ("none" is always offered).
   "auth": {
     "types": ["basic", "bearer", "apiKey"],
-    "apiKey": { "in": "header", "name": "X-API-Key" }    // or { "in": "query", "name": "api_key" }
+    "apiKey": { "in": "header", "name": "X-API-Key" }, // or { "in": "query", "name": "api_key" }
   },
 
-  "health": { "path": "/health" },        // optional; used by "Save & test"
+  "health": { "path": "/health" }, // optional; used by "Save & test"
 
   "queries": [
     {
@@ -113,29 +113,29 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
       // Query builder inputs. type: string | number | select | multiselect
       "params": [
         { "key": "status", "type": "multiselect", "options": ["open", "paid"] },
-        { "key": "customer", "type": "string", "placeholder": "any" }
+        { "key": "customer", "type": "string", "placeholder": "any" },
       ],
       "request": {
         "method": "GET",
         "path": "/tenants/${config.tenant}/orders",
         "query": {
-          "status": "${status}",           // multi-value → ?status=open&status=paid
-          "customer": "${customer}",       // empty values are left out
-          "from": "${__from}"              // ISO; also ${__to}, ${__from:ms}, ${__to:ms}
+          "status": "${status}", // multi-value → ?status=open&status=paid
+          "customer": "${customer}", // empty values are left out
+          "from": "${__from}", // ISO; also ${__to}, ${__from:ms}, ${__to:ms}
         },
         "headers": { "X-Tenant": "${config.tenant}" },
-        "body": ""                         // optional JSON body template
+        "body": "", // optional JSON body template
       },
       // Optional. Without fields, columns are inferred from the first row.
       "frame": {
         "rows": "$.data",
         "fields": [
           { "name": "time", "path": "$.created_at", "type": "time" },
-          { "name": "total", "path": "$.amount", "type": "number" }
-        ]
-      }
-    }
-  ]
+          { "name": "total", "path": "$.amount", "type": "number" },
+        ],
+      },
+    },
+  ],
 }
 ```
 
@@ -146,16 +146,16 @@ query inspector.
 
 ## Layout
 
-| Path | What |
-| --- | --- |
-| `src/pages/` | App pages: manifests grid, manifest editor (definition, preview, test, connections, history), connections |
-| `src/shared/registry.ts` | Registry and connection storage (app settings and datasource API) |
-| `src/shared/manifest.ts` | Manifest types and helpers, shared by the app and the datasource |
-| `src/datasource/` | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
-| `src/samples/` | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests |
-| `docs/` | Requirements and screenshots |
-| `pkg/` | Go backend of the datasource: manifest parsing, request rendering, auth, JSON → frame |
-| `scripts/provisioning.mjs` | Generates dev provisioning from the samples |
+| Path                       | What                                                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `src/pages/`               | App pages: manifests grid, manifest editor (definition, preview, test, connections, history), connections               |
+| `src/shared/registry.ts`   | Registry and connection storage (app settings and datasource API)                                                       |
+| `src/shared/manifest.ts`   | Manifest types and helpers, shared by the app and the datasource                                                        |
+| `src/datasource/`          | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
+| `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests                                                              |
+| `docs/`                    | Requirements and screenshots                                                                                            |
+| `pkg/`                     | Go backend of the datasource: manifest parsing, request rendering, auth, JSON → frame                                   |
+| `scripts/provisioning.mjs` | Generates dev provisioning from the samples                                                                             |
 
 ## Next steps
 
