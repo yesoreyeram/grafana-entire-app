@@ -156,6 +156,30 @@ export function validateRequest(where: string, request: ManifestRequest | undefi
   return headerError ? `${where}: ${headerError}` : undefined;
 }
 
+const AUTH_TYPES: AuthType[] = ['none', 'basic', 'bearer', 'apiKey'];
+
+/**
+ * Checks auth.types and auth.apiKey with the same rules as validateAuth in pkg/manifest/auth_rules.go
+ * (AUTH-FR-02): known auth types only, an API key in a header or the query, and no reserved header name.
+ */
+export function validateAuth(auth: Manifest['auth']): string | undefined {
+  const unsupported = (auth?.types ?? []).find((t) => !AUTH_TYPES.includes(t));
+  if (unsupported !== undefined) {
+    return `auth.types: "${unsupported}" is not supported: use none, basic, bearer or apiKey`;
+  }
+  const where = auth?.apiKey?.in;
+  const location = where?.toLowerCase() ?? '';
+  if (location !== '' && location !== 'header' && location !== 'query') {
+    return `auth.apiKey.in must be header or query, not "${where}"`;
+  }
+  const name = auth?.apiKey?.name;
+  if (name && location !== 'query') {
+    const headerError = checkHeader(name);
+    return headerError ? `auth.apiKey.name: ${headerError}` : undefined;
+  }
+  return undefined;
+}
+
 export function parseManifest(text?: string): { manifest?: Manifest; error?: string } {
   if (!text || !text.trim()) {
     return { error: 'The manifest is empty.' };
@@ -183,8 +207,9 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
     const requestError =
       validateRequest('health', manifest.health) ??
       manifest.queries.map((q) => validateRequest(`query "${q.id}"`, q.request)).find(Boolean);
-    if (requestError) {
-      return { manifest, error: requestError };
+    const error = requestError ?? validateAuth(manifest.auth);
+    if (error) {
+      return { manifest, error };
     }
     return { manifest };
   } catch (e) {

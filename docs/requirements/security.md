@@ -21,7 +21,7 @@ server-side request surface. Security requirements here take priority over featu
 | SEC-FR-04 | Header deny-list (`Host`, `Cookie`, `X-Grafana-*`, hop-by-hop headers).                                                                               | P0       | Done                                                    |
 | SEC-FR-05 | Registry writes validated server-side and restricted by RBAC (REG-FR-08, REG-NFR-04).                                                                 | P0       | Todo                                                    |
 | SEC-FR-06 | SQL uses bound parameters only (SQL-FR-03) and read-only sessions (SQL-NFR-01).                                                                       | P0       | Todo                                                    |
-| SEC-FR-07 | Max redirects 3; cross-host redirects drop auth (AUTH-NFR-02).                                                                                        | P0       | Todo                                                    |
+| SEC-FR-07 | Max redirects 3; cross-host redirects drop auth (AUTH-NFR-02).                                                                                        | P0       | Done                                                    |
 
 ## Non-functional requirements
 

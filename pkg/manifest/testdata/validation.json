@@ -88,6 +88,49 @@
         "name": "m",
         "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "X-Tenant": "${config.tenant}" } } }]
       }
+    },
+    {
+      "name": "every supported auth type",
+      "manifest": {
+        "name": "m",
+        "auth": { "types": ["none", "basic", "bearer", "apiKey"], "apiKey": { "in": "query", "name": "key" } },
+        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+      }
+    },
+    {
+      "name": "unsupported auth type",
+      "manifest": {
+        "name": "m",
+        "auth": { "types": ["basic", "digest"] },
+        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+      },
+      "error": "\"digest\" is not supported"
+    },
+    {
+      "name": "API key location",
+      "manifest": {
+        "name": "m",
+        "auth": { "types": ["apiKey"], "apiKey": { "in": "cookie" } },
+        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+      },
+      "error": "auth.apiKey.in must be header or query"
+    },
+    {
+      "name": "API key in a reserved header",
+      "manifest": {
+        "name": "m",
+        "auth": { "types": ["apiKey"], "apiKey": { "in": "header", "name": "Cookie" } },
+        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+      },
+      "error": "can't be set by a manifest"
+    },
+    {
+      "name": "API key query parameter may use any name",
+      "manifest": {
+        "name": "m",
+        "auth": { "types": ["apiKey"], "apiKey": { "in": "query", "name": "cookie" } },
+        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+      }
     }
   ]
 }

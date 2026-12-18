@@ -92,6 +92,9 @@ func stringify(v any) string {
 // buildRequest renders a request template against the connection's base URL and auth.
 func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request, v vars) (*http.Request, error) {
 	v.manifest = m
+	if err := checkAuthType(m, v.settings.AuthType); err != nil {
+		return nil, err
+	}
 	if err := manifest.CheckMethod(r.Method); err != nil {
 		return nil, err
 	}
@@ -139,7 +142,7 @@ func requestURL(m *manifest.Manifest, r *manifest.Request, v vars) (*url.URL, er
 	for k, tmpl := range r.Query {
 		addQueryValue(q, k, tmpl, v)
 	}
-	if v.settings.AuthType == "apiKey" && strings.EqualFold(m.Auth.APIKey.In, "query") {
+	if v.settings.AuthType == manifest.AuthAPIKey && m.Auth.APIKeyInQuery() {
 		q.Set(apiKeyName(m), v.settings.APIKey)
 	}
 	u.RawQuery = q.Encode()
@@ -165,16 +168,27 @@ func addQueryValue(q url.Values, key, tmpl string, v vars) {
 	}
 }
 
+// checkAuthType refuses an auth type the manifest doesn't offer (AUTH-FR-02):
+// connections saved through the API or before the manifest changed can't send
+// credentials the manifest's author didn't plan for.
+func checkAuthType(m *manifest.Manifest, authType string) error {
+	if m.AllowsAuth(authType) {
+		return nil
+	}
+	return fmt.Errorf("auth type %q is not allowed by manifest %q (allowed: %s): change this connection's authentication",
+		authType, m.Name, strings.Join(m.AllowedAuthTypes(), ", "))
+}
+
 // setAuth adds the connection's credentials. API keys in the query string are
 // added by requestURL.
 func setAuth(req *http.Request, m *manifest.Manifest, s *models.PluginSettings) {
 	switch s.AuthType {
-	case "basic":
+	case manifest.AuthBasic:
 		req.SetBasicAuth(s.Username, s.Password)
-	case "bearer":
+	case manifest.AuthBearer:
 		req.Header.Set("Authorization", "Bearer "+s.Token)
-	case "apiKey":
-		if !strings.EqualFold(m.Auth.APIKey.In, "query") {
+	case manifest.AuthAPIKey:
+		if !m.Auth.APIKeyInQuery() {
 			req.Header.Set(apiKeyName(m), s.APIKey)
 		}
 	}
@@ -184,7 +198,7 @@ func apiKeyName(m *manifest.Manifest) string {
 	if m.Auth.APIKey.Name != "" {
 		return m.Auth.APIKey.Name
 	}
-	if strings.EqualFold(m.Auth.APIKey.In, "query") {
+	if m.Auth.APIKeyInQuery() {
 		return "api_key"
 	}
 	return "X-API-Key"

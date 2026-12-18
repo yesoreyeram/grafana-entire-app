@@ -56,7 +56,7 @@ type Connection struct {
 	Fields []Input `json:"fields,omitempty"`
 }
 
-// Auth lists the auth types an instance may choose: none, basic, apiKey.
+// Auth lists the auth types an instance may choose: none, basic, bearer, apiKey.
 type Auth struct {
 	Types  []string `json:"types,omitempty"`
 	APIKey struct {
@@ -141,6 +141,9 @@ func Parse(raw string) (*Manifest, error) {
 		return nil, fmt.Errorf("url.type must be input, static or template")
 	}
 	if err := m.validateRequests(); err != nil {
+		return nil, err
+	}
+	if err := m.validateAuth(); err != nil {
 		return nil, err
 	}
 	return &m, nil

@@ -31,8 +31,9 @@ var Registry ManifestSource = newGrafanaRegistry()
 // manifest in the app's registry. The manifest itself is not stored here; the
 // published definition is resolved from the registry when needed.
 func NewDatasource(_ context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{client: &http.Client{Timeout: 30 * time.Second}, source: Registry}
+	ds := &Datasource{source: Registry}
 	ds.settings, ds.err = models.LoadPluginSettings(s)
+	ds.client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: redirectPolicy(ds.secrets)}
 	return ds, nil
 }
 
@@ -99,11 +100,11 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 
 	req, err := buildRequest(ctx, m, &qt.Request, v)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	body, err := doJSON(d.client, req)
 	if err != nil {
-		return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, err.Error())
+		return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, d.redact(err.Error()))
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, body)
 	if err != nil {
@@ -117,13 +118,23 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	return backend.DataResponse{Frames: data.Frames{frame}}
 }
 
-// redact hides secrets (API keys, tokens, secret connection fields) from the query inspector.
-func (d *Datasource) redact(s string) string {
-	secrets := []string{d.settings.APIKey, d.settings.Token, d.settings.Password}
-	for _, v := range d.settings.SecretConfig {
-		secrets = append(secrets, v)
+// secrets lists this connection's credential values: API key, token, password
+// and secret connection fields.
+func (d *Datasource) secrets() []string {
+	if d.settings == nil {
+		return nil
 	}
-	for _, v := range secrets {
+	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password}
+	for _, v := range d.settings.SecretConfig {
+		out = append(out, v)
+	}
+	return out
+}
+
+// redact hides secrets from the query inspector and from error messages, which
+// can echo the request URL or the upstream's response (AUTH-NFR-01).
+func (d *Datasource) redact(s string) string {
+	for _, v := range d.secrets() {
 		if len(v) >= 3 {
 			s = strings.ReplaceAll(s, url.QueryEscape(v), "***")
 			s = strings.ReplaceAll(s, url.PathEscape(v), "***")

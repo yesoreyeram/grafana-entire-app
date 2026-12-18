@@ -199,3 +199,66 @@ func TestURLModes(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthTypeMustBeAllowedByManifest(t *testing.T) {
+	cases := map[string]struct {
+		authType string
+		wantErr  string
+	}{
+		"none is always allowed":  {"none", ""},
+		"allowed type":            {"basic", ""},
+		"type the manifest omits": {"bearer", `auth type "bearer" is not allowed by manifest "demo" (allowed: none, basic, apiKey)`},
+		"unknown type":            {"digest", `auth type "digest" is not allowed`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			var calls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			defer srv.Close()
+			ds := newDS(t, srv.URL, map[string]any{"authType": c.authType}, map[string]string{"token": "tok-secret"})
+
+			res := run(t, ds, `{"queryId":"raw"}`)
+			if c.wantErr == "" {
+				if res.Error != nil {
+					t.Fatalf("unexpected error: %v", res.Error)
+				}
+				return
+			}
+			if res.Error == nil || !strings.Contains(res.Error.Error(), c.wantErr) {
+				t.Fatalf("error = %v, want containing %q", res.Error, c.wantErr)
+			}
+			if calls != 0 {
+				t.Fatal("a request was sent with a disallowed auth type")
+			}
+		})
+	}
+}
+
+func TestHealthCheckRefusesDisallowedAuthType(t *testing.T) {
+	ds := newDS(t, "http://127.0.0.1:1", map[string]any{"authType": "bearer"}, nil)
+	ds.source = staticSource{mustManifest(t, `{"name":"demo","health":{"path":"/"},"queries":[{"id":"q","request":{"path":"/"}}]}`)}
+
+	res, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, "not allowed") {
+		t.Fatalf("expected a disallowed auth error, got %+v", res)
+	}
+}
+
+func TestQueryErrorsAreRedacted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"bad key ` + r.URL.Query().Get("key") + `"}`))
+	}))
+	defer srv.Close()
+	ds := newDS(t, srv.URL, map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": "query-secret"})
+	ds.source = staticSource{mustManifest(t, `{"name":"demo","auth":{"types":["apiKey"],"apiKey":{"in":"query","name":"key"}},
+		"queries":[{"id":"q","request":{"path":"/"}}]}`)}
+
+	res := run(t, ds, `{"queryId":"q"}`)
+	if res.Error == nil || strings.Contains(res.Error.Error(), "query-secret") || !strings.Contains(res.Error.Error(), "***") {
+		t.Fatalf("expected a redacted error, got %v", res.Error)
+	}
+}
