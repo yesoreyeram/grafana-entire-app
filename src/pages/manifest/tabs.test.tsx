@@ -9,7 +9,7 @@ import { TestTab } from './TestTab';
 
 const manifest: Manifest = { name: 'demo', queries: [{ id: 'items', request: { path: '/items' } }] };
 const revision = (revision: number) => ({ revision, manifest, publishedAt: '2026-01-01T00:00:00Z' });
-const entry: RegistryEntry = { name: 'demo', current: revision(2), history: [revision(1)] };
+const entry: RegistryEntry = { name: 'demo', etag: 'e1', current: revision(2), history: [revision(1)] };
 const connection: Connection = { uid: 'c1', name: 'Demo prod', manifest: 'demo' };
 // Connection names are links, which need a router.
 const renderInRouter = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);

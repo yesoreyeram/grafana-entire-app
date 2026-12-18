@@ -139,6 +139,12 @@ def main():
         settle(page, "rev 1")
         shot(page, "06-manifest-history")
 
+        # Deleting a manifest that connections use (REG-FR-06)
+        page.get_by_role("button", name="Delete manifest").click()
+        settle(page, "Type the manifest name to confirm")
+        shot(page, "20-delete-manifest-in-use", full=False)
+        page.get_by_role("button", name="Cancel").click()
+
         # Breaking change check: a saved draft that drops queries, then Publish
         set_draft("jsonplaceholder", {
             "name": "jsonplaceholder",

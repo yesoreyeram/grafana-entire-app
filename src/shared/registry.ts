@@ -29,6 +29,8 @@ export interface Draft {
 
 export interface RegistryEntry {
   name: string;
+  /** Changes on every write to this entry; writers send the one they read (REG-FR-07). */
+  etag: string;
   current?: Revision;
   draft?: Draft;
   history: Revision[];
@@ -72,9 +74,9 @@ function normalize(raw: unknown): Registry {
         publishedAt: v.publishedAt,
         publishedBy: v.publishedBy,
       }));
-      manifests[name] = { name, current: revs[revs.length - 1], history: revs.slice(0, -1).reverse() };
+      manifests[name] = { name, etag: '', current: revs[revs.length - 1], history: revs.slice(0, -1).reverse() };
     } else {
-      manifests[name] = { name, current: e.current, draft: e.draft, history: e.history ?? [] };
+      manifests[name] = { name, etag: e.etag ?? '', current: e.current, draft: e.draft, history: e.history ?? [] };
     }
   }
   return { manifests };
@@ -85,11 +87,66 @@ export async function loadRegistry(): Promise<Registry> {
   return normalize(s.jsonData?.registry);
 }
 
-/** Read-modify-write of the whole registry. Re-reads right before writing to keep the race window small. */
-async function update(fn: (r: Registry) => void): Promise<Registry> {
+/**
+ * The entry tag a writer read before changing a manifest: its `etag`, or `null` when the writer
+ * expects to create the manifest (it must not exist yet).
+ */
+export type ExpectedEtag = string | null;
+
+/** Another writer changed the manifest after it was read; nothing was written (REG-FR-07). */
+export class RegistryConflictError extends Error {
+  constructor(
+    readonly manifest: string,
+    readonly exists: boolean
+  ) {
+    super(
+      exists
+        ? `Manifest "${manifest}" was changed by someone else after you opened it. Nothing was saved.`
+        : `Manifest "${manifest}" was deleted by someone else after you opened it. Nothing was saved.`
+    );
+    this.name = 'RegistryConflictError';
+  }
+}
+
+/** A delete was refused because connections still use the manifest (REG-FR-06). */
+export class ManifestInUseError extends Error {
+  constructor(
+    readonly manifest: string,
+    readonly connections: Connection[]
+  ) {
+    super(
+      `Manifest "${manifest}" is used by ${connections.length} connection${connections.length === 1 ? '' : 's'}: ` +
+        `${connections.map((c) => c.name).join(', ')}. Nothing was deleted.`
+    );
+    this.name = 'ManifestInUseError';
+  }
+}
+
+/** A new random entry tag; it only has to differ per write. */
+export const newEtag = () =>
+  Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(16).padStart(8, '0')).join('');
+
+/** Throws RegistryConflictError unless the stored entry still matches what the writer read. */
+export function checkEtag(name: string, stored: RegistryEntry | undefined, expected: ExpectedEtag) {
+  const matches = expected === null ? !stored : !!stored && stored.etag === expected;
+  if (!matches) {
+    throw new RegistryConflictError(name, !!stored);
+  }
+}
+
+/**
+ * Read-modify-write of the whole registry. Re-reads right before writing and refuses the write when
+ * the entry changed since the caller read it. The settings API has no compare-and-swap, so a write
+ * landing between this re-read and the post can still win; REG-FR-08 moves the check server-side.
+ */
+async function updateEntry(name: string, expected: ExpectedEtag, fn: (r: Registry) => void): Promise<Registry> {
   const s = await getAppSettings();
   const registry = normalize(s.jsonData?.registry);
+  checkEtag(name, registry.manifests[name], expected);
   fn(registry);
+  if (registry.manifests[name]) {
+    registry.manifests[name].etag = newEtag();
+  }
   await getBackendSrv().post(settingsUrl, {
     enabled: s.enabled,
     pinned: s.pinned,
@@ -100,26 +157,26 @@ async function update(fn: (r: Registry) => void): Promise<Registry> {
 
 const now = () => new Date().toISOString();
 
-export function saveDraft(name: string, manifest: Manifest, user?: string) {
-  return update((r) => {
-    const e = r.manifests[name] ?? { name, history: [] };
+const emptyEntry = (name: string): RegistryEntry => ({ name, etag: '', history: [] });
+
+export function saveDraft(name: string, manifest: Manifest, expected: ExpectedEtag, user?: string) {
+  return updateEntry(name, expected, (r) => {
+    const e = r.manifests[name] ?? emptyEntry(name);
     e.draft = { manifest: { ...manifest, name }, updatedAt: now(), updatedBy: user };
     r.manifests[name] = e;
   });
 }
 
-export function discardDraft(name: string) {
-  return update((r) => {
-    if (r.manifests[name]) {
-      delete r.manifests[name].draft;
-    }
+export function discardDraft(name: string, expected: ExpectedEtag) {
+  return updateEntry(name, expected, (r) => {
+    delete r.manifests[name]?.draft;
   });
 }
 
 /** Publishes: the manifest becomes the live definition for every connection; the old one goes to history. */
-export function publish(name: string, manifest: Manifest, user?: string) {
-  return update((r) => {
-    const e = r.manifests[name] ?? { name, history: [] };
+export function publish(name: string, manifest: Manifest, expected: ExpectedEtag, user?: string) {
+  return updateEntry(name, expected, (r) => {
+    const e = r.manifests[name] ?? emptyEntry(name);
     if (e.current) {
       e.history = [e.current, ...e.history].slice(0, HISTORY_LIMIT);
     }
@@ -134,8 +191,23 @@ export function publish(name: string, manifest: Manifest, user?: string) {
   });
 }
 
-export function deleteManifest(name: string) {
-  return update((r) => {
+export interface DeleteOptions {
+  /** Delete even though connections use the manifest; they fail until it is recreated. */
+  force?: boolean;
+}
+
+/**
+ * Deletes a manifest. Looks up the connections that use it at delete time, not from the page the
+ * user opened, and refuses with ManifestInUseError unless forced (REG-FR-06).
+ */
+export async function deleteManifest(name: string, expected: ExpectedEtag, { force = false }: DeleteOptions = {}) {
+  if (!force) {
+    const users = (await listConnections()).filter((c) => c.manifest === name);
+    if (users.length > 0) {
+      throw new ManifestInUseError(name, users);
+    }
+  }
+  return updateEntry(name, expected, (r) => {
     delete r.manifests[name];
   });
 }

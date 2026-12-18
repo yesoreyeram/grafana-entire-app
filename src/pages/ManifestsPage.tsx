@@ -3,7 +3,7 @@ import { config, locationService, PluginPage } from '@grafana/runtime';
 import { Alert, Button, EmptyState, Icon, Input, LinkButton, LoadingPlaceholder, Stack, TagList } from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
 import { SAMPLE_MANIFESTS } from '../shared/manifest';
-import { publish } from '../shared/registry';
+import { publish, RegistryConflictError } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
 import { READ_ONLY_MESSAGE, READ_ONLY_TITLE, usePermissions } from '../shared/permissions';
 import { StatusBadges, timeAgo, UrlBadge, usePageStyles } from '../components/shared';
@@ -28,7 +28,14 @@ function ManifestsPage() {
     setBusy(true);
     try {
       for (const m of missingSamples) {
-        await publish(m.name, m, config.bootData.user.login);
+        try {
+          // null: only create; a sample someone else added meanwhile is left as they made it.
+          await publish(m.name, m, null, config.bootData.user.login);
+        } catch (e) {
+          if (!(e instanceof RegistryConflictError)) {
+            throw e;
+          }
+        }
       }
       await reload();
     } finally {

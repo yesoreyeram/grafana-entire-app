@@ -94,3 +94,22 @@ test.describe('Manifest schema in the editor (MAN-FR-10)', () => {
     await expect(page.getByText('/queries/0: unknown property "reqest"')).toBeVisible();
   });
 });
+
+test.describe('Deleting a manifest in use (REG-FR-06)', () => {
+  test('lists the connections and asks for the name before deleting', async ({ page }) => {
+    await page.goto(`${APP}/manifests/httpbin`);
+    await page.getByRole('tab', { name: /History/ }).click();
+    await page.getByRole('button', { name: 'Delete manifest' }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'Delete httpbin?' });
+    await expect(dialog.getByTestId('delete-manifest-connections')).toContainText('httpbin (basic auth)');
+    const confirm = dialog.getByRole('button', { name: 'Delete anyway' });
+    await expect(confirm).toBeDisabled();
+    await dialog.getByPlaceholder('Type "httpbin" to confirm').fill('httpbin');
+    await expect(confirm).toBeEnabled();
+
+    // Leave the shared fixture intact.
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+  });
+});

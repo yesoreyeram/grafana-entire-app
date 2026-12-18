@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { useParams } from 'react-router-dom';
+import { css } from '@emotion/css';
+import { GrafanaTheme2 } from '@grafana/data';
 import { config, locationService, PluginPage } from '@grafana/runtime';
 import {
   Alert,
@@ -12,15 +14,19 @@ import {
   Tab,
   TabContent,
   TabsBar,
+  useStyles2,
 } from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
 import { BLANK_MANIFEST, compareManifests, Manifest, parseManifest } from '../shared/manifest';
 import {
+  Connection,
   connectionSettingsUrl,
   createConnection,
   deleteManifest,
   discardDraft,
+  ExpectedEtag,
   publish,
+  RegistryConflictError,
   saveDraft,
 } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
@@ -58,6 +64,29 @@ export function hasUnsavedChanges({ isNew, newName, text, editing, saved }: Unsa
   return text !== undefined && text !== bodyText(saved ?? {});
 }
 
+interface Message {
+  severity: 'success' | 'error' | 'info';
+  text: string;
+  /** Set when a write lost to another writer; offers to load the latest version (REG-FR-07). */
+  conflict?: boolean;
+}
+
+const errorText = (e: unknown) => String((e as { data?: { message?: string } }).data?.message ?? e);
+
+/** The message for a failed registry write. */
+export function failureMessage(e: unknown): Message {
+  if (e instanceof RegistryConflictError) {
+    return {
+      severity: 'error',
+      conflict: e.exists,
+      text: e.exists
+        ? `${e.message} Load the latest version to see their change; your edits stay in the editor.`
+        : e.message,
+    };
+  }
+  return { severity: 'error', text: errorText(e) };
+}
+
 /** Create or edit one manifest: draft, test, publish, and see who uses it. */
 function ManifestPage() {
   const s = usePageStyles();
@@ -73,7 +102,7 @@ function ManifestPage() {
   const [newName, setNewName] = useState('');
   const [tab, setTab] = useState<TabId>('definition');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ severity: 'success' | 'error' | 'info'; text: string }>();
+  const [message, setMessage] = useState<Message>();
   const [confirmPublish, setConfirmPublish] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [creatingConnection, setCreatingConnection] = useState(false);
@@ -126,6 +155,8 @@ function ManifestPage() {
   const unchangedFromPublished = !!entry?.current && editorText === bodyText(entry.current.manifest);
   const used = connections.filter((c) => c.manifest === routeName);
   const invalid = !!draftError || !!nameError;
+  // The entry tag this page read; writes are refused if someone else changed the entry since.
+  const expected: ExpectedEtag = isNew ? null : (entry?.etag ?? null);
 
   const run = async (fn: () => Promise<unknown>, success: string): Promise<boolean> => {
     setBusy(true);
@@ -137,7 +168,7 @@ function ManifestPage() {
       await reload();
       return true;
     } catch (e) {
-      setMessage({ severity: 'error', text: String((e as { data?: { message?: string } }).data?.message ?? e) });
+      setMessage(failureMessage(e));
       return false;
     } finally {
       setBusy(false);
@@ -148,7 +179,7 @@ function ManifestPage() {
   const newConnection = canCreateConnections ? () => setCreatingConnection(true) : undefined;
   const onSaveDraft = () =>
     run(async () => {
-      await saveDraft(name, draft!, user);
+      await saveDraft(name, draft!, expected, user);
       if (isNew) {
         guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
       }
@@ -156,7 +187,7 @@ function ManifestPage() {
   const doPublish = () =>
     run(
       async () => {
-        await publish(name, draft!, user);
+        await publish(name, draft!, expected, user);
         if (isNew) {
           guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
         }
@@ -176,7 +207,7 @@ function ManifestPage() {
                 fill="outline"
                 icon="history"
                 disabled={busy}
-                onClick={() => run(() => discardDraft(name), 'Draft discarded.')}
+                onClick={() => run(() => discardDraft(name, expected), 'Draft discarded.')}
               >
                 Discard draft
               </Button>
@@ -233,7 +264,23 @@ function ManifestPage() {
             {READ_ONLY_MESSAGE}
           </Alert>
         )}
-        {message && <Alert severity={message.severity} title={message.text} onRemove={() => setMessage(undefined)} />}
+        {message && (
+          <Alert severity={message.severity} title={message.text} onRemove={() => setMessage(undefined)}>
+            {message.conflict && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="sync"
+                onClick={async () => {
+                  setMessage(undefined);
+                  await reload();
+                }}
+              >
+                Load latest version
+              </Button>
+            )}
+          </Alert>
+        )}
 
         <TabsBar>
           <Tab
@@ -310,7 +357,7 @@ function ManifestPage() {
                     }
                   : undefined
               }
-              onDelete={canEditManifests && used.length === 0 ? () => setConfirmDelete(true) : undefined}
+              onDelete={canEditManifests ? () => setConfirmDelete(true) : undefined}
             />
           )}
         </TabContent>
@@ -342,12 +389,18 @@ function ManifestPage() {
       <ConfirmModal
         isOpen={confirmDelete}
         title={`Delete ${name}?`}
-        body="This removes the manifest and its history. No connections use it."
-        confirmText="Delete"
+        body={<DeleteBody connections={used} />}
+        confirmText={used.length > 0 ? 'Delete anyway' : 'Delete'}
+        confirmationText={used.length > 0 ? name : undefined}
         onConfirm={async () => {
           setConfirmDelete(false);
-          await deleteManifest(name);
-          guard.navigate(prefixRoute(ROUTES.Manifests));
+          try {
+            await deleteManifest(name, expected, { force: used.length > 0 });
+            guard.navigate(prefixRoute(ROUTES.Manifests), true);
+          } catch (e) {
+            setMessage(failureMessage(e));
+            await reload();
+          }
         }}
         onDismiss={() => setConfirmDelete(false)}
       />
@@ -360,7 +413,7 @@ function ManifestPage() {
         alternativeText={invalid ? undefined : 'Save draft and leave'}
         onConfirm={guard.leave}
         onAlternative={async () => {
-          if (await run(() => saveDraft(name, draft!, user), 'Draft saved.')) {
+          if (await run(() => saveDraft(name, draft!, expected, user), 'Draft saved.')) {
             guard.leave();
           } else {
             guard.stay();
@@ -379,6 +432,32 @@ function ManifestPage() {
         }}
       />
     </PluginPage>
+  );
+}
+
+const getDeleteStyles = (theme: GrafanaTheme2) => ({
+  list: css({ paddingLeft: theme.spacing(3), margin: theme.spacing(1, 0, 2) }),
+});
+
+/** What deleting removes and, when connections use the manifest, which ones break (REG-FR-06). */
+export function DeleteBody({ connections }: { connections: Connection[] }) {
+  const s = useStyles2(getDeleteStyles);
+  if (connections.length === 0) {
+    return <p>This removes the manifest and its history. No connections use it.</p>;
+  }
+  return (
+    <>
+      <p>
+        This removes the manifest and its history. These connections use it and will fail every query until a manifest
+        with this name is published again:
+      </p>
+      <ul className={s.list} data-testid="delete-manifest-connections">
+        {connections.map((c) => (
+          <li key={c.uid}>{c.name}</li>
+        ))}
+      </ul>
+      <p>Type the manifest name to confirm.</p>
+    </>
   );
 }
 

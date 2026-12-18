@@ -26,6 +26,7 @@ const registry: Registry = {
   manifests: {
     demo: {
       name: 'demo',
+      etag: 'e1',
       history: [],
       current: {
         revision: 1,
