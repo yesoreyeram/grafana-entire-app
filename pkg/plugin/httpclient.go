@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // clientConfig is what a connection's HTTP client is built from besides the
@@ -19,12 +20,17 @@ type clientConfig struct {
 	checkRedirect func(*http.Request, []*http.Request) error
 	policy        *netguard.Policy
 	resolver      netguard.Resolver
+	// redact removes the connection's secrets from what spans record (AUTH-NFR-01).
+	redact redactFunc
+	// tracer records outgoing-request spans; nil means the plugin's default tracer.
+	tracer trace.Tracer
 }
 
 // clientOptions turns a connection's instance settings into SDK httpclient
 // options (HTTP-NFR-03). Grafana's proxy (secure socks), TLS settings and
-// default middlewares (tracing, metrics, user agent, error source, response
-// limit) come from the SDK. Credentials don't: the manifest decides which auth
+// default middlewares (metrics, user agent, error source, response limit) come
+// from the SDK; tracing is the SDK's with secrets redacted (AUTH-NFR-01).
+// Credentials don't: the manifest decides which auth
 // a connection may send, so Grafana's generic basic auth, custom headers and
 // forwarded headers are switched off. They would otherwise be added by
 // middleware on every hop, redirects to other origins included (AUTH-NFR-02).
@@ -42,6 +48,7 @@ func clientOptions(ctx context.Context, s backend.DataSourceInstanceSettings, cf
 	opts.BasicAuth = nil
 	opts.Header = nil
 	opts.ForwardHTTPHeaders = false
+	opts.Middlewares = middlewares(cfg.tracer, cfg.redact)
 	opts.Timeouts = withTimeout(opts.Timeouts, cfg.timeout)
 	opts.ConfigureTransport = func(_ httpclient.Options, t *http.Transport) {
 		dial := t.DialContext

@@ -80,6 +80,7 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 		checkRedirect: redirectPolicy(d.secrets),
 		policy:        HostPolicy,
 		resolver:      net.DefaultResolver,
+		redact:        d.redact,
 	})
 	if err != nil {
 		return err
