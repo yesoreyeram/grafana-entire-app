@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,8 +16,6 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
-
-var placeholder = regexp.MustCompile(`\$\{([^}]+)\}`)
 
 // vars is everything a request template can reference.
 type vars struct {
@@ -55,7 +52,7 @@ func (v vars) lookup(name string) string {
 }
 
 func (v vars) render(tmpl string, escape func(string) string) string {
-	return placeholder.ReplaceAllStringFunc(tmpl, func(m string) string {
+	return manifest.Placeholder.ReplaceAllStringFunc(tmpl, func(m string) string {
 		s := v.lookup(m[2 : len(m)-1])
 		if escape != nil {
 			return escape(s)
@@ -156,7 +153,7 @@ func requestURL(m *manifest.Manifest, r *manifest.Request, v vars) (*url.URL, er
 // multi-value param is sent as a repeated parameter: ?id=1&id=2. Anything else
 // is rendered as text; empty values are left out.
 func addQueryValue(q url.Values, key, tmpl string, v vars) {
-	if m := placeholder.FindStringSubmatch(tmpl); m != nil && m[0] == tmpl {
+	if m := manifest.Placeholder.FindStringSubmatch(tmpl); m != nil && m[0] == tmpl {
 		if list, ok := v.params[m[1]].([]any); ok {
 			for _, x := range list {
 				if s := stringify(x); s != "" {

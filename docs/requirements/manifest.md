@@ -18,7 +18,7 @@ which connection fields it needs, and which queries it offers. It contains no co
 | MAN-FR-09 | `frame.rows` (JSONPath) selects rows; `frame.fields` maps columns with type `string`, `number`, `boolean`, `time`; without fields, columns are inferred.                                        | P0       | Done   |
 | MAN-FR-10 | A JSON Schema for manifests is published in the repo and used by both the editor (autocomplete, inline errors) and the backend validator.                                                       | P0       | Todo   |
 | MAN-FR-11 | Validation reports every error with a JSON pointer, not only the first.                                                                                                                         | P1       | Todo   |
-| MAN-FR-12 | Templates may only reference declared params and connection fields; unknown references are validation errors.                                                                                   | P0       | Todo   |
+| MAN-FR-12 | Templates may only reference declared params and connection fields; unknown references are validation errors.                                                                                   | P0       | Done   |
 | MAN-FR-13 | Pagination: `cursor`, `page`/`offset` and `Link` header strategies with a page limit.                                                                                                           | P1       | Todo   |
 | MAN-FR-14 | Query-param options can come from another query (dependent dropdowns).                                                                                                                          | P1       | Todo   |
 | MAN-FR-15 | Manifests declare `kind: http` or `kind: sql`; the runtime is selected from it.                                                                                                                 | P0       | Done   |
@@ -30,11 +30,11 @@ which connection fields it needs, and which queries it offers. It contains no co
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                         | Priority | Status                                                        |
-| ---------- | --------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------- |
-| MAN-NFR-01 | Manifest size is limited to 256 KiB and 200 queries.                                                | P0       | Done                                                          |
-| MAN-NFR-02 | Parsing and validation are deterministic and identical in Go and TypeScript (shared test fixtures). | P0       | Partial (shared fixtures for format, request, auth and input) |
-| MAN-NFR-03 | The format is documented with a reference and examples for each feature.                            | P1       | Partial (README)                                              |
+| ID         | Requirement                                                                                         | Priority | Status                                                                    |
+| ---------- | --------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------- |
+| MAN-NFR-01 | Manifest size is limited to 256 KiB and 200 queries.                                                | P0       | Done                                                                      |
+| MAN-NFR-02 | Parsing and validation are deterministic and identical in Go and TypeScript (shared test fixtures). | P0       | Partial (shared fixtures for format, request, auth, input and references) |
+| MAN-NFR-03 | The format is documented with a reference and examples for each feature.                            | P1       | Partial (README)                                                          |
 
 ## Acceptance
 

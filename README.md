@@ -151,6 +151,11 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 
 **Limits:** a manifest is at most 256 KiB (UTF-8) and has at most 200 queries.
 
+**References:** a query's path, query values, header values and body may use `${param}` for that
+query's own params, `${config.key}` for declared connection fields, and `${__from}`, `${__to}`,
+`${__from:ms}`, `${__to:ms}`. `health` can use connection fields and the time range; a `template`
+base URL only connection fields; a `static` URL none. Any other reference is a validation error.
+
 **JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
 
 **Request safety:** values never change where a request goes. Path values are encoded as data

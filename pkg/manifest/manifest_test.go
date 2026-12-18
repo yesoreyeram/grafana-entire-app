@@ -18,7 +18,7 @@ func TestParse(t *testing.T) {
 		{name: "duplicate query id", raw: `{"queries":[{"id":"a"},{"id":"a"}]}`, wantErr: "used twice"},
 		{name: "input URL by default", raw: `{"queries":[{"id":"a","request":{"path":"/a"}}]}`},
 		{name: "static URL without value", raw: `{"url":{"type":"static"},"queries":[{"id":"a"}]}`, wantErr: "url.value is required"},
-		{name: "template URL", raw: `{"url":{"type":"template","value":"https://${config.x}.io"},"queries":[{"id":"a"}]}`},
+		{name: "template URL", raw: `{"url":{"type":"template","value":"https://${config.x}.io"},"connection":{"fields":[{"key":"x"}]},"queries":[{"id":"a"}]}`},
 		{name: "unknown URL type", raw: `{"url":{"type":"ftp"},"queries":[{"id":"a"}]}`, wantErr: "url.type must be"},
 	}
 	for _, tt := range tests {

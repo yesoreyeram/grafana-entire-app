@@ -1,7 +1,15 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-import { compareManifests, Manifest, parseManifest, resolveBaseUrl, SAMPLE_MANIFESTS, urlType } from './manifest';
+import {
+  compareManifests,
+  Manifest,
+  parseManifest,
+  resolveBaseUrl,
+  SAMPLE_MANIFESTS,
+  templateReferences,
+  urlType,
+} from './manifest';
 
 const base: Manifest = {
   name: 'orders',
@@ -133,5 +141,26 @@ describe('compareManifests', () => {
   it('treats a URL mode change as breaking', () => {
     const next = { ...clone(base), url: { type: 'static', value: 'https://x.io' } } as Manifest;
     expect(compareManifests(base, next).breaking[0]).toMatch(/^Base URL changed \(input → static/);
+  });
+});
+
+describe('templateReferences', () => {
+  it.each([
+    [undefined, []],
+    ['/plain', []],
+    ['/users/${id}', ['id']],
+    ['${a}-${config.b}/${__from:ms}', ['a', 'config.b', '__from:ms']],
+    ['$id ${ } ${', [' ']],
+  ])('lists the references in %p', (template, refs) => {
+    expect(templateReferences(template)).toEqual(refs);
+  });
+
+  it('reports the first unknown reference with a hint (MAN-FR-12)', () => {
+    const m = clone(base);
+    m.queries[0].request.path = '/orders/${config.tenant}/${status}/${missing}';
+    expect(parseManifest(JSON.stringify(m)).error).toBe(
+      'query "orders": request.path: unknown reference ${missing}: declare it as a param of this query, ' +
+        'or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}'
+    );
   });
 });

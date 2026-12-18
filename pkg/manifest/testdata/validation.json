@@ -231,7 +231,14 @@
               }
             }
           }
-        ]
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant"
+            }
+          ]
+        }
       }
     },
     {
@@ -816,6 +823,259 @@
         ]
       },
       "error": "schemaVersion must be a whole number"
+    },
+    {
+      "name": "references to declared params, fields and the time range (MAN-FR-12)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/items/${id}",
+              "query": {
+                "from": "${__from}",
+                "to": "${__to:ms}",
+                "r": "${config.region}"
+              },
+              "headers": {
+                "X-Since": "${__from:ms}"
+              },
+              "body": "{\"to\":\"${__to}\"}",
+              "method": "POST"
+            },
+            "params": [
+              {
+                "key": "id"
+              }
+            ]
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": "region"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "undeclared param in the path",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/items/${id}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.path: unknown reference ${id}"
+    },
+    {
+      "name": "undeclared connection field in a query value",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "r": "${config.region}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "request.query.r: unknown reference ${config.region}"
+    },
+    {
+      "name": "undeclared param in a header value",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Id": "${id}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "request.headers.X-Id: unknown reference ${id}"
+    },
+    {
+      "name": "undeclared param in the body",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "method": "POST",
+              "body": "{\"id\":\"${id}\"}"
+            }
+          }
+        ]
+      },
+      "error": "request.body: unknown reference ${id}"
+    },
+    {
+      "name": "unknown built-in",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/${__now}"
+            }
+          }
+        ]
+      },
+      "error": "unknown reference ${__now}"
+    },
+    {
+      "name": "query values are checked in key order",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "b": "${b}",
+                "a": "${a}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "request.query.a: unknown reference ${a}"
+    },
+    {
+      "name": "health can't use query params",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/${id}"
+            },
+            "params": [
+              {
+                "key": "id"
+              }
+            ]
+          }
+        ],
+        "health": {
+          "path": "/h/${id}"
+        }
+      },
+      "error": "health.path: unknown reference ${id}"
+    },
+    {
+      "name": "health can use fields and the time range",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "health": {
+          "path": "/h",
+          "query": {
+            "r": "${config.region}",
+            "t": "${__to}"
+          }
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "region"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "template URL with an undeclared field",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "template",
+          "value": "https://${config.stack}.example.com"
+        }
+      },
+      "error": "url.value: unknown reference ${config.stack}"
+    },
+    {
+      "name": "template URL can't use the time range",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "template",
+          "value": "https://x.example.com/${__from}"
+        }
+      },
+      "error": "url.value: unknown reference ${__from}"
+    },
+    {
+      "name": "static URL can't have references",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "static",
+          "value": "https://${config.stack}.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "stack"
+            }
+          ]
+        }
+      },
+      "error": "is only filled in when url.type is template"
     }
   ]
 }

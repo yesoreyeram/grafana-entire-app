@@ -47,7 +47,7 @@ func baseURL(m *manifest.Manifest, v vars) (*url.URL, error) {
 // structure of a template base URL instead of filling in a part of it.
 // Errors name the field, never its value, because the value may be a secret.
 func checkURLTemplateValues(tmpl string, v vars) error {
-	for _, m := range placeholder.FindAllStringSubmatch(tmpl, -1) {
+	for _, m := range manifest.Placeholder.FindAllStringSubmatch(tmpl, -1) {
 		value := v.lookup(m[1])
 		if value == "" {
 			return fmt.Errorf("fill in %s: the base URL needs it", m[1])

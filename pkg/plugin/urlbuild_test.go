@@ -87,7 +87,7 @@ func TestRequestURL(t *testing.T) {
 				query = "{}"
 			}
 			raw := `{"name":"t","url":` + urlJSON + `,"connection":{"fields":[{"key":"stack"}]},
-				"queries":[{"id":"q","request":{"path":` + jsonString(tt.path) + `,"query":` + query + `}}]}`
+				"queries":[{"id":"q","params":[{"key":"id"},{"key":"q"},{"key":"team"}],"request":{"path":` + jsonString(tt.path) + `,"query":` + query + `}}]}`
 			m := mustManifest(t, raw)
 			params := tt.params
 			if params == nil {

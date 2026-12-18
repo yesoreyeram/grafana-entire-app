@@ -245,6 +245,112 @@ export function validateInputs(manifest: Manifest): string | undefined {
   );
 }
 
+/** Matches a template reference such as ${param} or ${config.key}; mirrors Placeholder in pkg/manifest/reference_rules.go. */
+const PLACEHOLDER = /\$\{([^}]+)\}/g;
+const CONFIG_PREFIX = 'config.';
+/** References every request template may use: the dashboard time range (MAN-FR-08). */
+const BUILTIN_REFS = ['__from', '__to', '__from:ms', '__to:ms'];
+
+/** The names a template references, in order of appearance. */
+export function templateReferences(template: string | undefined): string[] {
+  return Array.from((template ?? '').matchAll(PLACEHOLDER), (m) => m[1]);
+}
+
+/** What a template may reference: connection fields, plus a query's params and the time range for requests. */
+interface ReferenceScope {
+  fields: Set<string>;
+  params?: Set<string>;
+  builtins: boolean;
+}
+
+function declares(scope: ReferenceScope, ref: string): boolean {
+  if (ref.startsWith(CONFIG_PREFIX)) {
+    return scope.fields.has(ref.slice(CONFIG_PREFIX.length));
+  }
+  if (scope.builtins && BUILTIN_REFS.includes(ref)) {
+    return true;
+  }
+  return scope.params?.has(ref) ?? false;
+}
+
+function referenceHint(scope: ReferenceScope): string {
+  if (!scope.builtins) {
+    return 'only ${config.<key>} of a declared connection field can be used here';
+  }
+  const rest = '${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}';
+  return scope.params ? `declare it as a param of this query, or use ${rest}` : `use ${rest}`;
+}
+
+function checkReferences(where: string, template: string | undefined, scope: ReferenceScope): string | undefined {
+  const unknown = templateReferences(template).find((ref) => !declares(scope, ref));
+  return unknown === undefined ? undefined : `${where}: unknown reference \${${unknown}}: ${referenceHint(scope)}`;
+}
+
+function checkMapReferences(
+  where: string,
+  values: Record<string, string> | undefined,
+  scope: ReferenceScope
+): string | undefined {
+  return Object.keys(values ?? {})
+    .sort()
+    .map((key) => checkReferences(`${where}.${key}`, values![key], scope))
+    .find(Boolean);
+}
+
+/** Checks the rendered parts of a request: path, query values, header values and body. */
+function checkRequestReferences(
+  where: string,
+  request: ManifestRequest | undefined,
+  scope: ReferenceScope
+): string | undefined {
+  if (!request) {
+    return undefined;
+  }
+  return (
+    checkReferences(`${where}.path`, request.path, scope) ??
+    checkMapReferences(`${where}.query`, request.query, scope) ??
+    checkMapReferences(`${where}.headers`, request.headers, scope) ??
+    checkReferences(`${where}.body`, request.body, scope)
+  );
+}
+
+function checkURLReferences(manifest: Manifest, fields: Set<string>): string | undefined {
+  const value = manifest.url?.value;
+  switch (urlType(manifest)) {
+    case 'template':
+      return checkReferences('url.value', value, { fields, builtins: false });
+    case 'static': {
+      const [first] = templateReferences(value);
+      return first === undefined ? undefined : `url.value: \${${first}} is only filled in when url.type is template`;
+    }
+    default:
+      return undefined;
+  }
+}
+
+const keySet = (inputs: ManifestInput[] | undefined) => new Set((inputs ?? []).map((i) => i.key));
+
+/**
+ * Checks that templates reference only declared params, declared connection fields and the time range,
+ * with the same rules as validateReferences in pkg/manifest/reference_rules.go (MAN-FR-12).
+ */
+export function validateReferences(manifest: Manifest): string | undefined {
+  const fields = keySet(manifest.connection?.fields);
+  return (
+    checkURLReferences(manifest, fields) ??
+    checkRequestReferences('health', manifest.health, { fields, builtins: true }) ??
+    manifest.queries
+      .map((q) =>
+        checkRequestReferences(`query "${q.id}": request`, q.request, {
+          fields,
+          params: keySet(q.params),
+          builtins: true,
+        })
+      )
+      .find(Boolean)
+  );
+}
+
 /** Whether a param or field value counts as empty for `required` (mirrors stringify in pkg/plugin/runtime.go). */
 export function isEmptyValue(value: unknown): boolean {
   if (value === undefined || value === null) {
@@ -336,7 +442,8 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
     const requestError =
       validateRequest('health', manifest.health) ??
       manifest.queries.map((q) => validateRequest(`query "${q.id}"`, q.request)).find(Boolean);
-    const error = requestError ?? validateAuth(manifest.auth) ?? validateInputs(manifest);
+    const error =
+      requestError ?? validateAuth(manifest.auth) ?? validateInputs(manifest) ?? validateReferences(manifest);
     if (error) {
       return { manifest, error };
     }

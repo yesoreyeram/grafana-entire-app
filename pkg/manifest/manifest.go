@@ -167,6 +167,9 @@ func Parse(raw string) (*Manifest, error) {
 	if err := m.validateInputs(); err != nil {
 		return nil, err
 	}
+	if err := m.validateReferences(); err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
