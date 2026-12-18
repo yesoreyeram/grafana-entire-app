@@ -3,7 +3,7 @@ import { Alert, InlineField, Input, LoadingPlaceholder, MultiSelect, Select, Sta
 import { QueryEditorProps, SelectableValue } from '@grafana/data';
 import { getTemplateSrv } from '@grafana/runtime';
 import { DataSource } from '../datasource';
-import { Manifest, ManifestInput } from '../../shared/manifest';
+import { isEmptyValue, Manifest, ManifestInput } from '../../shared/manifest';
 import { MyDataSourceOptions, MyQuery } from '../types';
 
 type Props = QueryEditorProps<DataSource, MyQuery, MyDataSourceOptions>;
@@ -53,6 +53,15 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
   const renderParam = (p: ManifestInput) => {
     const label = p.label ?? p.key;
     const value = params[p.key] ?? p.default;
+    // The backend refuses a query with an empty required param (MAN-FR-07); show it before running.
+    const missing = !!p.required && isEmptyValue(value);
+    const fieldProps = {
+      label,
+      tooltip: p.description,
+      required: p.required,
+      invalid: missing,
+      error: missing ? `${label} is required` : undefined,
+    };
     const options: Array<SelectableValue<string>> = [
       ...(p.options ?? []).map((o) => ({ label: o, value: o })),
       ...variables,
@@ -61,7 +70,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
     if (p.type === 'multiselect') {
       const current = Array.isArray(value) ? value : value !== undefined ? [String(value)] : [];
       return (
-        <InlineField key={p.key} label={label} tooltip={p.description}>
+        <InlineField key={p.key} {...fieldProps}>
           <MultiSelect
             width={40}
             options={options}
@@ -74,7 +83,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
     }
     if (p.type === 'select') {
       return (
-        <InlineField key={p.key} label={label} tooltip={p.description}>
+        <InlineField key={p.key} {...fieldProps}>
           <Select
             width={24}
             options={options}
@@ -87,7 +96,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
       );
     }
     return (
-      <InlineField key={p.key} label={label} tooltip={p.description}>
+      <InlineField key={p.key} {...fieldProps}>
         <Input
           width={24}
           type={p.type === 'number' ? 'number' : 'text'}

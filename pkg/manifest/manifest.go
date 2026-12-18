@@ -74,6 +74,8 @@ type Input struct {
 	Default     any      `json:"default,omitempty"`
 	Placeholder string   `json:"placeholder,omitempty"`
 	Description string   `json:"description,omitempty"`
+	// Required inputs must have a value (or a default) before a query runs.
+	Required bool `json:"required,omitempty"`
 }
 
 // QueryType is one operation offered in the query builder.
@@ -144,6 +146,9 @@ func Parse(raw string) (*Manifest, error) {
 		return nil, err
 	}
 	if err := m.validateAuth(); err != nil {
+		return nil, err
+	}
+	if err := m.validateInputs(); err != nil {
 		return nil, err
 	}
 	return &m, nil

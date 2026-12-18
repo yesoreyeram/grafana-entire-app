@@ -16,7 +16,8 @@
         "label": "Stack slug",
         "type": "string",
         "placeholder": "mystack",
-        "description": "The part before .grafana.net"
+        "description": "The part before .grafana.net",
+        "required": true
       }
     ]
   },

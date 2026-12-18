@@ -18,3 +18,19 @@ test('Save & test succeeds for a reachable API', async ({ gotoDataSourceConfigPa
   const configPage = await gotoDataSourceConfigPage(ds.uid);
   await expect(configPage.saveAndTest()).toBeOK();
 });
+
+test('required connection fields are flagged until they have a value (MAN-FR-03)', async ({
+  createDataSourceConfigPage,
+  page,
+  selectors,
+}) => {
+  const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
+  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
+  await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText('grafana-stack').click();
+
+  // grafana-stack builds its URL from the required stack slug.
+  await expect(page.getByText('Stack slug is required')).toBeVisible();
+  await page.getByRole('textbox', { name: /Stack slug/ }).fill('mystack');
+  await expect(page.getByText('Stack slug is required')).toBeHidden();
+  await expect(page.getByText('https://mystack.grafana.net')).toBeVisible();
+});

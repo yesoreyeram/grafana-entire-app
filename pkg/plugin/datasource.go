@@ -96,6 +96,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	for k, v := range qm.Params {
 		params[k] = v
 	}
+	if err := checkRequiredParams(qt, params); err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+	}
 	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
 
 	req, err := buildRequest(ctx, m, &qt.Request, v)

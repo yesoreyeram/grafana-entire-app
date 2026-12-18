@@ -67,3 +67,13 @@ func TestManifestHelpers(t *testing.T) {
 		t.Error("Query(zzz) found a query that does not exist")
 	}
 }
+
+func TestInputTypeOrDefault(t *testing.T) {
+	tests := []struct{ in, want string }{{"", InputString}, {InputNumber, InputNumber}, {InputSecret, InputSecret}}
+	for _, tt := range tests {
+		in := Input{Type: tt.in}
+		if got := in.TypeOrDefault(); got != tt.want {
+			t.Errorf("TypeOrDefault(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

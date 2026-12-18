@@ -3,66 +3,181 @@
   "cases": [
     {
       "name": "GET is the default method",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a" } }] }
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
     },
     {
       "name": "POST is allowed",
       "manifest": {
         "name": "m",
-        "queries": [{ "id": "a", "request": { "method": "post", "path": "/a", "body": "{}" } }]
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "post",
+              "path": "/a",
+              "body": "{}"
+            }
+          }
+        ]
       }
     },
     {
       "name": "DELETE is rejected",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "method": "DELETE", "path": "/a" } }] },
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "DELETE",
+              "path": "/a"
+            }
+          }
+        ]
+      },
       "error": "can only use GET or POST"
     },
     {
       "name": "PUT in health is rejected",
       "manifest": {
         "name": "m",
-        "health": { "method": "PUT", "path": "/" },
-        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+        "health": {
+          "method": "PUT",
+          "path": "/"
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
       },
       "error": "can only use GET or POST"
     },
     {
       "name": "path without leading slash",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "a" } }] },
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "a"
+            }
+          }
+        ]
+      },
       "error": "must start with /"
     },
     {
       "name": "query string in path",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a?b=1" } }] },
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a?b=1"
+            }
+          }
+        ]
+      },
       "error": "request.query"
     },
     {
       "name": "dot-dot segment",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a/../b" } }] },
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/../b"
+            }
+          }
+        ]
+      },
       "error": ". or .. segments"
     },
     {
       "name": "backslash in path",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a\\b" } }] },
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a\\b"
+            }
+          }
+        ]
+      },
       "error": "backslash"
     },
     {
       "name": "templated path",
       "manifest": {
         "name": "m",
-        "queries": [{ "id": "a", "params": [{ "key": "id" }], "request": { "path": "/items/${id}" } }]
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "id"
+              }
+            ],
+            "request": {
+              "path": "/items/${id}"
+            }
+          }
+        ]
       }
     },
     {
       "name": "Host header",
-      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "host": "x" } } }] },
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "host": "x"
+              }
+            }
+          }
+        ]
+      },
       "error": "can't be set by a manifest"
     },
     {
       "name": "Cookie header",
       "manifest": {
         "name": "m",
-        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "Cookie": "x" } } }]
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Cookie": "x"
+              }
+            }
+          }
+        ]
       },
       "error": "can't be set by a manifest"
     },
@@ -70,7 +185,17 @@
       "name": "Grafana identity header",
       "manifest": {
         "name": "m",
-        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "X-Grafana-User": "admin" } } }]
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Grafana-User": "admin"
+              }
+            }
+          }
+        ]
       },
       "error": "can't be set by a manifest"
     },
@@ -78,7 +203,17 @@
       "name": "hop-by-hop header",
       "manifest": {
         "name": "m",
-        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "Transfer-Encoding": "chunked" } } }]
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Transfer-Encoding": "chunked"
+              }
+            }
+          }
+        ]
       },
       "error": "can't be set by a manifest"
     },
@@ -86,23 +221,55 @@
       "name": "custom header",
       "manifest": {
         "name": "m",
-        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "X-Tenant": "${config.tenant}" } } }]
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Tenant": "${config.tenant}"
+              }
+            }
+          }
+        ]
       }
     },
     {
       "name": "every supported auth type",
       "manifest": {
         "name": "m",
-        "auth": { "types": ["none", "basic", "bearer", "apiKey"], "apiKey": { "in": "query", "name": "key" } },
-        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+        "auth": {
+          "types": ["none", "basic", "bearer", "apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "key"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
       }
     },
     {
       "name": "unsupported auth type",
       "manifest": {
         "name": "m",
-        "auth": { "types": ["basic", "digest"] },
-        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+        "auth": {
+          "types": ["basic", "digest"]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
       },
       "error": "\"digest\" is not supported"
     },
@@ -110,8 +277,20 @@
       "name": "API key location",
       "manifest": {
         "name": "m",
-        "auth": { "types": ["apiKey"], "apiKey": { "in": "cookie" } },
-        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "cookie"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
       },
       "error": "auth.apiKey.in must be header or query"
     },
@@ -119,8 +298,21 @@
       "name": "API key in a reserved header",
       "manifest": {
         "name": "m",
-        "auth": { "types": ["apiKey"], "apiKey": { "in": "header", "name": "Cookie" } },
-        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "Cookie"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
       },
       "error": "can't be set by a manifest"
     },
@@ -128,8 +320,322 @@
       "name": "API key query parameter may use any name",
       "manifest": {
         "name": "m",
-        "auth": { "types": ["apiKey"], "apiKey": { "in": "query", "name": "cookie" } },
-        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "cookie"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "required inputs of every type",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "t",
+              "type": "string",
+              "required": true
+            },
+            {
+              "key": "n",
+              "type": "number",
+              "required": true
+            },
+            {
+              "key": "s",
+              "type": "select",
+              "options": ["a", "b"],
+              "default": "a",
+              "required": true
+            },
+            {
+              "key": "k",
+              "type": "secret",
+              "required": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "required": true
+              },
+              {
+                "key": "m",
+                "type": "multiselect",
+                "options": ["x", "y"],
+                "default": ["x", "y"]
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "select without options accepts any default",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "default": "free text"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "input without key",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "label": "Nameless"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "every input needs a key"
+    },
+    {
+      "name": "duplicate param key",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              },
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "key \"p\" is used twice"
+    },
+    {
+      "name": "duplicate connection field key",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f"
+            },
+            {
+              "key": "f",
+              "type": "number"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "key \"f\" is used twice"
+    },
+    {
+      "name": "unknown param type",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "date"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "type \"date\" is not supported"
+    },
+    {
+      "name": "secret query param",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "secret"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "type \"secret\" is not supported"
+    },
+    {
+      "name": "multiselect connection field",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "multiselect"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "type \"multiselect\" is not supported"
+    },
+    {
+      "name": "secret field with a default",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "secret",
+              "default": "hunter2"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "a secret can't have a default"
+    },
+    {
+      "name": "select default outside options",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["a", "b"],
+                "default": "c"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "default \"c\" is not one of the options"
+    },
+    {
+      "name": "multiselect default outside options",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "multiselect",
+                "options": ["a", "b"],
+                "default": ["a", "z"]
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "default \"z\" is not one of the options"
+    },
+    {
+      "name": "numeric select default matches text option",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "select",
+              "options": ["10", "20"],
+              "default": 10
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
       }
     }
   ]

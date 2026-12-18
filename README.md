@@ -94,8 +94,10 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 
   // Extra connection fields, rendered in each connection's settings.
   // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
+  // required: queries and "Save & test" fail until the field has a value or a default.
+  // A secret can't have a default; a select default must be one of its options.
   "connection": {
-    "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "default": "acme" }],
+    "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "required": true }],
   },
 
   // Auth types a connection may choose ("none" is always offered).
@@ -110,9 +112,10 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
     {
       "id": "orders",
       "label": "Orders",
-      // Query builder inputs. type: string | number | select | multiselect
+      // Query builder inputs. type: string | number | select | multiselect. Keys are unique.
+      // required: the query editor flags it and the backend refuses the query while it is empty.
       "params": [
-        { "key": "status", "type": "multiselect", "options": ["open", "paid"] },
+        { "key": "status", "type": "multiselect", "options": ["open", "paid"], "required": true },
         { "key": "customer", "type": "string", "placeholder": "any" },
       ],
       "request": {

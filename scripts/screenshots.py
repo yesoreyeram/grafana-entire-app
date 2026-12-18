@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sys
+import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright
@@ -35,6 +36,24 @@ def set_draft(name, manifest):
     else:
         reg["manifests"][name]["draft"] = {"manifest": manifest, "updatedAt": "2026-12-17T10:00:00Z", "updatedBy": "admin"}
     api("POST", "/api/plugins/yesoreyeram-entire-app/settings", {"enabled": True, "pinned": s.get("pinned", False), "jsonData": s["jsonData"]})
+
+
+def ensure_datasource(uid, name, json_data):
+    """Creates a connection that isn't in the dev provisioning (left in place if it already exists)."""
+    try:
+        api("GET", f"/api/datasources/uid/{uid}")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        api("POST", "/api/datasources", {"uid": uid, "name": name, "type": "yesoreyeram-entire-datasource", "access": "proxy", "jsonData": json_data})
+
+
+def delete_datasource(uid):
+    try:
+        api("DELETE", f"/api/datasources/uid/{uid}")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
 
 
 def chrome():
@@ -132,10 +151,18 @@ def main():
         shot(page, "10-connections")
 
         # Connection settings for each URL type
+        ensure_datasource("grafana-play", "Grafana Play (template URL)", {"manifest": "grafana-stack", "authType": "bearer", "config": {"stack": "play"}})
         for uid, name in (("httpbin-bearer", "11-connection-static-url"), ("grafana-play", "12-connection-template-url"), ("jsonplaceholder", "13-connection-input-url")):
             page.goto(f"{BASE}/connections/datasources/edit/{uid}")
             settle(page, "Follows manifest")
             shot(page, name)
+
+        # A new connection with a required field still empty (MAN-FR-03)
+        ensure_datasource("required-demo", "Grafana stack (incomplete)", {"manifest": "grafana-stack", "authType": "bearer"})
+        page.goto(f"{BASE}/connections/datasources/edit/required-demo")
+        settle(page, "Stack slug is required")
+        shot(page, "15-connection-required-field")
+        delete_datasource("required-demo")
 
         # Query builder in Explore
         page.goto(f"{BASE}/explore?schemaVersion=1&orgId=1")

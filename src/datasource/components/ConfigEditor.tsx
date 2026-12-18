@@ -12,7 +12,7 @@ import {
   TextLink,
   useStyles2,
 } from '@grafana/ui';
-import { AUTH_LABELS, AuthType, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
+import { AUTH_LABELS, AuthType, isEmptyValue, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
 import { APP_ID, loadRegistry, manifestNameOf, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
 
@@ -73,8 +73,20 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
   const apiKeyIn = manifest?.auth?.apiKey?.in ?? 'header';
   const apiKeyName = manifest?.auth?.apiKey?.name ?? (apiKeyIn === 'query' ? 'api_key' : 'X-API-Key');
 
-  const secretField = (key: string, label: string, description?: string) => (
-    <Field key={key} label={label} description={description}>
+  // Required connection fields are marked and flagged while empty; the backend refuses
+  // queries and Save & test until they are set (MAN-FR-03).
+  const requiredProps = (label: string, required: boolean | undefined, empty: boolean) => {
+    const missing = !!required && empty;
+    return { required, invalid: missing, error: missing ? `${label} is required` : undefined };
+  };
+
+  const secretField = (key: string, label: string, description?: string, required?: boolean) => (
+    <Field
+      key={key}
+      label={label}
+      description={description}
+      {...requiredProps(label, required, !secureJsonFields[key] && !secureJsonData?.[key])}
+    >
       <SecretInput
         width={40}
         isConfigured={!!secureJsonFields[key]}
@@ -88,13 +100,18 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
   const connectionField = (f: ManifestInput) => {
     const label = f.label ?? f.key;
     if (f.type === 'secret') {
-      return secretField(`config.${f.key}`, label, f.description);
+      return secretField(`config.${f.key}`, label, f.description, f.required);
     }
     const value = jsonData.config?.[f.key] ?? '';
+    const fieldProps = {
+      label,
+      description: f.description,
+      ...requiredProps(label, f.required, isEmptyValue(value) && isEmptyValue(f.default)),
+    };
     const setValue = (v: string) => setJsonData({ config: { ...jsonData.config, [f.key]: v } });
     if (f.type === 'select') {
       return (
-        <Field key={f.key} label={label} description={f.description}>
+        <Field key={f.key} {...fieldProps}>
           <Select
             width={40}
             value={value || (f.default !== undefined ? String(f.default) : null)}
@@ -105,8 +122,9 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       );
     }
     return (
-      <Field key={f.key} label={label} description={f.description}>
+      <Field key={f.key} {...fieldProps}>
         <Input
+          id={`entire-config-${f.key}`}
           width={40}
           type={f.type === 'number' ? 'number' : 'text'}
           value={value}
@@ -130,6 +148,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         {registryError && <Alert severity="warning" title={registryError} />}
         <Field label="Follows manifest">
           <Select
+            inputId="entire-config-manifest"
             width={40}
             options={Object.values(registry?.manifests ?? {})
               .filter((e) => e.current)

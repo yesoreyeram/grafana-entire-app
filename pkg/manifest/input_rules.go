@@ -1,0 +1,100 @@
+package manifest
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Input types (MAN-FR-03, MAN-FR-07). Connection fields and query params share
+// most of them: a secret only makes sense for a connection, a multi-value input
+// only for a query.
+const (
+	InputString      = "string"
+	InputNumber      = "number"
+	InputSelect      = "select"
+	InputMultiSelect = "multiselect"
+	InputSecret      = "secret"
+)
+
+var (
+	connectionFieldTypes = []string{InputString, InputNumber, InputSelect, InputSecret}
+	queryParamTypes      = []string{InputString, InputNumber, InputSelect, InputMultiSelect}
+)
+
+// TypeOrDefault returns the input type, defaulting to string.
+func (in *Input) TypeOrDefault() string {
+	if in.Type == "" {
+		return InputString
+	}
+	return in.Type
+}
+
+// validateInputs checks the connection fields and every query's params.
+func (m *Manifest) validateInputs() error {
+	if err := validateInputList("connection.fields", m.Connection.Fields, connectionFieldTypes); err != nil {
+		return err
+	}
+	for i := range m.Queries {
+		q := &m.Queries[i]
+		if err := validateInputList(fmt.Sprintf("query %q params", q.ID), q.Params, queryParamTypes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateInputList checks that keys are present and unique and that each
+// input's type, default and options fit together.
+func validateInputList(where string, inputs []Input, types []string) error {
+	seen := make(map[string]bool, len(inputs))
+	for i := range inputs {
+		in := &inputs[i]
+		if strings.TrimSpace(in.Key) == "" {
+			return fmt.Errorf("%s: every input needs a key", where)
+		}
+		if seen[in.Key] {
+			return fmt.Errorf("%s: key %q is used twice", where, in.Key)
+		}
+		seen[in.Key] = true
+		if err := validateInput(in, types); err != nil {
+			return fmt.Errorf("%s: %q: %w", where, in.Key, err)
+		}
+	}
+	return nil
+}
+
+func validateInput(in *Input, types []string) error {
+	t := in.TypeOrDefault()
+	if !slices.Contains(types, t) {
+		return fmt.Errorf("type %q is not supported: use %s", in.Type, strings.Join(types, ", "))
+	}
+	if t == InputSecret && in.Default != nil {
+		// A default would be stored in the manifest in plain text (AUTH-FR-03).
+		return fmt.Errorf("a secret can't have a default")
+	}
+	if (t == InputSelect || t == InputMultiSelect) && len(in.Options) > 0 {
+		for _, d := range defaultValues(in.Default) {
+			if !slices.Contains(in.Options, d) {
+				return fmt.Errorf("default %q is not one of the options", d)
+			}
+		}
+	}
+	return nil
+}
+
+// defaultValues lists a default as text: one value, or each value of a list.
+func defaultValues(d any) []string {
+	switch t := d.(type) {
+	case nil:
+		return nil
+	case []any:
+		out := make([]string, 0, len(t))
+		for _, x := range t {
+			out = append(out, fmt.Sprint(x))
+		}
+		return out
+	default:
+		return []string{fmt.Sprint(t)}
+	}
+}

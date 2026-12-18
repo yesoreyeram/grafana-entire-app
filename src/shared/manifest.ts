@@ -14,6 +14,8 @@ export interface ManifestInput {
   default?: string | string[] | number;
   placeholder?: string;
   description?: string;
+  /** A required input must have a value (or a default) before a query runs (MAN-FR-03, MAN-FR-07). */
+  required?: boolean;
 }
 
 export interface ManifestRequest {
@@ -180,6 +182,74 @@ export function validateAuth(auth: Manifest['auth']): string | undefined {
   return undefined;
 }
 
+const CONNECTION_FIELD_TYPES: InputType[] = ['string', 'number', 'select', 'secret'];
+const QUERY_PARAM_TYPES: InputType[] = ['string', 'number', 'select', 'multiselect'];
+
+/** A default as text: one value, or each value of a list (mirrors defaultValues in pkg/manifest/input_rules.go). */
+function defaultValues(d: ManifestInput['default']): string[] {
+  if (d === undefined || d === null) {
+    return [];
+  }
+  return Array.isArray(d) ? d.map(String) : [String(d)];
+}
+
+function checkInput(input: ManifestInput, types: InputType[]): string | undefined {
+  const t = input.type ?? 'string';
+  if (!types.includes(t)) {
+    return `type "${input.type}" is not supported: use ${types.join(', ')}`;
+  }
+  if (t === 'secret' && input.default !== undefined && input.default !== null) {
+    return `a secret can't have a default`;
+  }
+  if ((t === 'select' || t === 'multiselect') && (input.options ?? []).length > 0) {
+    const outside = defaultValues(input.default).find((d) => !input.options!.includes(d));
+    if (outside !== undefined) {
+      return `default "${outside}" is not one of the options`;
+    }
+  }
+  return undefined;
+}
+
+function checkInputList(where: string, inputs: ManifestInput[] | undefined, types: InputType[]): string | undefined {
+  const seen = new Set<string>();
+  for (const input of inputs ?? []) {
+    if (!input.key?.trim()) {
+      return `${where}: every input needs a key`;
+    }
+    if (seen.has(input.key)) {
+      return `${where}: key "${input.key}" is used twice`;
+    }
+    seen.add(input.key);
+    const error = checkInput(input, types);
+    if (error) {
+      return `${where}: "${input.key}": ${error}`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Checks connection fields and query params with the same rules as validateInputs in
+ * pkg/manifest/input_rules.go (MAN-FR-03, MAN-FR-07).
+ */
+export function validateInputs(manifest: Manifest): string | undefined {
+  return (
+    checkInputList('connection.fields', manifest.connection?.fields, CONNECTION_FIELD_TYPES) ??
+    manifest.queries.map((q) => checkInputList(`query "${q.id}" params`, q.params, QUERY_PARAM_TYPES)).find(Boolean)
+  );
+}
+
+/** Whether a param or field value counts as empty for `required` (mirrors stringify in pkg/plugin/runtime.go). */
+export function isEmptyValue(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return value.every(isEmptyValue);
+  }
+  return String(value) === '';
+}
+
 export function parseManifest(text?: string): { manifest?: Manifest; error?: string } {
   if (!text || !text.trim()) {
     return { error: 'The manifest is empty.' };
@@ -207,7 +277,7 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
     const requestError =
       validateRequest('health', manifest.health) ??
       manifest.queries.map((q) => validateRequest(`query "${q.id}"`, q.request)).find(Boolean);
-    const error = requestError ?? validateAuth(manifest.auth);
+    const error = requestError ?? validateAuth(manifest.auth) ?? validateInputs(manifest);
     if (error) {
       return { manifest, error };
     }

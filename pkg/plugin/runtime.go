@@ -95,6 +95,9 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	if err := checkAuthType(m, v.settings.AuthType); err != nil {
 		return nil, err
 	}
+	if err := checkRequiredFields(m, v); err != nil {
+		return nil, err
+	}
 	if err := manifest.CheckMethod(r.Method); err != nil {
 		return nil, err
 	}
