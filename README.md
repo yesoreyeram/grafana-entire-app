@@ -31,6 +31,8 @@ published manifest. There is no version pinning. Editing saves a **draft**, whic
 the **Test** tab without affecting connections. **Publish** compares the draft with the published
 manifest and asks for confirmation when a change would break existing panels or alerts (a removed
 query, column or connection field). Older revisions are kept in **History** and can be restored.
+Leaving the editor with unsaved changes asks whether to save a draft, discard the changes or keep
+editing.
 
 The datasource backend reads the registry through the Grafana API with the managed service
 account Grafana creates for it (`iam` in `src/datasource/plugin.json`), and caches it for 30 s.

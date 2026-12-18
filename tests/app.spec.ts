@@ -35,3 +35,32 @@ test.describe('Connections page', () => {
     await expect(page.getByRole('main').getByText('httpbin (basic auth)')).toBeVisible();
   });
 });
+
+test.describe('Manifest editor unsaved changes (UI-FR-10)', () => {
+  test('asks before leaving with unsaved changes', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await page.getByRole('textbox', { name: /Name/ }).fill('unsaved-demo');
+
+    await page.getByRole('link', { name: 'Manifests', exact: true }).last().click();
+    const dialog = page.getByRole('dialog', { name: 'Unsaved changes' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Save draft and leave' })).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(/\/manifests\/new/);
+    await expect(page.getByRole('textbox', { name: /Name/ })).toHaveValue('unsaved-demo');
+
+    await page.getByRole('link', { name: 'Manifests', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Discard changes' }).click();
+    await expect(page).toHaveURL(/\/manifests$/);
+  });
+
+  test('leaves without asking when nothing changed', async ({ page }) => {
+    await page.goto(`${APP}/manifests/jsonplaceholder`);
+    await expect(page.getByText('Valid manifest')).toBeVisible();
+    await page.getByRole('link', { name: 'Manifests', exact: true }).last().click();
+    await expect(page).toHaveURL(/\/manifests$/);
+    await expect(page.getByRole('dialog', { name: 'Unsaved changes' })).toHaveCount(0);
+  });
+});

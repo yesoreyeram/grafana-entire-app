@@ -24,6 +24,7 @@ import {
   saveDraft,
 } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
+import { useUnsavedChangesGuard } from '../shared/useUnsavedChangesGuard';
 import { NewConnectionModal, StatusBadges, timeAgo, usePageStyles } from '../components/shared';
 import { DefinitionTab } from './manifest/DefinitionTab';
 import { PreviewTab } from './manifest/PreviewTab';
@@ -37,6 +38,25 @@ type TabId = 'definition' | 'preview' | 'test' | 'connections' | 'history';
 /** The editor shows the manifest body; the name is a separate field. */
 export const bodyText = ({ name: _name, ...body }: Partial<Manifest>) => JSON.stringify(body, null, 2);
 
+interface UnsavedInput {
+  isNew: boolean;
+  newName: string;
+  text?: string;
+  editing: boolean;
+  saved?: Manifest;
+}
+
+/** Whether leaving the editor would lose work (UI-FR-10). */
+export function hasUnsavedChanges({ isNew, newName, text, editing, saved }: UnsavedInput): boolean {
+  if (editing) {
+    return true;
+  }
+  if (isNew) {
+    return newName.trim() !== '' || (text !== undefined && text !== bodyText(BLANK_MANIFEST));
+  }
+  return text !== undefined && text !== bodyText(saved ?? {});
+}
+
 /** Create or edit one manifest: draft, test, publish, and see who uses it. */
 function ManifestPage() {
   const s = usePageStyles();
@@ -46,6 +66,8 @@ function ManifestPage() {
   const entry = isNew ? undefined : registry?.manifests[routeName];
 
   const [text, setText] = useState<string>();
+  // True while the code editor holds typed text it has not yet reported (it reports on blur).
+  const [editing, setEditing] = useState(false);
   const [newName, setNewName] = useState('');
   const [tab, setTab] = useState<TabId>('definition');
   const [busy, setBusy] = useState(false);
@@ -53,6 +75,10 @@ function ManifestPage() {
   const [confirmPublish, setConfirmPublish] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [creatingConnection, setCreatingConnection] = useState(false);
+
+  const savedManifest = entry?.draft?.manifest ?? entry?.current?.manifest;
+  const unsaved = hasUnsavedChanges({ isNew, newName, text, editing, saved: savedManifest });
+  const guard = useUnsavedChangesGuard(unsaved);
 
   if (loading && !registry) {
     return <LoadingPlaceholder text="Loading manifest" />;
@@ -75,7 +101,7 @@ function ManifestPage() {
         : undefined;
 
   // Until edited, the editor shows the draft, else the published manifest, else a blank one.
-  const saved = entry?.draft?.manifest ?? entry?.current?.manifest;
+  const saved = savedManifest;
   const editorText = text ?? (saved ? bodyText(saved) : bodyText(BLANK_MANIFEST));
   let withName = editorText;
   try {
@@ -90,15 +116,18 @@ function ManifestPage() {
   const used = connections.filter((c) => c.manifest === routeName);
   const invalid = !!draftError || !!nameError;
 
-  const run = async (fn: () => Promise<unknown>, success: string) => {
+  const run = async (fn: () => Promise<unknown>, success: string): Promise<boolean> => {
     setBusy(true);
     try {
       await fn();
       setMessage({ severity: 'success', text: success });
       setText(undefined);
+      setEditing(false);
       await reload();
+      return true;
     } catch (e) {
       setMessage({ severity: 'error', text: String((e as { data?: { message?: string } }).data?.message ?? e) });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -109,7 +138,7 @@ function ManifestPage() {
     run(async () => {
       await saveDraft(name, draft!, user);
       if (isNew) {
-        locationService.replace(prefixRoute(`${ROUTES.Manifests}/${name}`));
+        guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
       }
     }, 'Draft saved. Connections keep using the published manifest until you publish.');
   const doPublish = () =>
@@ -117,7 +146,7 @@ function ManifestPage() {
       async () => {
         await publish(name, draft!, user);
         if (isNew) {
-          locationService.replace(prefixRoute(`${ROUTES.Manifests}/${name}`));
+          guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
         }
       },
       `Published. ${used.length} connection${used.length === 1 ? '' : 's'} now use this definition.`
@@ -219,7 +248,11 @@ function ManifestPage() {
           {tab === 'definition' && (
             <DefinitionTab
               text={editorText}
-              onChange={setText}
+              onChange={(t) => {
+                setText(t);
+                setEditing(false);
+              }}
+              onEditing={setEditing}
               error={draftError}
               diff={diff}
               isNew={isNew}
@@ -250,6 +283,7 @@ function ManifestPage() {
               entry={entry}
               onRestore={(m) => {
                 setText(bodyText(m));
+                setEditing(false);
                 setTab('definition');
                 setMessage({ severity: 'info', text: 'Loaded into the editor. Save as draft or publish to use it.' });
               }}
@@ -290,9 +324,26 @@ function ManifestPage() {
         onConfirm={async () => {
           setConfirmDelete(false);
           await deleteManifest(name);
-          locationService.push(prefixRoute(ROUTES.Manifests));
+          guard.navigate(prefixRoute(ROUTES.Manifests));
         }}
         onDismiss={() => setConfirmDelete(false)}
+      />
+      <ConfirmModal
+        isOpen={!!guard.pending}
+        title="Unsaved changes"
+        body="This manifest has changes that are not saved. Leave without saving them?"
+        confirmText="Discard changes"
+        dismissText="Keep editing"
+        alternativeText={invalid ? undefined : 'Save draft and leave'}
+        onConfirm={guard.leave}
+        onAlternative={async () => {
+          if (await run(() => saveDraft(name, draft!, user), 'Draft saved.')) {
+            guard.leave();
+          } else {
+            guard.stay();
+          }
+        }}
+        onDismiss={guard.stay}
       />
       <NewConnectionModal
         isOpen={creatingConnection}

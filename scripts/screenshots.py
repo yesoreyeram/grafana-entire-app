@@ -145,6 +145,13 @@ def main():
         settle(page)
         shot(page, "09-new-manifest")
 
+        # Leaving the editor with unsaved changes asks first (UI-FR-10)
+        page.get_by_role("link", name="Manifests", exact=True).last.click()
+        settle(page, "Unsaved changes")
+        shot(page, "16-unsaved-changes", full=False)
+        page.get_by_role("button", name="Discard changes").click()
+        settle(page)
+
         # Connections
         page.goto(f"{BASE}{APP}/connections")
         settle(page, "httpbin (basic auth)")

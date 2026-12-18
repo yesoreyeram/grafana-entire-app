@@ -16,7 +16,7 @@ The app must look and behave like the rest of Grafana: `@grafana/ui` components,
 | UI-FR-07 | Connections page: search, manifest filter, configure, Explore, create.                                                    | P0       | Done                      |
 | UI-FR-08 | Config editor shows only what the manifest needs (URL by mode, allowed auth, declared fields).                            | P0       | Done                      |
 | UI-FR-09 | Query editor generated from params, supports dashboard variables, validates required params.                              | P0       | Partial                   |
-| UI-FR-10 | Unsaved-changes prompt when leaving the editor.                                                                           | P0       | Todo                      |
+| UI-FR-10 | Unsaved-changes prompt when leaving the editor.                                                                           | P0       | Done                      |
 | UI-FR-11 | Users without write permission see read-only pages with no write actions.                                                 | P0       | Todo                      |
 
 ## Non-functional requirements

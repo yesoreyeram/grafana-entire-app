@@ -5,6 +5,8 @@ import { usePageStyles } from '../../components/shared';
 interface Props {
   text: string;
   onChange: (text: string) => void;
+  /** Called while typing, before the editor loses focus: true when the text differs from `text`. */
+  onEditing?: (editing: boolean) => void;
   error?: string;
   diff?: { breaking: string[]; changes: string[] };
   isNew: boolean;
@@ -12,7 +14,7 @@ interface Props {
 }
 
 /** JSON editor with live validation and a summary of changes against the published manifest. */
-export function DefinitionTab({ text, onChange, error, diff, isNew }: Props) {
+export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew }: Props) {
   const s = usePageStyles();
   const [help, setHelp] = React.useState(false);
   return (
@@ -23,6 +25,7 @@ export function DefinitionTab({ text, onChange, error, diff, isNew }: Props) {
         value={text}
         showLineNumbers
         showMiniMap={false}
+        onChange={(value) => onEditing?.(value !== text)}
         onBlur={onChange}
         onSave={onChange}
         monacoOptions={{ tabSize: 2, scrollBeyondLastLine: false }}
