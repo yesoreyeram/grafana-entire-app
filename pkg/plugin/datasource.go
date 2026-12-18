@@ -30,19 +30,45 @@ var Registry ManifestSource = newGrafanaRegistry()
 // NewDatasource creates one connection: its own settings plus the name of a
 // manifest in the app's registry. The manifest itself is not stored here; the
 // published definition is resolved from the registry when needed.
-func NewDatasource(_ context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{source: Registry}
-	ds.settings, ds.err = models.LoadPluginSettings(s)
-	ds.client = &http.Client{Timeout: 30 * time.Second, CheckRedirect: redirectPolicy(ds.secrets)}
+//
+// Invalid settings don't fail instance creation: the error is kept and
+// reported by Save & test and by every query, where users can see it.
+func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
+	ds := &Datasource{source: Registry, client: &http.Client{}}
+	ds.err = ds.configure(ctx, s)
 	return ds, nil
 }
 
 // Datasource is one connection.
 type Datasource struct {
-	settings *models.PluginSettings
-	source   ManifestSource
-	client   *http.Client
-	err      error
+	settings      *models.PluginSettings
+	source        ManifestSource
+	client        *http.Client
+	responseLimit int64
+	err           error
+}
+
+// configure loads the settings and builds the connection's HTTP client with
+// its timeout (HTTP-NFR-01) and response limit (HTTP-NFR-02).
+func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstanceSettings) error {
+	settings, err := models.LoadPluginSettings(s)
+	if err != nil {
+		return err
+	}
+	d.settings = settings
+	timeout, err := settings.RequestTimeout()
+	if err != nil {
+		return err
+	}
+	if d.responseLimit, err = settings.ResponseLimit(); err != nil {
+		return err
+	}
+	client, err := newHTTPClient(ctx, s, timeout, redirectPolicy(d.secrets))
+	if err != nil {
+		return err
+	}
+	d.client = client
+	return nil
 }
 
 // manifest resolves this connection's manifest: the published definition, or the
@@ -119,7 +145,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 	}
-	body, err := doJSON(d.client, req)
+	body, err := doJSON(d.client, req, d.responseLimit)
 	if err != nil {
 		return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, d.redact(err.Error()))
 	}
@@ -179,7 +205,7 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 	if err != nil {
 		return d.unhealthy(err)
 	}
-	if _, err := doJSON(d.client, req); err != nil {
+	if _, err := doJSON(d.client, req, d.responseLimit); err != nil {
 		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil

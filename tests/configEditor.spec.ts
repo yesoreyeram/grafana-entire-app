@@ -34,3 +34,28 @@ test('required connection fields are flagged until they have a value (MAN-FR-03)
   await expect(page.getByText('Stack slug is required')).toBeHidden();
   await expect(page.getByText('https://mystack.grafana.net')).toBeVisible();
 });
+
+test('timeout and response limit are validated in the editor and by Save & test (HTTP-NFR-01, HTTP-NFR-02)', async ({
+  createDataSourceConfigPage,
+  page,
+  selectors,
+}) => {
+  const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
+  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
+  await configPage
+    .getByGrafanaSelector(selectors.components.Select.option)
+    .getByText('jsonplaceholder', { exact: true })
+    .click();
+
+  const timeout = page.getByRole('spinbutton', { name: 'Timeout' });
+  await expect(timeout).toHaveAttribute('placeholder', '30');
+  await expect(page.getByRole('spinbutton', { name: 'Response size limit' })).toHaveAttribute('placeholder', '20');
+
+  await timeout.fill('500');
+  await expect(page.getByText('Enter a whole number of seconds from 1 to 120')).toBeVisible();
+  await expect(configPage.saveAndTest()).not.toBeOK();
+  await expect(page.getByText(/timeout must be a whole number of seconds from 1 to 120/)).toBeVisible();
+
+  await timeout.fill('60');
+  await expect(page.getByText('Enter a whole number of seconds from 1 to 120')).toBeHidden();
+});

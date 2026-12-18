@@ -9,10 +9,13 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
-// maxResponseBytes caps how much of an upstream response is read (HTTP-NFR-02).
-const maxResponseBytes int64 = 20 << 20
+// maxResponseBytes caps how much of a registry response is read; connections
+// use their own, possibly lower, limit (HTTP-NFR-02).
+const maxResponseBytes int64 = models.MaxResponseLimitMiB << 20
 
 // maxErrorBodyChars is how much of a failed response's body an error message quotes (HTTP-FR-05).
 const maxErrorBodyChars = 200
@@ -20,14 +23,15 @@ const maxErrorBodyChars = 200
 // errResponseTooLarge marks a response that exceeds maxResponseBytes.
 var errResponseTooLarge = errors.New("response is too large")
 
-// doJSON sends the request and decodes a JSON response. An empty body decodes to nil.
-func doJSON(client *http.Client, req *http.Request) (any, error) {
+// doJSON sends the request and decodes a JSON response of at most limit bytes.
+// An empty body decodes to nil.
+func doJSON(client *http.Client, req *http.Request, limit int64) (any, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	b, err := readBody(resp.Body, maxResponseBytes)
+	b, err := readBody(resp.Body, limit)
 	if err != nil {
 		return nil, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
 	}

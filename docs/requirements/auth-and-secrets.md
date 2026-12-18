@@ -2,17 +2,17 @@
 
 ## Functional requirements
 
-| ID         | Requirement                                                                                            | Priority | Status |
-| ---------- | ------------------------------------------------------------------------------------------------------ | -------- | ------ |
-| AUTH-FR-01 | Auth types: none, basic, bearer, API key in header or query.                                           | P0       | Done   |
-| AUTH-FR-02 | A connection can only choose auth types its manifest allows.                                           | P0       | Done   |
-| AUTH-FR-03 | Secrets (`password`, `token`, `apiKey`, secret connection fields) are stored only in `secureJsonData`. | P0       | Done   |
-| AUTH-FR-04 | Secrets are never returned to the browser; the UI shows "configured" with Reset.                       | P0       | Done   |
-| AUTH-FR-05 | Custom headers with secret values (`secureJsonData`).                                                  | P1       | Todo   |
-| AUTH-FR-06 | OAuth2 client credentials with token caching and refresh.                                              | P1       | Todo   |
-| AUTH-FR-07 | Forward the signed-in user's OAuth token (`oauthPassThru`) where the manifest allows it.               | P2       | Todo   |
-| AUTH-FR-08 | TLS: custom CA, client certificate and key, skip-verify (off by default, with warning).                | P1       | Todo   |
-| AUTH-FR-09 | SQL auth: username/password, TLS modes; cloud IAM auth later.                                          | P1       | Todo   |
+| ID         | Requirement                                                                                            | Priority | Status                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------- |
+| AUTH-FR-01 | Auth types: none, basic, bearer, API key in header or query.                                           | P0       | Done                                                                            |
+| AUTH-FR-02 | A connection can only choose auth types its manifest allows.                                           | P0       | Done                                                                            |
+| AUTH-FR-03 | Secrets (`password`, `token`, `apiKey`, secret connection fields) are stored only in `secureJsonData`. | P0       | Done                                                                            |
+| AUTH-FR-04 | Secrets are never returned to the browser; the UI shows "configured" with Reset.                       | P0       | Done                                                                            |
+| AUTH-FR-05 | Custom headers with secret values (`secureJsonData`).                                                  | P1       | Todo                                                                            |
+| AUTH-FR-06 | OAuth2 client credentials with token caching and refresh.                                              | P1       | Todo                                                                            |
+| AUTH-FR-07 | Forward the signed-in user's OAuth token (`oauthPassThru`) where the manifest allows it.               | P2       | Todo                                                                            |
+| AUTH-FR-08 | TLS: custom CA, client certificate and key, skip-verify (off by default, with warning).                | P1       | Partial (backend applies Grafana TLS settings via the SDK client; no editor UI) |
+| AUTH-FR-09 | SQL auth: username/password, TLS modes; cloud IAM auth later.                                          | P1       | Todo                                                                            |
 
 ## Non-functional requirements
 

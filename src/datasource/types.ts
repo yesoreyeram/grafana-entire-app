@@ -17,6 +17,10 @@ export interface MyDataSourceOptions extends DataSourceJsonData {
   authType?: AuthType;
   username?: string;
   config?: Record<string, string>;
+  /** Request timeout in seconds, 1–120; unset means 30 (HTTP-NFR-01). */
+  timeout?: number;
+  /** Response size limit in MiB, 1–20; unset means 20 (HTTP-NFR-02). */
+  responseLimitMiB?: number;
 }
 
 /** Only sent to the backend. Secret connection fields use `config.<key>`. */

@@ -15,6 +15,7 @@ import {
 import { AUTH_LABELS, AuthType, isEmptyValue, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
 import { APP_ID, loadRegistry, manifestNameOf, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
+import { RequestLimits } from './RequestLimits';
 
 interface Props extends DataSourcePluginOptionsEditorProps<MyDataSourceOptions, MySecureJsonData> {}
 
@@ -34,6 +35,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
  *  1. Manifest: which manifest it follows (authored in the Entire app, not here).
  *  2. Connection: the URL (only when the manifest asks for one) and the manifest's connection fields.
  *  3. Authentication: the auth types the manifest allows.
+ *  4. Limits: request timeout and response size limit.
  */
 export function ConfigEditor({ options, onOptionsChange }: Props) {
   const styles = useStyles2(getStyles);
@@ -222,6 +224,8 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
             )}
         </FieldSet>
       )}
+
+      {manifest && <RequestLimits jsonData={jsonData} onChange={setJsonData} />}
     </>
   );
 }

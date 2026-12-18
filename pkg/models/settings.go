@@ -10,7 +10,7 @@ import (
 
 // PluginSettings are one datasource instance's settings.
 //
-// jsonData:       { manifest, authType, username, config: {key: value} }
+// jsonData:       { manifest, authType, username, config: {key: value}, timeout, responseLimitMiB }
 // secureJsonData: { password, token, apiKey, "config.<key>" for secret fields }
 //
 // manifest is the name of a manifest in the Entire app's registry. Connections
@@ -22,6 +22,10 @@ type PluginSettings struct {
 	ManifestRef string         `json:"manifestRef"` // older builds: "name@version"
 	Username    string         `json:"username"`
 	Config      map[string]any `json:"config"`
+	// Timeout is the request timeout in seconds; 0 means the default (HTTP-NFR-01).
+	Timeout float64 `json:"timeout"`
+	// ResponseLimitMiB caps response bodies below the 20 MiB default (HTTP-NFR-02).
+	ResponseLimitMiB float64 `json:"responseLimitMiB"`
 
 	Password     string            `json:"-"`
 	Token        string            `json:"-"`
@@ -52,6 +56,9 @@ func LoadPluginSettings(source backend.DataSourceInstanceSettings) (*PluginSetti
 	}
 	if s.AuthType == "" {
 		s.AuthType = "none"
+	}
+	if err := s.validateLimits(); err != nil {
+		return nil, fmt.Errorf("invalid connection settings: %w", err)
 	}
 	return &s, nil
 }

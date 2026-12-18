@@ -163,6 +163,12 @@ base URL only connection fields; a `static` URL none. Any other reference is a v
 example `api.example.com returned 200: expected a JSON response but got content type "text/html"`.
 Responses over 20 MiB fail with a size-limit error.
 
+**Connection limits:** each connection has a request timeout (default 30 s, up to 120 s) and a
+response size limit (default and maximum 20 MiB), set under **Limits** in its settings. Out-of-range
+values fail **Save & test** and every query. Requests use Grafana's HTTP client, so Grafana's proxy,
+TLS settings, tracing and metrics apply; Grafana's generic basic auth, custom headers and header
+forwarding are ignored, because credentials come only from the auth types the manifest allows.
+
 **Time fields:** a `time` column accepts RFC 3339 text with any offset (also with a space instead of
 `T`, without an offset, read as UTC, or a bare date), and epoch seconds or milliseconds as numbers or
 numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. Times are
