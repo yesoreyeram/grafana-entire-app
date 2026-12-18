@@ -30,7 +30,7 @@ func TestParseKeepsDeclaredKindAndVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	if *m.Version != 1 || m.Kind != KindSQL {
-		t.Fatalf("got version %d kind %q", *m.Version, m.Kind)
+		t.Fatalf("got version %v kind %q", *m.Version, m.Kind)
 	}
 }
 
@@ -59,23 +59,31 @@ func TestParseLimits(t *testing.T) {
 	}
 }
 
-func TestDecodeErrorNamesTheField(t *testing.T) {
+func TestParseReportsShapeErrorsFirst(t *testing.T) {
 	tests := []struct {
 		raw  string
 		want string
 	}{
-		{`{"schemaVersion":"1","queries":[]}`, "schemaVersion must be a whole number, not string"},
-		{`{"schemaVersion":1.5,"queries":[]}`, "schemaVersion must be a whole number, not number 1.5"},
-		{`{"kind":3,"queries":[]}`, "kind must be a string, not number"},
-		{`{"queries":{}}`, "queries must be a list, not object"},
-		{`{"queries":[{"id":"a","params":[{"key":"k","required":"yes"}]}]}`, "must be true or false, not string"},
-		{`{`, "not valid JSON"},
+		{`{"schemaVersion":"1","queries":[]}`, "manifest does not match the schema: /schemaVersion: must be integer"},
+		{`{"schemaVersion":1.5,"queries":[]}`, "manifest does not match the schema: /schemaVersion: must be integer"},
+		{`{"kind":3,"queries":[]}`, "manifest does not match the schema: /kind: must be string"},
+		{`{"queries":{}}`, "manifest does not match the schema: /queries: must be array"},
+		{`{"queries":[{"id":"a","params":[{"key":"k","required":"yes"}]}]}`, "manifest does not match the schema: /queries/0/params/0/required: must be boolean"},
+		{`{`, "manifest is not valid JSON"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.raw, func(t *testing.T) {
-			if _, err := Parse(tt.raw); err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("Parse() error = %v, want containing %q", err, tt.want)
+			if _, err := Parse(tt.raw); err == nil || err.Error() != tt.want && !strings.HasPrefix(err.Error(), tt.want+":") {
+				t.Fatalf("Parse() error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestDecodeError(t *testing.T) {
+	// A number the schema accepts but Go can't hold.
+	_, err := Parse(`{"schemaVersion":1e400,"queries":[{"id":"a"}]}`)
+	if err == nil || !strings.HasPrefix(err.Error(), "manifest is not valid: ") {
+		t.Fatalf("Parse() error = %v, want a decode error", err)
 	}
 }

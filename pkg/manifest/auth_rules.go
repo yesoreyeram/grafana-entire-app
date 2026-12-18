@@ -53,12 +53,12 @@ func (a *Auth) APIKeyInQuery() bool {
 func (m *Manifest) validateAuth() error {
 	for _, t := range m.Auth.Types {
 		if !supportedAuthTypes[t] {
-			return fmt.Errorf("auth.types: %q is not supported: use none, basic, bearer or apiKey", t)
+			return fmt.Errorf("auth.types: %s is not supported: use none, basic, bearer or apiKey", quote(t))
 		}
 	}
 	in := strings.ToLower(m.Auth.APIKey.In)
 	if in != "" && in != "header" && in != "query" {
-		return fmt.Errorf("auth.apiKey.in must be header or query, not %q", m.Auth.APIKey.In)
+		return fmt.Errorf("auth.apiKey.in must be header or query, not %s", quote(m.Auth.APIKey.In))
 	}
 	if name := m.Auth.APIKey.Name; name != "" && !m.Auth.APIKeyInQuery() {
 		if err := CheckHeader(name); err != nil {

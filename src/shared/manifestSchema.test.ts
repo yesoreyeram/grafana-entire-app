@@ -2,7 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 import { SAMPLE_MANIFESTS } from './manifest';
-import { MANIFEST_SCHEMA, schemaErrors, validateSchema } from './manifestSchema';
+import { checkSchema, MANIFEST_SCHEMA, schemaError, schemaErrors } from './manifestSchema';
 
 describe('manifest schema', () => {
   it('is the copy the backend embeds', () => {
@@ -17,34 +17,49 @@ describe('manifest schema', () => {
   });
 
   // The same cases and messages as TestValidateSchema in pkg/manifest/schema_test.go (MAN-NFR-02).
-  it.each([
-    ['valid', { $schema: 'x', queries: [{ id: 'a', request: { path: '/a' } }] }, []],
+  // The last column is the shape subset that parseManifest reports before its rules.
+  it.each<[string, unknown, string[], string[]]>([
+    ['valid', { $schema: 'x', queries: [{ id: 'a', request: { path: '/a' } }] }, [], []],
     [
       'every unknown property, sorted',
       { queriess: [], queries: [{ id: 'a', reqest: {} }] },
       ['/: unknown property "queriess"', '/queries/0: unknown property "reqest"'],
+      ['/: unknown property "queriess"', '/queries/0: unknown property "reqest"'],
     ],
-    ['missing required', { queries: [{ label: 'x' }] }, ['/queries/0: missing property "id"']],
-    ['wrong type', { queries: [], description: 5 }, ['/description: must be string']],
+    ['missing required', { queries: [{ label: 'x' }] }, ['/queries/0: missing property "id"'], []],
+    ['wrong type', { queries: [], description: 5 }, ['/description: must be string'], ['/description: must be string']],
     [
       'union type',
       { queries: [], connection: { fields: [{ key: 'k', default: {} }] } },
+      ['/connection/fields/0/default: must be array or boolean or number or string'],
       ['/connection/fields/0/default: must be array or boolean or number or string'],
     ],
     [
       'enum',
       { queries: [{ id: 'a', frame: { fields: [{ name: 'n', path: '$', type: 'date' }] } }] },
       ['/queries/0/frame/fields/0/type: must be one of "string", "number", "boolean", "time"'],
+      [],
     ],
-    ['other keyword', { queries: [], schemaVersion: 0 }, ['/schemaVersion: is not valid (minimum)']],
+    ['other keyword', { queries: [], schemaVersion: 0 }, ['/schemaVersion: is not valid (minimum)'], []],
     [
       'pointer escaping',
       { queries: [{ id: 'a', request: { headers: { 'a/b~c': 1 } } }] },
       ['/queries/0/request/headers/a~1b~0c: must be string'],
+      ['/queries/0/request/headers/a~1b~0c: must be string'],
     ],
-  ])('%s', (_, manifest, want) => {
+    [
+      'shape and other together',
+      { queries: [{ label: 'x', params: 'p' }] },
+      ['/queries/0/params: must be array', '/queries/0: missing property "id"'],
+      ['/queries/0/params: must be array'],
+    ],
+  ])('%s', (_, manifest, want, shape) => {
     expect(schemaErrors(manifest)).toEqual(want);
-    const error = validateSchema(manifest);
-    expect(error).toBe(want.length ? `manifest does not match the schema: ${want.join('; ')}` : undefined);
+    expect(checkSchema(manifest).shape).toEqual(shape);
+  });
+
+  it('joins violations into one error', () => {
+    expect(schemaError([])).toBeUndefined();
+    expect(schemaError(['/a: x', '/b: y'])).toBe('manifest does not match the schema: /a: x; /b: y');
   });
 });

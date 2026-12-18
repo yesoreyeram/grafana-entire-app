@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -172,7 +173,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		return withMeta(backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
 	}
 	if err != nil {
-		return withMeta(backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, d.redact(err.Error())), q.RefID, meta)
+		return withMeta(d.upstreamFailure(err), q.RefID, meta)
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
@@ -269,4 +270,20 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 		Headers: map[string][]string{"Content-Type": {"application/json"}},
 		Body:    body,
 	})
+}
+
+// upstreamFailure words a failed upstream request. A timeout says so and gets
+// a gateway-timeout status, whichever timer fired first: the HTTP client's or
+// the request context's (HTTP-NFR-01).
+func (d *Datasource) upstreamFailure(err error) backend.DataResponse {
+	msg := d.redact(err.Error())
+	if isTimeout(err) {
+		return backend.ErrDataResponseWithSource(backend.StatusTimeout, backend.ErrorSourceDownstream, "upstream request timeout: "+msg)
+	}
+	return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, msg)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 }

@@ -2,9 +2,12 @@ package plugin
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +101,9 @@ func TestRequestTimeoutFailsTheQuery(t *testing.T) {
 	if res.ErrorSource != backend.ErrorSourceDownstream {
 		t.Errorf("error source = %q, want downstream", res.ErrorSource)
 	}
+	if res.Status != backend.StatusTimeout {
+		t.Errorf("status = %v, want %v", res.Status, backend.StatusTimeout)
+	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("query took %v, want about 1s", elapsed)
 	}
@@ -142,3 +148,29 @@ func TestInvalidLimitsAreReportedByHealthCheck(t *testing.T) {
 		t.Fatalf("health = %+v", res)
 	}
 }
+
+func TestIsTimeout(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"context deadline", fmt.Errorf("get: %w", context.DeadlineExceeded), true},
+		{"client timeout", &url.Error{Op: "Get", URL: "http://x", Err: timeoutError{}}, true},
+		{"refused", errors.New("connection refused"), false},
+		{"cancelled", context.Canceled, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isTimeout(tt.err); got != tt.want {
+				t.Fatalf("isTimeout(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "Client.Timeout exceeded" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return false }

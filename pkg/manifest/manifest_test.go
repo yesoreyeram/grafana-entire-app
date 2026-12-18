@@ -11,7 +11,7 @@ func TestParse(t *testing.T) {
 		raw     string
 		wantErr string
 	}{
-		{name: "empty", raw: "  ", wantErr: "no manifest"},
+		{name: "empty", raw: "  ", wantErr: "manifest is empty"},
 		{name: "invalid JSON", raw: "{", wantErr: "not valid JSON"},
 		{name: "no queries", raw: `{"queries":[]}`, wantErr: "no queries"},
 		{name: "query without id", raw: `{"queries":[{"label":"x"}]}`, wantErr: "needs an id"},

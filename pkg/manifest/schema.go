@@ -46,36 +46,73 @@ func compileSchema(raw []byte) (*jsonschema.Schema, error) {
 	return schema, nil
 }
 
-// validateSchema checks the raw manifest against the JSON Schema and reports
-// every violation, sorted, with its JSON pointer. The messages match
-// schemaErrors in src/shared/manifestSchema.ts (MAN-NFR-02).
-func validateSchema(raw string) error {
+// schemaReport is the schema check of one manifest, split in two so Parse can
+// report shape problems (a value of the wrong type, an unknown property) before
+// its rules read the manifest, and every other violation after them. The
+// TypeScript validator splits checkSchema in src/shared/manifestSchema.ts the
+// same way (MAN-NFR-02).
+type schemaReport struct {
+	shape []string
+	other []string
+}
+
+// all returns every violation, sorted.
+func (r schemaReport) all() []string {
+	out := append(slices.Clone(r.shape), r.other...)
+	sort.Strings(out)
+	return out
+}
+
+// checkSchema decodes the raw manifest and checks it against the JSON Schema.
+// Every violation is reported with its JSON pointer; the messages match
+// schemaMessage in src/shared/manifestSchema.ts.
+func checkSchema(raw string) (schemaReport, error) {
 	schema, err := compiledSchema()
 	if err != nil {
-		return err
+		return schemaReport{}, err
 	}
 	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(raw))
 	if err != nil {
-		return fmt.Errorf("manifest is not valid JSON: %w", err)
+		return schemaReport{}, fmt.Errorf("manifest is not valid JSON: %w", err)
 	}
 	err = schema.Validate(doc)
 	if err == nil {
-		return nil
+		return schemaReport{}, nil
 	}
 	var verr *jsonschema.ValidationError
 	if !errors.As(err, &verr) {
-		return fmt.Errorf("validate manifest schema: %w", err)
+		return schemaReport{}, fmt.Errorf("validate manifest schema: %w", err)
 	}
-	return fmt.Errorf("manifest does not match the schema: %s", strings.Join(schemaMessages(verr), "; "))
+	return newSchemaReport(verr), nil
 }
 
-// schemaMessages flattens a validation error tree into sorted, unique messages.
-func schemaMessages(root *jsonschema.ValidationError) []string {
-	var out []string
+// schemaError joins violations into one error, or returns nil when there are none.
+func schemaError(messages []string) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	return fmt.Errorf("manifest does not match the schema: %s", strings.Join(messages, "; "))
+}
+
+// schemaIssue is one violation and whether it is about the manifest's shape.
+type schemaIssue struct {
+	message string
+	shape   bool
+}
+
+// newSchemaReport flattens a validation error tree into sorted, unique messages.
+func newSchemaReport(root *jsonschema.ValidationError) schemaReport {
+	var report schemaReport
 	var walk func(e *jsonschema.ValidationError)
 	walk = func(e *jsonschema.ValidationError) {
 		if len(e.Causes) == 0 {
-			out = append(out, leafMessages(e)...)
+			for _, issue := range leafIssues(e) {
+				if issue.shape {
+					report.shape = append(report.shape, issue.message)
+				} else {
+					report.other = append(report.other, issue.message)
+				}
+			}
 			return
 		}
 		for _, c := range e.Causes {
@@ -83,37 +120,54 @@ func schemaMessages(root *jsonschema.ValidationError) []string {
 		}
 	}
 	walk(root)
-	sort.Strings(out)
-	return slices.Compact(out)
+	sort.Strings(report.shape)
+	sort.Strings(report.other)
+	report.shape = slices.Compact(report.shape)
+	report.other = slices.Compact(report.other)
+	return report
 }
 
-func leafMessages(e *jsonschema.ValidationError) []string {
+// leafIssues words one leaf violation. Wrong types and unknown properties are
+// shape issues: the rules can't read a manifest that has them.
+func leafIssues(e *jsonschema.ValidationError) []schemaIssue {
 	at := pointer(e.InstanceLocation)
 	switch k := e.ErrorKind.(type) {
 	case *kind.AdditionalProperties:
-		return prefixEach(at, "unknown property %q", k.Properties)
-	case *kind.Required:
-		return prefixEach(at, "missing property %q", k.Missing)
+		return shapeIssues(prefixEach(at, "unknown property %s", k.Properties))
 	case *kind.Type:
 		want := slices.Clone(k.Want)
 		sort.Strings(want)
-		return []string{fmt.Sprintf("%s: must be %s", at, strings.Join(want, " or "))}
+		return shapeIssues([]string{fmt.Sprintf("%s: must be %s", at, strings.Join(want, " or "))})
+	case *kind.Required:
+		return otherIssues(prefixEach(at, "missing property %s", k.Missing))
 	case *kind.Enum:
-		return []string{fmt.Sprintf("%s: must be one of %s", at, joinJSON(k.Want))}
+		return otherIssues([]string{fmt.Sprintf("%s: must be one of %s", at, joinJSON(k.Want))})
 	default:
 		path := e.ErrorKind.KeywordPath()
 		keyword := "schema"
 		if len(path) > 0 {
 			keyword = path[len(path)-1]
 		}
-		return []string{fmt.Sprintf("%s: is not valid (%s)", at, keyword)}
+		return otherIssues([]string{fmt.Sprintf("%s: is not valid (%s)", at, keyword)})
 	}
+}
+
+func shapeIssues(messages []string) []schemaIssue { return toIssues(messages, true) }
+
+func otherIssues(messages []string) []schemaIssue { return toIssues(messages, false) }
+
+func toIssues(messages []string, shape bool) []schemaIssue {
+	out := make([]schemaIssue, len(messages))
+	for i, m := range messages {
+		out[i] = schemaIssue{message: m, shape: shape}
+	}
+	return out
 }
 
 func prefixEach(at, format string, values []string) []string {
 	out := make([]string, 0, len(values))
 	for _, v := range values {
-		out = append(out, at+": "+fmt.Sprintf(format, v))
+		out = append(out, at+": "+fmt.Sprintf(format, quote(v)))
 	}
 	return out
 }

@@ -18,6 +18,7 @@
       "examples": [1]
     },
     "kind": {
+      "type": "string",
       "enum": ["http", "sql"],
       "description": "The runtime that runs the queries. Required when schemaVersion is set."
     },
@@ -68,6 +69,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {
+          "type": "string",
           "enum": ["input", "static", "template"],
           "description": "input: each connection enters a URL (default). static: always url.value. template: url.value with ${config.key} parts."
         },
@@ -95,6 +97,7 @@
           "type": "array",
           "description": "Allowed auth types; none is always allowed.",
           "items": {
+            "type": "string",
             "enum": ["none", "basic", "bearer", "apiKey"]
           }
         },
@@ -131,6 +134,7 @@
           "description": "Label shown in the form."
         },
         "type": {
+          "type": "string",
           "enum": ["string", "number", "select", "secret"],
           "description": "string (default), number, select or secret (stored encrypted)."
         },
@@ -172,6 +176,7 @@
           "description": "Label shown in the form."
         },
         "type": {
+          "type": "string",
           "enum": ["string", "number", "select", "multiselect"],
           "description": "string (default), number, select or multiselect."
         },
@@ -295,6 +300,7 @@
           "examples": ["$.id"]
         },
         "type": {
+          "type": "string",
           "enum": ["string", "number", "boolean", "time"],
           "description": "Column type; string by default."
         }

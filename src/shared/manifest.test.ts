@@ -30,11 +30,14 @@ const clone = (m: Manifest): Manifest => JSON.parse(JSON.stringify(m));
 
 interface ValidationCase {
   name: string;
-  manifest: unknown;
+  manifest?: unknown;
+  text?: string;
   error?: string;
+  errorPrefix?: string;
 }
 
-// Shared with pkg/manifest/request_rules_test.go so both validators agree (MAN-NFR-02).
+// Shared with TestSharedValidationFixtures in pkg/manifest/request_rules_test.go: both validators give every case
+// the same result, word for word (MAN-NFR-02).
 const sharedCases: ValidationCase[] = JSON.parse(
   readFileSync(join(__dirname, '../../pkg/manifest/testdata/validation.json'), 'utf8')
 ).cases;
@@ -45,26 +48,41 @@ describe('shared validation fixtures', () => {
   });
 
   it.each(sharedCases.map((c) => [c.name, c] as const))('%s', (_, c) => {
-    const { error } = parseManifest(JSON.stringify(c.manifest));
-    if (c.error) {
-      expect(error).toContain(c.error);
+    const { error } = parseManifest(c.text ?? JSON.stringify(c.manifest));
+    if (c.errorPrefix) {
+      expect(error?.startsWith(c.errorPrefix)).toBe(true);
     } else {
-      expect(error).toBeUndefined();
+      expect(error).toBe(c.error);
     }
   });
 });
 
 describe('parseManifest', () => {
+  const withQueries = (count: number, id: (i: number) => string) =>
+    JSON.stringify({ queries: Array.from({ length: count }, (_, i) => ({ id: id(i), request: { path: '/a' } })) });
+
   it.each([
-    ['', 'The manifest is empty.'],
-    ['{', 'Not valid JSON'],
-    ['{"queries":[]}', 'Add at least one entry'],
-    ['{"url":{"type":"static"},"queries":[{"id":"a"}]}', 'url.value is required'],
-    ['{"url":{"type":"ftp"},"queries":[{"id":"a"}]}', 'url.type must be'],
-    ['{"queries":[{"id":"a"},{"id":"a"}]}', 'Query id "a" is used twice.'],
-    ['{"queries":[{"label":"x"}]}', 'Every query needs an "id".'],
+    [undefined, 'manifest is empty'],
+    ['{"queries":[]}', 'manifest has no queries: add at least one to queries'],
+    ['{"queries":[{"id":"a"},{"id":"a"}]}', 'query id "a" is used twice'],
+    [withQueries(201, () => ''), 'a manifest can have at most 200 queries, not 201'],
   ])('rejects %p', (text, error) => {
-    expect(parseManifest(text).error).toContain(error);
+    expect(parseManifest(text).error).toBe(error);
+  });
+
+  it('rejects a manifest over the size limit', () => {
+    const text = `{"description":"${'x'.repeat(256 * 1024)}"}`;
+    expect(parseManifest(text).error).toBe(`manifest is larger than 256 KiB (${text.length} bytes)`);
+  });
+
+  it('accepts the most queries allowed', () => {
+    expect(parseManifest(withQueries(200, (i) => `q${i}`)).error).toBeUndefined();
+  });
+
+  it('returns no manifest when its shape is wrong', () => {
+    expect(parseManifest('{"queries":{}}')).toEqual({
+      error: 'manifest does not match the schema: /queries: must be array',
+    });
   });
 
   it('accepts a valid manifest', () => {

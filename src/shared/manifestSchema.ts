@@ -25,9 +25,9 @@ export function schemaMessage(error: ErrorObject): string {
   const params = error.params as Record<string, unknown>;
   switch (error.keyword) {
     case 'additionalProperties':
-      return `${at(error)}: unknown property "${params.additionalProperty}"`;
+      return `${at(error)}: unknown property ${JSON.stringify(params.additionalProperty)}`;
     case 'required':
-      return `${at(error)}: missing property "${params.missingProperty}"`;
+      return `${at(error)}: missing property ${JSON.stringify(params.missingProperty)}`;
     case 'type': {
       const want = String(params.type).split(',').sort();
       return `${at(error)}: must be ${want.join(' or ')}`;
@@ -39,17 +39,40 @@ export function schemaMessage(error: ErrorObject): string {
   }
 }
 
-/** Every schema violation of a decoded manifest, sorted and without duplicates. */
-export function schemaErrors(value: unknown): string[] {
-  const validate = validator();
-  if (validate(value)) {
-    return [];
-  }
-  return Array.from(new Set((validate.errors ?? []).map(schemaMessage))).sort();
+/**
+ * Wrong types and unknown properties are shape problems: the rules can't read a manifest that has them, so
+ * parseManifest reports them first and every other violation after its rules (as leafIssues in
+ * pkg/manifest/schema.go splits them).
+ */
+const SHAPE_KEYWORDS = new Set(['type', 'additionalProperties']);
+
+/** The schema check of one decoded manifest: shape violations and every other one, each sorted and unique. */
+export interface SchemaReport {
+  shape: string[];
+  other: string[];
 }
 
-/** The schema check as one validation error, or undefined when the manifest matches the schema. */
-export function validateSchema(value: unknown): string | undefined {
-  const errors = schemaErrors(value);
-  return errors.length > 0 ? `manifest does not match the schema: ${errors.join('; ')}` : undefined;
+const sortedUnique = (messages: string[]) => Array.from(new Set(messages)).sort();
+
+export function checkSchema(value: unknown): SchemaReport {
+  const validate = validator();
+  if (validate(value)) {
+    return { shape: [], other: [] };
+  }
+  const errors = validate.errors ?? [];
+  return {
+    shape: sortedUnique(errors.filter((e) => SHAPE_KEYWORDS.has(e.keyword)).map(schemaMessage)),
+    other: sortedUnique(errors.filter((e) => !SHAPE_KEYWORDS.has(e.keyword)).map(schemaMessage)),
+  };
+}
+
+/** Every schema violation of a decoded manifest, sorted and without duplicates. */
+export function schemaErrors(value: unknown): string[] {
+  const { shape, other } = checkSchema(value);
+  return [...shape, ...other].sort();
+}
+
+/** Schema violations as one validation error, or undefined when there are none. */
+export function schemaError(messages: string[]): string | undefined {
+  return messages.length > 0 ? `manifest does not match the schema: ${messages.join('; ')}` : undefined;
 }

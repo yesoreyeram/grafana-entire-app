@@ -92,7 +92,7 @@ func (m *Manifest) validateReferences() error {
 	for i := range m.Queries {
 		q := &m.Queries[i]
 		s := scope{fields: fields, params: keySet(q.Params), builtins: true}
-		if err := checkRequestReferences(fmt.Sprintf("query %q: request", q.ID), &q.Request, s); err != nil {
+		if err := checkRequestReferences(fmt.Sprintf("query %s: request", quote(q.ID)), &q.Request, s); err != nil {
 			return err
 		}
 	}

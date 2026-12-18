@@ -37,7 +37,7 @@ func (m *Manifest) validateInputs() error {
 	}
 	for i := range m.Queries {
 		q := &m.Queries[i]
-		if err := validateInputList(fmt.Sprintf("query %q params", q.ID), q.Params, queryParamTypes); err != nil {
+		if err := validateInputList(fmt.Sprintf("query %s params", quote(q.ID)), q.Params, queryParamTypes); err != nil {
 			return err
 		}
 	}
@@ -50,15 +50,15 @@ func validateInputList(where string, inputs []Input, types []string) error {
 	seen := make(map[string]bool, len(inputs))
 	for i := range inputs {
 		in := &inputs[i]
-		if strings.TrimSpace(in.Key) == "" {
+		if isBlank(in.Key) {
 			return fmt.Errorf("%s: every input needs a key", where)
 		}
 		if seen[in.Key] {
-			return fmt.Errorf("%s: key %q is used twice", where, in.Key)
+			return fmt.Errorf("%s: key %s is used twice", where, quote(in.Key))
 		}
 		seen[in.Key] = true
 		if err := validateInput(in, types); err != nil {
-			return fmt.Errorf("%s: %q: %w", where, in.Key, err)
+			return fmt.Errorf("%s: %s: %w", where, quote(in.Key), err)
 		}
 	}
 	return nil
@@ -67,7 +67,7 @@ func validateInputList(where string, inputs []Input, types []string) error {
 func validateInput(in *Input, types []string) error {
 	t := in.TypeOrDefault()
 	if !slices.Contains(types, t) {
-		return fmt.Errorf("type %q is not supported: use %s", in.Type, strings.Join(types, ", "))
+		return fmt.Errorf("type %s is not supported: use %s", quote(in.Type), strings.Join(types, ", "))
 	}
 	if t == InputSecret && in.Default != nil {
 		// A default would be stored in the manifest in plain text (AUTH-FR-03).
@@ -76,7 +76,7 @@ func validateInput(in *Input, types []string) error {
 	if (t == InputSelect || t == InputMultiSelect) && len(in.Options) > 0 {
 		for _, d := range defaultValues(in.Default) {
 			if !slices.Contains(in.Options, d) {
-				return fmt.Errorf("default %q is not one of the options", d)
+				return fmt.Errorf("default %s is not one of the options", quote(d))
 			}
 		}
 	}
@@ -91,10 +91,10 @@ func defaultValues(d any) []string {
 	case []any:
 		out := make([]string, 0, len(t))
 		for _, x := range t {
-			out = append(out, fmt.Sprint(x))
+			out = append(out, formatValue(x))
 		}
 		return out
 	default:
-		return []string{fmt.Sprint(t)}
+		return []string{formatValue(t)}
 	}
 }

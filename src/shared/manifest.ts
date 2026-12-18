@@ -3,7 +3,13 @@
 import httpbin from '../samples/httpbin.manifest.json';
 import jsonplaceholder from '../samples/jsonplaceholder.manifest.json';
 import grafanaStack from '../samples/grafana-stack.manifest.json';
-import { validateSchema } from './manifestSchema';
+import { checkSchema, schemaError } from './manifestSchema';
+
+/** Quotes a value in a validation message the way quote in pkg/manifest/messages.go does (MAN-NFR-02). */
+const quote = (value: string) => JSON.stringify(value);
+
+/** Empty or only JSON whitespace, as isBlank in pkg/manifest/messages.go. */
+export const isBlank = (text: string | undefined) => !text || /^[ \t\r\n]*$/.test(text);
 
 export type InputType = 'string' | 'number' | 'select' | 'multiselect' | 'secret';
 
@@ -118,27 +124,34 @@ const DENIED_HEADERS = new Set([
 
 function checkPath(path: string): string | undefined {
   if (path !== '' && !path.startsWith('/')) {
-    return `path "${path}" must start with /`;
+    return `path ${quote(path)} must start with /`;
   }
   if (/[?#]/.test(path)) {
-    return `path "${path}" can't contain ? or #: put query parameters in request.query`;
+    return `path ${quote(path)} can't contain ? or #: put query parameters in request.query`;
   }
   if (path.includes('\\')) {
-    return `path "${path}" can't contain a backslash`;
+    return `path ${quote(path)} can't contain a backslash`;
   }
   if (path.split('/').some((seg) => seg === '.' || seg === '..')) {
-    return `path "${path}" can't contain . or .. segments`;
+    return `path ${quote(path)} can't contain . or .. segments`;
   }
   return undefined;
 }
 
+/** An HTTP token (RFC 9110, section 5.6.2): visible ASCII except delimiters, as isToken in pkg/manifest. */
+const HTTP_TOKEN = /^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$/;
+
+/** Rejects header names that are empty, not an HTTP token or reserved, as CheckHeader in pkg/manifest. */
 function checkHeader(name: string): string | undefined {
-  const lower = name.trim().toLowerCase();
-  if (!lower) {
+  if (!name) {
     return `header names can't be empty`;
   }
+  if (!HTTP_TOKEN.test(name)) {
+    return `header ${quote(name)} is not a valid header name: use letters, digits and !#$%&'*+-.^_\`|~`;
+  }
+  const lower = name.toLowerCase();
   if (DENIED_HEADERS.has(lower) || lower.startsWith('x-grafana-')) {
-    return `header "${name}" can't be set by a manifest`;
+    return `header ${quote(name)} can't be set by a manifest`;
   }
   return undefined;
 }
@@ -152,7 +165,7 @@ export function validateRequest(where: string, request: ManifestRequest | undefi
     return undefined;
   }
   if (request.method && !ALLOWED_METHODS.includes(request.method.toUpperCase())) {
-    return `${where}: method "${request.method}" is not allowed: queries can only use GET or POST`;
+    return `${where}: method ${quote(request.method)} is not allowed: queries can only use GET or POST`;
   }
   const pathError = checkPath(request.path ?? '');
   if (pathError) {
@@ -174,12 +187,12 @@ const AUTH_TYPES: AuthType[] = ['none', 'basic', 'bearer', 'apiKey'];
 export function validateAuth(auth: Manifest['auth']): string | undefined {
   const unsupported = (auth?.types ?? []).find((t) => !AUTH_TYPES.includes(t));
   if (unsupported !== undefined) {
-    return `auth.types: "${unsupported}" is not supported: use none, basic, bearer or apiKey`;
+    return `auth.types: ${quote(unsupported)} is not supported: use none, basic, bearer or apiKey`;
   }
   const where = auth?.apiKey?.in;
   const location = where?.toLowerCase() ?? '';
   if (location !== '' && location !== 'header' && location !== 'query') {
-    return `auth.apiKey.in must be header or query, not "${where}"`;
+    return `auth.apiKey.in must be header or query, not ${quote(where ?? '')}`;
   }
   const name = auth?.apiKey?.name;
   if (name && location !== 'query') {
@@ -203,7 +216,7 @@ function defaultValues(d: ManifestInput['default']): string[] {
 function checkInput(input: ManifestInput, types: InputType[]): string | undefined {
   const t = input.type ?? 'string';
   if (!types.includes(t)) {
-    return `type "${input.type}" is not supported: use ${types.join(', ')}`;
+    return `type ${quote(input.type ?? '')} is not supported: use ${types.join(', ')}`;
   }
   if (t === 'secret' && input.default !== undefined && input.default !== null) {
     return `a secret can't have a default`;
@@ -211,7 +224,7 @@ function checkInput(input: ManifestInput, types: InputType[]): string | undefine
   if ((t === 'select' || t === 'multiselect') && (input.options ?? []).length > 0) {
     const outside = defaultValues(input.default).find((d) => !input.options!.includes(d));
     if (outside !== undefined) {
-      return `default "${outside}" is not one of the options`;
+      return `default ${quote(outside)} is not one of the options`;
     }
   }
   return undefined;
@@ -220,16 +233,16 @@ function checkInput(input: ManifestInput, types: InputType[]): string | undefine
 function checkInputList(where: string, inputs: ManifestInput[] | undefined, types: InputType[]): string | undefined {
   const seen = new Set<string>();
   for (const input of inputs ?? []) {
-    if (!input.key?.trim()) {
+    if (isBlank(input.key)) {
       return `${where}: every input needs a key`;
     }
     if (seen.has(input.key)) {
-      return `${where}: key "${input.key}" is used twice`;
+      return `${where}: key ${quote(input.key)} is used twice`;
     }
     seen.add(input.key);
     const error = checkInput(input, types);
     if (error) {
-      return `${where}: "${input.key}": ${error}`;
+      return `${where}: ${quote(input.key)}: ${error}`;
     }
   }
   return undefined;
@@ -242,7 +255,9 @@ function checkInputList(where: string, inputs: ManifestInput[] | undefined, type
 export function validateInputs(manifest: Manifest): string | undefined {
   return (
     checkInputList('connection.fields', manifest.connection?.fields, CONNECTION_FIELD_TYPES) ??
-    manifest.queries.map((q) => checkInputList(`query "${q.id}" params`, q.params, QUERY_PARAM_TYPES)).find(Boolean)
+    manifest.queries
+      .map((q) => checkInputList(`query ${quote(q.id)} params`, q.params, QUERY_PARAM_TYPES))
+      .find(Boolean)
   );
 }
 
@@ -342,7 +357,7 @@ export function validateReferences(manifest: Manifest): string | undefined {
     checkRequestReferences('health', manifest.health, { fields, builtins: true }) ??
     manifest.queries
       .map((q) =>
-        checkRequestReferences(`query "${q.id}": request`, q.request, {
+        checkRequestReferences(`query ${quote(q.id)}: request`, q.request, {
           fields,
           params: keySet(q.params),
           builtins: true,
@@ -382,81 +397,106 @@ export function utf8Length(text: string): number {
 /**
  * Checks schemaVersion, kind and the query count with the same rules as migrate and validateFormat in
  * pkg/manifest/format_rules.go. A manifest without a schemaVersion predates versioning and is an HTTP manifest.
+ * The schema check has already made sure schemaVersion is a whole number and kind a string.
  */
 export function validateFormat(manifest: Manifest): string | undefined {
-  const version: unknown = manifest.schemaVersion;
+  const version = manifest.schemaVersion;
   if (version !== undefined) {
-    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
-      return `schemaVersion must be a whole number of at least 1, not ${JSON.stringify(version)}`;
+    if (version < 1) {
+      return `schemaVersion must be a whole number of at least 1, not ${version}`;
     }
     if (version > SCHEMA_VERSION) {
       return `schemaVersion ${version} is newer than this plugin supports (${SCHEMA_VERSION}): upgrade the Entire plugin`;
     }
   }
-  const kind: unknown = manifest.kind;
+  const kind = manifest.kind;
   if (kind === undefined) {
     if (version !== undefined) {
       return 'kind must be http or sql: every manifest with a schemaVersion declares its kind';
     }
-  } else if (!MANIFEST_KINDS.includes(kind as ManifestKind)) {
-    return `kind must be http or sql, not ${JSON.stringify(kind)}`;
+  } else if (!MANIFEST_KINDS.includes(kind)) {
+    return `kind must be http or sql, not ${quote(kind)}`;
   }
-  const count = Array.isArray(manifest.queries) ? manifest.queries.length : 0;
+  const count = manifest.queries?.length ?? 0;
   if (count > MAX_QUERIES) {
     return `a manifest can have at most ${MAX_QUERIES} queries, not ${count}`;
   }
   return undefined;
 }
 
+/** At least one query, each with a unique id (MAN-FR-06), as validateQueryIDs in pkg/manifest/manifest.go. */
+export function validateQueryIds(manifest: Manifest): string | undefined {
+  const ids = (manifest.queries ?? []).map((q) => q.id);
+  if (ids.length === 0) {
+    return 'manifest has no queries: add at least one to queries';
+  }
+  if (ids.some((id) => !id)) {
+    return 'every query needs an id';
+  }
+  const dupe = ids.find((id, i) => ids.indexOf(id) !== i);
+  return dupe === undefined ? undefined : `query id ${quote(dupe)} is used twice`;
+}
+
+/** The base URL source (MAN-FR-02), as validateURL in pkg/manifest/manifest.go. */
+export function validateUrl(manifest: Manifest): string | undefined {
+  const t = urlType(manifest);
+  if (!['input', 'static', 'template'].includes(t)) {
+    return 'url.type must be input, static or template';
+  }
+  if (t !== 'input' && !manifest.url?.value) {
+    return `url.value is required when url.type is ${quote(t)}`;
+  }
+  return undefined;
+}
+
+function validateRequests(manifest: Manifest): string | undefined {
+  return (
+    validateRequest('health', manifest.health) ??
+    manifest.queries.map((q) => validateRequest(`query ${quote(q.id)}`, q.request)).find(Boolean)
+  );
+}
+
+/** Every rule, in the order validateRules in pkg/manifest/manifest.go applies them. */
+function validateRules(manifest: Manifest): string | undefined {
+  return (
+    validateFormat(manifest) ??
+    validateQueryIds(manifest) ??
+    validateUrl(manifest) ??
+    validateRequests(manifest) ??
+    validateAuth(manifest.auth) ??
+    validateInputs(manifest) ??
+    validateReferences(manifest)
+  );
+}
+
+/**
+ * Parses and validates a manifest with the same steps, in the same order and with the same messages as Parse in
+ * pkg/manifest/manifest.go (MAN-NFR-02): the text is not empty, within the size limit and valid JSON; its shape
+ * matches the schema (no wrong types, no unknown properties), so the rules can read it; then the rules; then every
+ * other schema violation (MAN-FR-10).
+ */
 export function parseManifest(text?: string): { manifest?: Manifest; error?: string } {
-  if (!text || !text.trim()) {
-    return { error: 'The manifest is empty.' };
+  if (text === undefined || isBlank(text)) {
+    return { error: 'manifest is empty' };
   }
   const size = utf8Length(text);
   if (size > MAX_MANIFEST_BYTES) {
-    return { error: `The manifest is larger than ${MAX_MANIFEST_BYTES / 1024} KiB (${size} bytes).` };
+    return { error: `manifest is larger than ${MAX_MANIFEST_BYTES / 1024} KiB (${size} bytes)` };
   }
+  let value: unknown;
   try {
-    const manifest = JSON.parse(text) as Manifest;
-    const formatError = validateFormat(manifest);
-    if (formatError) {
-      return { manifest, error: formatError };
-    }
-    if (!Array.isArray(manifest.queries) || manifest.queries.length === 0) {
-      return { manifest, error: 'Add at least one entry to "queries".' };
-    }
-    const t = urlType(manifest);
-    if (!['input', 'static', 'template'].includes(t)) {
-      return { manifest, error: 'url.type must be input, static or template.' };
-    }
-    if (t !== 'input' && !manifest.url?.value) {
-      return { manifest, error: `url.value is required when url.type is "${t}".` };
-    }
-    const ids = manifest.queries.map((q) => q.id);
-    if (ids.some((id) => !id)) {
-      return { manifest, error: 'Every query needs an "id".' };
-    }
-    const dupe = ids.find((id, i) => ids.indexOf(id) !== i);
-    if (dupe) {
-      return { manifest, error: `Query id "${dupe}" is used twice.` };
-    }
-    const requestError =
-      validateRequest('health', manifest.health) ??
-      manifest.queries.map((q) => validateRequest(`query "${q.id}"`, q.request)).find(Boolean);
-    // The schema runs last, as in pkg/manifest: the rules name problems in manifest terms (MAN-FR-10).
-    const error =
-      requestError ??
-      validateAuth(manifest.auth) ??
-      validateInputs(manifest) ??
-      validateReferences(manifest) ??
-      validateSchema(manifest);
-    if (error) {
-      return { manifest, error };
-    }
-    return { manifest };
+    value = JSON.parse(text);
   } catch (e) {
-    return { error: `Not valid JSON: ${(e as Error).message}` };
+    return { error: `manifest is not valid JSON: ${(e as Error).message}` };
   }
+  const schema = checkSchema(value);
+  const shapeError = schemaError(schema.shape);
+  if (shapeError) {
+    return { error: shapeError };
+  }
+  const manifest = value as Manifest;
+  const error = validateRules(manifest) ?? schemaError(schema.other);
+  return error ? { manifest, error } : { manifest };
 }
 
 /**

@@ -114,9 +114,17 @@ allow_http = false
 
 The format is defined by a JSON Schema, [`src/schemas/manifest.schema.json`](src/schemas/manifest.schema.json)
 (also shipped in the plugin as `schemas/manifest.schema.json`). The definition editor uses it for
-autocomplete (Ctrl+Space) and inline errors, and both validators check every manifest against it
-after the rules below, so unknown or misspelled properties are rejected with their JSON pointer
-(`/queries/0: unknown property "reqest"`). Point `$schema` at it to get the same help in other editors.
+autocomplete (Ctrl+Space) and inline errors, and both validators check every manifest against it.
+Point `$schema` at it to get the same help in other editors.
+
+The editor and the backend validate in the same order and word every error the same way, so the
+editor shows exactly what publishing would report:
+
+1. the text is not empty, at most 256 KiB and valid JSON;
+2. its shape matches the schema: a value of the wrong type or an unknown or misspelled property is
+   reported first, with its JSON pointer (`/queries/0: unknown property "reqest"`);
+3. the rules below (format version, query ids, URL, requests, auth, inputs, references);
+4. every other schema violation, such as a missing required property.
 
 ```jsonc
 {

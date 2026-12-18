@@ -81,11 +81,12 @@ description = "Go unit tests with the race detector and coverage"
 run = "go test -race -count=1 -coverprofile=coverage.out ./pkg/..."
 
 [tasks."test:fuzz"]
-description = "Short fuzz run for parsers, template references, the manifest schema, the URL builder, time parsing and the host policy (FUZZTIME per target, default 30s)"
+description = "Short fuzz run for parsers, template references, the manifest schema, message quoting, the URL builder, time parsing and the host policy (FUZZTIME per target, default 30s)"
 run = [
   "go test -run='^$' -fuzz=FuzzEval -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzReferences -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
-  "go test -run='^$' -fuzz=FuzzValidateSchema -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
+  "go test -run='^$' -fuzz=FuzzCheckSchema -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
+  "go test -run='^$' -fuzz=FuzzQuote -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzRequestURL -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzParseTime -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzParse -fuzztime=${FUZZTIME:-30s} ./pkg/netguard",

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
@@ -8,13 +9,31 @@ import (
 )
 
 // validationFixtures are shared with src/shared/manifest.test.ts so the Go and
-// TypeScript validators accept and reject the same manifests (MAN-NFR-02).
+// TypeScript validators give every manifest the same result, word for word
+// (MAN-NFR-02).
 type validationFixtures struct {
-	Cases []struct {
-		Name     string          `json:"name"`
-		Manifest json.RawMessage `json:"manifest"`
-		Error    string          `json:"error"`
-	} `json:"cases"`
+	Cases []validationCase `json:"cases"`
+}
+
+type validationCase struct {
+	Name        string          `json:"name"`
+	Manifest    json.RawMessage `json:"manifest"`
+	Text        *string         `json:"text"`
+	Error       string          `json:"error"`
+	ErrorPrefix string          `json:"errorPrefix"`
+}
+
+// input is the text Parse gets: the raw text, or the manifest as compact JSON
+// (as JSON.stringify sends it in the TypeScript test).
+func (c validationCase) input(t *testing.T) string {
+	if c.Text != nil {
+		return *c.Text
+	}
+	var b bytes.Buffer
+	if err := json.Compact(&b, c.Manifest); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 func TestSharedValidationFixtures(t *testing.T) {
@@ -31,12 +50,18 @@ func TestSharedValidationFixtures(t *testing.T) {
 	}
 	for _, c := range fx.Cases {
 		t.Run(c.Name, func(t *testing.T) {
-			_, err := Parse(string(c.Manifest))
+			_, err := Parse(c.input(t))
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
 			switch {
-			case c.Error == "" && err != nil:
-				t.Fatalf("Parse() unexpected error: %v", err)
-			case c.Error != "" && (err == nil || !strings.Contains(err.Error(), c.Error)):
-				t.Fatalf("Parse() error = %v, want containing %q", err, c.Error)
+			case c.ErrorPrefix != "":
+				if !strings.HasPrefix(got, c.ErrorPrefix) {
+					t.Fatalf("Parse() error = %q, want prefix %q", got, c.ErrorPrefix)
+				}
+			case got != c.Error:
+				t.Fatalf("Parse() error = %q, want %q", got, c.Error)
 			}
 		})
 	}

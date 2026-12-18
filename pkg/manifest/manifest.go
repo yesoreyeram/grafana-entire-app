@@ -5,15 +5,16 @@ package manifest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
 )
 
 // Manifest describes one API.
 type Manifest struct {
 	// Version is the format version (MAN-FR-16); Parse migrates older manifests
-	// and sets it to SchemaVersion.
-	Version *int `json:"schemaVersion,omitempty"`
+	// and sets it to SchemaVersion. It is decoded as a JSON number (1 and 1.0
+	// are the same version) and the schema requires a whole number.
+	Version *float64 `json:"schemaVersion,omitempty"`
 	// Kind selects the runtime: http or sql (MAN-FR-15).
 	Kind        string      `json:"kind,omitempty"`
 	Name        string      `json:"name"`
@@ -118,64 +119,93 @@ type Field struct {
 
 // Parse decodes a manifest, migrates it to the current schema version and
 // validates it. The TypeScript validator in src/shared/manifest.ts applies the
-// same rules (MAN-NFR-02).
+// same steps in the same order and words every error the same way (MAN-NFR-02):
+//
+//  1. the text is not empty, within MaxBytes and valid JSON;
+//  2. its shape matches the JSON Schema: no value of the wrong type and no
+//     unknown property, so the rules below can read it;
+//  3. the rules, which name problems in manifest terms;
+//  4. every other schema violation (MAN-FR-10).
 func Parse(raw string) (*Manifest, error) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, fmt.Errorf("no manifest: pick a manifest version in this connection's settings (manifests are managed in the Entire app)")
+	if isBlank(raw) {
+		return nil, errors.New("manifest is empty")
 	}
 	if err := checkSize(raw); err != nil {
+		return nil, err
+	}
+	report, err := checkSchema(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := schemaError(report.shape); err != nil {
 		return nil, err
 	}
 	var m Manifest
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
 		return nil, decodeError(err)
 	}
-	if err := m.migrate(); err != nil {
+	if err := m.validateRules(); err != nil {
 		return nil, err
 	}
-	if err := m.validateFormat(); err != nil {
+	if err := schemaError(report.other); err != nil {
 		return nil, err
 	}
+	return &m, nil
+}
+
+// validateRules migrates a decoded manifest and applies every rule, in the
+// order validateRules in src/shared/manifest.ts applies them.
+func (m *Manifest) validateRules() error {
+	checks := []func() error{
+		m.migrate,
+		m.validateFormat,
+		m.validateQueryIDs,
+		m.validateURL,
+		m.validateRequests,
+		m.validateAuth,
+		m.validateInputs,
+		m.validateReferences,
+	}
+	for _, check := range checks {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateQueryIDs checks there is at least one query and every query has a
+// unique id (MAN-FR-06).
+func (m *Manifest) validateQueryIDs() error {
 	if len(m.Queries) == 0 {
-		return nil, fmt.Errorf("manifest has no queries")
+		return errors.New("manifest has no queries: add at least one to queries")
 	}
 	seen := make(map[string]bool, len(m.Queries))
 	for _, q := range m.Queries {
 		if q.ID == "" {
-			return nil, fmt.Errorf("every query needs an id")
+			return errors.New("every query needs an id")
 		}
 		if seen[q.ID] {
-			return nil, fmt.Errorf("query id %q is used twice", q.ID)
+			return fmt.Errorf("query id %s is used twice", quote(q.ID))
 		}
 		seen[q.ID] = true
 	}
+	return nil
+}
+
+// validateURL checks the base URL source (MAN-FR-02).
+func (m *Manifest) validateURL() error {
 	switch m.URLType() {
 	case "input":
+		return nil
 	case "static", "template":
 		if m.URL.Value == "" {
-			return nil, fmt.Errorf("url.value is required for url type %q", m.URL.Type)
+			return fmt.Errorf("url.value is required when url.type is %s", quote(m.URL.Type))
 		}
+		return nil
 	default:
-		return nil, fmt.Errorf("url.type must be input, static or template")
+		return errors.New("url.type must be input, static or template")
 	}
-	if err := m.validateRequests(); err != nil {
-		return nil, err
-	}
-	if err := m.validateAuth(); err != nil {
-		return nil, err
-	}
-	if err := m.validateInputs(); err != nil {
-		return nil, err
-	}
-	if err := m.validateReferences(); err != nil {
-		return nil, err
-	}
-	// The schema runs last so the rules above, which name the problem in
-	// manifest terms, report first; it catches what they don't (MAN-FR-10).
-	if err := validateSchema(raw); err != nil {
-		return nil, err
-	}
-	return &m, nil
 }
 
 // Query returns the query type with the given id.

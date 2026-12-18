@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -50,60 +51,84 @@ func TestSamplesMatchSchema(t *testing.T) {
 
 func TestValidateSchema(t *testing.T) {
 	tests := []struct {
-		name string
-		raw  string
-		want []string
+		name  string
+		raw   string
+		want  []string
+		shape []string // the subset Parse reports before its rules
 	}{
 		{name: "valid", raw: `{"$schema":"x","queries":[{"id":"a","request":{"path":"/a"}}]}`},
 		{
-			name: "every unknown property, sorted",
-			raw:  `{"queriess":[],"queries":[{"id":"a","reqest":{}}]}`,
-			want: []string{`/: unknown property "queriess"`, `/queries/0: unknown property "reqest"`},
+			name:  "every unknown property, sorted",
+			raw:   `{"queriess":[],"queries":[{"id":"a","reqest":{}}]}`,
+			want:  []string{`/: unknown property "queriess"`, `/queries/0: unknown property "reqest"`},
+			shape: []string{`/: unknown property "queriess"`, `/queries/0: unknown property "reqest"`},
 		},
 		{name: "missing required", raw: `{"queries":[{"label":"x"}]}`, want: []string{`/queries/0: missing property "id"`}},
-		{name: "wrong type", raw: `{"queries":[],"description":5}`, want: []string{"/description: must be string"}},
-		{name: "union type", raw: `{"queries":[],"connection":{"fields":[{"key":"k","default":{}}]}}`, want: []string{"/connection/fields/0/default: must be array or boolean or number or string"}},
+		{name: "wrong type", raw: `{"queries":[],"description":5}`, want: []string{"/description: must be string"}, shape: []string{"/description: must be string"}},
+		{name: "union type", raw: `{"queries":[],"connection":{"fields":[{"key":"k","default":{}}]}}`, want: []string{"/connection/fields/0/default: must be array or boolean or number or string"}, shape: []string{"/connection/fields/0/default: must be array or boolean or number or string"}},
 		{name: "enum", raw: `{"queries":[{"id":"a","frame":{"fields":[{"name":"n","path":"$","type":"date"}]}}]}`, want: []string{`/queries/0/frame/fields/0/type: must be one of "string", "number", "boolean", "time"`}},
 		{name: "other keyword", raw: `{"queries":[],"schemaVersion":0}`, want: []string{"/schemaVersion: is not valid (minimum)"}},
-		{name: "pointer escaping", raw: `{"queries":[{"id":"a","request":{"headers":{"a/b~c":1}}}]}`, want: []string{"/queries/0/request/headers/a~1b~0c: must be string"}},
+		{name: "pointer escaping", raw: `{"queries":[{"id":"a","request":{"headers":{"a/b~c":1}}}]}`, want: []string{"/queries/0/request/headers/a~1b~0c: must be string"}, shape: []string{"/queries/0/request/headers/a~1b~0c: must be string"}},
+		{
+			name:  "shape and other together",
+			raw:   `{"queries":[{"label":"x","params":"p"}]}`,
+			want:  []string{`/queries/0/params: must be array`, `/queries/0: missing property "id"`},
+			shape: []string{`/queries/0/params: must be array`},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateSchema(tt.raw)
-			if len(tt.want) == 0 {
-				if err != nil {
-					t.Fatalf("validateSchema() = %v, want nil", err)
-				}
-				return
+			report, err := checkSchema(tt.raw)
+			if err != nil {
+				t.Fatalf("checkSchema() error = %v", err)
 			}
-			if err == nil {
-				t.Fatalf("validateSchema() = nil, want %v", tt.want)
+			if !slices.Equal(report.all(), tt.want) {
+				t.Fatalf("checkSchema() all =\n  %q\nwant\n  %q", report.all(), tt.want)
 			}
-			want := "manifest does not match the schema: " + strings.Join(tt.want, "; ")
-			if err.Error() != want {
-				t.Fatalf("validateSchema() =\n  %v\nwant\n  %v", err, want)
+			if !slices.Equal(report.shape, tt.shape) {
+				t.Fatalf("checkSchema() shape =\n  %q\nwant\n  %q", report.shape, tt.shape)
 			}
 		})
 	}
 }
 
-func TestParseRunsSchemaLast(t *testing.T) {
-	// The rule error wins over the schema error for the same manifest.
+func TestCheckSchemaRejectsInvalidJSON(t *testing.T) {
+	if _, err := checkSchema("{"); err == nil || !strings.Contains(err.Error(), "manifest is not valid JSON") {
+		t.Fatalf("checkSchema() error = %v, want a JSON error", err)
+	}
+}
+
+func TestSchemaError(t *testing.T) {
+	if err := schemaError(nil); err != nil {
+		t.Fatalf("schemaError(nil) = %v, want nil", err)
+	}
+	if err := schemaError([]string{"/a: x", "/b: y"}); err == nil || err.Error() != "manifest does not match the schema: /a: x; /b: y" {
+		t.Fatalf("schemaError() = %v", err)
+	}
+}
+
+func TestParseSchemaOrder(t *testing.T) {
+	// Shape problems are reported first: the rules can't read the manifest.
 	_, err := Parse(`{"url":{"type":"ftp"},"extra":1,"queries":[{"id":"a"}]}`)
+	if err == nil || !strings.Contains(err.Error(), `/: unknown property "extra"`) {
+		t.Fatalf("Parse() = %v, want the shape error", err)
+	}
+	// Every other schema violation is reported after the rules.
+	_, err = Parse(`{"url":{"type":"ftp"},"queries":[{"id":"a","frame":{"fields":[{"name":"n"}]}}]}`)
 	if err == nil || !strings.Contains(err.Error(), "url.type must be") {
 		t.Fatalf("Parse() = %v, want the url.type rule error", err)
 	}
-	_, err = Parse(`{"extra":1,"queries":[{"id":"a"}]}`)
-	if err == nil || !strings.Contains(err.Error(), `/: unknown property "extra"`) {
+	_, err = Parse(`{"queries":[{"id":"a","frame":{"fields":[{"name":"n"}]}}]}`)
+	if err == nil || !strings.Contains(err.Error(), `missing property "path"`) {
 		t.Fatalf("Parse() = %v, want the schema error", err)
 	}
 }
 
-func FuzzValidateSchema(f *testing.F) {
+func FuzzCheckSchema(f *testing.F) {
 	f.Add(`{"queries":[{"id":"a"}]}`)
 	f.Add(`{"queries":[{"id":"a","x":{"y":[1,2]}}]}`)
 	f.Add(`[]`)
 	f.Fuzz(func(t *testing.T, raw string) {
-		_ = validateSchema(raw) // must not panic
+		_, _ = checkSchema(raw) // must not panic
 	})
 }

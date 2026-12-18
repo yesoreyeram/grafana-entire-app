@@ -41,17 +41,21 @@ func CheckMethod(method string) error {
 	if method == "" || allowedMethods[strings.ToUpper(method)] {
 		return nil
 	}
-	return fmt.Errorf("method %q is not allowed: queries can only use GET or POST", method)
+	return fmt.Errorf("method %s is not allowed: queries can only use GET or POST", quote(method))
 }
 
-// CheckHeader reports a header name a manifest may not set.
+// CheckHeader reports a header name a manifest may not set: one that is empty,
+// not an HTTP token (RFC 9110, section 5.6.2) or reserved.
 func CheckHeader(name string) error {
-	canonical := http.CanonicalHeaderKey(strings.TrimSpace(name))
-	if canonical == "" {
+	if name == "" {
 		return fmt.Errorf("header names can't be empty")
 	}
+	if !isToken(name) {
+		return fmt.Errorf("header %s is not a valid header name: use letters, digits and !#$%%&'*+-.^_`|~", quote(name))
+	}
+	canonical := http.CanonicalHeaderKey(name)
 	if deniedHeaders[canonical] || strings.HasPrefix(canonical, "X-Grafana-") {
-		return fmt.Errorf("header %q can't be set by a manifest", name)
+		return fmt.Errorf("header %s can't be set by a manifest", quote(name))
 	}
 	return nil
 }
@@ -61,15 +65,15 @@ func CheckHeader(name string) error {
 func checkPathTemplate(path string) error {
 	switch {
 	case path != "" && !strings.HasPrefix(path, "/"):
-		return fmt.Errorf("path %q must start with /", path)
+		return fmt.Errorf("path %s must start with /", quote(path))
 	case strings.ContainsAny(path, "?#"):
-		return fmt.Errorf("path %q can't contain ? or #: put query parameters in request.query", path)
+		return fmt.Errorf("path %s can't contain ? or #: put query parameters in request.query", quote(path))
 	case strings.Contains(path, "\\"):
-		return fmt.Errorf("path %q can't contain a backslash", path)
+		return fmt.Errorf("path %s can't contain a backslash", quote(path))
 	}
 	for _, seg := range strings.Split(path, "/") {
 		if seg == "." || seg == ".." {
-			return fmt.Errorf("path %q can't contain . or .. segments", path)
+			return fmt.Errorf("path %s can't contain . or .. segments", quote(path))
 		}
 	}
 	return nil
@@ -105,9 +109,28 @@ func (m *Manifest) validateRequests() error {
 	}
 	for i := range m.Queries {
 		q := &m.Queries[i]
-		if err := validateRequest(fmt.Sprintf("query %q", q.ID), &q.Request); err != nil {
+		if err := validateRequest(fmt.Sprintf("query %s", quote(q.ID)), &q.Request); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// isToken reports whether s is an HTTP token: visible ASCII except delimiters.
+func isToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isTokenByte(s[i]) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func isTokenByte(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	default:
+		return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+	}
 }
