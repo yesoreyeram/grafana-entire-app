@@ -168,6 +168,30 @@ def main():
         page.get_by_role("button", name="Discard changes").click()
         settle(page)
 
+        # The definition editor completes properties from the manifest schema (MAN-FR-10)
+        page.goto(f"{BASE}{APP}/manifests/new")
+        settle(page, "Connections refer to the manifest by this name")
+        page.locator(".monaco-editor").first.click()
+        page.keyboard.press("ControlOrMeta+A")
+        page.keyboard.press("Delete")
+        page.keyboard.insert_text(
+            # Monaco indents each new line itself, so the text carries no indentation.
+            '{\n"schemaVersion": 1,\n"kind": "http",\n"name": "billing-api",\n'
+            '"queries": [\n{\n"id": "invoices",\n\n}\n]\n}'
+        )
+        for _ in range(3):
+            page.keyboard.press("ArrowUp")
+        page.keyboard.press("End")
+        page.keyboard.press("Control+Space")
+        page.locator(".monaco-editor .suggest-widget").get_by_text("request", exact=True).wait_for()
+        settle(page)
+        shot(page, "19-manifest-schema-autocomplete", full=False)
+        page.keyboard.press("Escape")
+        page.get_by_role("link", name="Manifests", exact=True).last.click()
+        settle(page, "Unsaved changes")
+        page.get_by_role("button", name="Discard changes").click()
+        settle(page)
+
         # Connections
         page.goto(f"{BASE}{APP}/connections")
         settle(page, "httpbin (basic auth)")

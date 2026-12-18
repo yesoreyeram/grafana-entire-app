@@ -171,7 +171,7 @@ func TestURLModes(t *testing.T) {
 		config   map[string]any
 		want     string
 	}{
-		"input":             {`null`, srv.URL + "/base", nil, "/base/stats"},
+		"input":             {`{"type":"input"}`, srv.URL + "/base", nil, "/base/stats"},
 		"static":            {`{"type":"static","value":"` + srv.URL + `/v1"}`, "https://ignored.example", nil, "/v1/stats"},
 		"template":          {`{"type":"template","value":"http://${config.host}/${config.tenant}"}`, "", map[string]any{"host": host, "tenant": "acme"}, "/acme/stats"},
 		"template defaults": {`{"type":"template","value":"http://${config.host}/${config.tenant}"}`, "", map[string]any{"host": host}, "/public/stats"},

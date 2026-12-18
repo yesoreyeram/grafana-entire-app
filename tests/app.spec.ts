@@ -64,3 +64,33 @@ test.describe('Manifest editor unsaved changes (UI-FR-10)', () => {
     await expect(page.getByRole('dialog', { name: 'Unsaved changes' })).toHaveCount(0);
   });
 });
+
+test.describe('Manifest schema in the editor (MAN-FR-10)', () => {
+  const editor = (page: import('@playwright/test').Page) => page.locator('.monaco-editor').first();
+
+  async function replaceDefinition(page: import('@playwright/test').Page, text: string) {
+    await editor(page).click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Delete');
+    await page.keyboard.insertText(text);
+  }
+
+  test('suggests manifest properties', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await replaceDefinition(page, '{\n  \n}');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+Space');
+    const suggestions = editor(page).locator('.suggest-widget');
+    await expect(suggestions.getByText('schemaVersion', { exact: true })).toBeVisible();
+    await expect(suggestions.getByText('queries', { exact: true })).toBeVisible();
+  });
+
+  test('marks properties the schema does not know', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await replaceDefinition(page, '{"queries": [{"id": "a", "reqest": {"path": "/a"}}]}');
+    await expect(editor(page).locator('.squiggly-warning, .squiggly-error').first()).toBeVisible();
+    await page.getByRole('textbox', { name: /Name/ }).click();
+    await expect(page.getByText('/queries/0: unknown property "reqest"')).toBeVisible();
+  });
+});

@@ -100,6 +100,12 @@ allow_http = false
 
 ## Manifest reference
 
+The format is defined by a JSON Schema, [`src/schemas/manifest.schema.json`](src/schemas/manifest.schema.json)
+(also shipped in the plugin as `schemas/manifest.schema.json`). The definition editor uses it for
+autocomplete (Ctrl+Space) and inline errors, and both validators check every manifest against it
+after the rules below, so unknown or misspelled properties are rejected with their JSON pointer
+(`/queries/0: unknown property "reqest"`). Point `$schema` at it to get the same help in other editors.
+
 ```jsonc
 {
   // Format version. Manifests without one are read as version 1 HTTP manifests; a newer

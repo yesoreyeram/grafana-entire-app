@@ -170,6 +170,11 @@ func Parse(raw string) (*Manifest, error) {
 	if err := m.validateReferences(); err != nil {
 		return nil, err
 	}
+	// The schema runs last so the rules above, which name the problem in
+	// manifest terms, report first; it catches what they don't (MAN-FR-10).
+	if err := validateSchema(raw); err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 

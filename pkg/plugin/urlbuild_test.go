@@ -80,7 +80,7 @@ func TestRequestURL(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			urlJSON := tt.url
 			if urlJSON == "" {
-				urlJSON = "null"
+				urlJSON = `{"type":"input"}`
 			}
 			query := tt.query
 			if query == "" {

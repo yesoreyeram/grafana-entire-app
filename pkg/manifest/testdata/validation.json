@@ -1076,6 +1076,122 @@
         }
       },
       "error": "is only filled in when url.type is template"
+    },
+    {
+      "name": "unknown top-level property (schema)",
+      "manifest": {
+        "name": "m",
+        "querys": [],
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "/: unknown property \"querys\""
+    },
+    {
+      "name": "misspelled request (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "reqest": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "/queries/0: unknown property \"reqest\""
+    },
+    {
+      "name": "unknown frame field type (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "date"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "/queries/0/frame/fields/0/type: must be one of \"string\", \"number\", \"boolean\", \"time\""
+    },
+    {
+      "name": "frame field without path (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "/queries/0/frame/fields/0: missing property \"path\""
+    },
+    {
+      "name": "$schema link is allowed",
+      "manifest": {
+        "$schema": "./manifest.schema.json",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown connection field property (schema)",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "label": "K",
+              "hint": "x"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "/connection/fields/0: unknown property \"hint\""
     }
   ]
 }

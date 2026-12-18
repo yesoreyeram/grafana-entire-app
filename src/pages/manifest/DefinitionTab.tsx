@@ -1,6 +1,7 @@
 import React from 'react';
 import { Alert, CodeEditor, Collapse, Icon, Stack } from '@grafana/ui';
 import { usePageStyles } from '../../components/shared';
+import { attachManifestSchema } from './manifestEditorSchema';
 
 interface Props {
   text: string;
@@ -19,6 +20,8 @@ interface Props {
 export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, readOnly = false }: Props) {
   const s = usePageStyles();
   const [help, setHelp] = React.useState(false);
+  const detachSchema = React.useRef<() => void>(undefined);
+  React.useEffect(() => () => detachSchema.current?.(), []);
   return (
     <div className={s.split}>
       <CodeEditor
@@ -31,6 +34,9 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
         onChange={(value) => onEditing?.(value !== text)}
         onBlur={onChange}
         onSave={onChange}
+        onEditorDidMount={(editor, monaco) => {
+          detachSchema.current = attachManifestSchema(editor, monaco);
+        }}
         monacoOptions={{ tabSize: 2, scrollBeyondLastLine: false }}
       />
       <Stack direction="column" gap={2}>
@@ -70,6 +76,10 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
 
         <Collapse label="Manifest cheat sheet" isOpen={help} onToggle={() => setHelp(!help)} collapsible>
           <div className={s.muted}>
+            <p>
+              The editor suggests properties and values from the manifest schema (Ctrl+Space) and underlines what
+              doesn&apos;t match it.
+            </p>
             <p>
               <code>schemaVersion</code>: 1. <code>kind</code>: <code>http</code> (or <code>sql</code>, not runnable
               yet). At most 256 KiB and 200 queries.

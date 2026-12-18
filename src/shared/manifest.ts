@@ -3,6 +3,7 @@
 import httpbin from '../samples/httpbin.manifest.json';
 import jsonplaceholder from '../samples/jsonplaceholder.manifest.json';
 import grafanaStack from '../samples/grafana-stack.manifest.json';
+import { validateSchema } from './manifestSchema';
 
 export type InputType = 'string' | 'number' | 'select' | 'multiselect' | 'secret';
 
@@ -442,8 +443,13 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
     const requestError =
       validateRequest('health', manifest.health) ??
       manifest.queries.map((q) => validateRequest(`query "${q.id}"`, q.request)).find(Boolean);
+    // The schema runs last, as in pkg/manifest: the rules name problems in manifest terms (MAN-FR-10).
     const error =
-      requestError ?? validateAuth(manifest.auth) ?? validateInputs(manifest) ?? validateReferences(manifest);
+      requestError ??
+      validateAuth(manifest.auth) ??
+      validateInputs(manifest) ??
+      validateReferences(manifest) ??
+      validateSchema(manifest);
     if (error) {
       return { manifest, error };
     }
