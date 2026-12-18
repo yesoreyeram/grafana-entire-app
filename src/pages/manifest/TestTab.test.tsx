@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import { Manifest } from '../../shared/manifest';
 import { Connection } from '../../shared/registry';
@@ -36,7 +36,7 @@ const frame = (status?: number, values: unknown[][] = []) => ({
   data: { values },
 });
 
-const mockFetch = (result: ReturnType<typeof of>) =>
+const mockFetch = (result: Observable<unknown>) =>
   (getBackendSrv as jest.Mock).mockReturnValue({ fetch: jest.fn(() => result) });
 
 const runTest = async () => {
