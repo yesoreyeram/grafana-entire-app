@@ -3,6 +3,8 @@
 // - Registry: one live manifest per name, stored org-wide in the app plugin's settings
 //   (jsonData.registry). Each entry has the published definition, an optional unpublished
 //   draft, and a short history of earlier published definitions for audit and restore.
+//   The browser reads it from the settings; every write goes through the app backend's resource
+//   API, which validates, checks the entry tag and attributes the write (REG-FR-08).
 // - Connections: datasources of the nested `yesoreyeram-entire-datasource` type. Each stores
 //   its own URL, config and secrets, plus the manifest *name*. Connections always run the
 //   published definition; the datasource backend reads it from this registry.
@@ -12,7 +14,6 @@ import { Manifest } from './manifest';
 
 export const APP_ID = 'yesoreyeram-entire-app';
 export const DATASOURCE_TYPE = 'yesoreyeram-entire-datasource';
-export const HISTORY_LIMIT = 10;
 
 export interface Revision {
   revision: number;
@@ -122,73 +123,63 @@ export class ManifestInUseError extends Error {
   }
 }
 
-/** A new random entry tag; it only has to differ per write. */
-export const newEtag = () =>
-  Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => n.toString(16).padStart(8, '0')).join('');
+const resourcesUrl = `/api/plugins/${APP_ID}/resources`;
 
-/** Throws RegistryConflictError unless the stored entry still matches what the writer read. */
-export function checkEtag(name: string, stored: RegistryEntry | undefined, expected: ExpectedEtag) {
-  const matches = expected === null ? !stored : !!stored && stored.etag === expected;
-  if (!matches) {
-    throw new RegistryConflictError(name, !!stored);
+/** The error body of the app's registry write API. */
+interface WriteErrorBody {
+  message?: string;
+  code?: 'conflict' | 'in_use' | 'invalid' | 'forbidden' | 'unavailable';
+  exists?: boolean;
+  connections?: Array<{ uid: string; name: string }>;
+}
+
+/** Turns a failed write into the error the pages handle; other failures pass through. */
+function writeError(name: string, e: unknown): unknown {
+  const body = (e as { data?: WriteErrorBody }).data;
+  switch (body?.code) {
+    case 'conflict':
+      return new RegistryConflictError(name, !!body.exists);
+    case 'in_use':
+      return new ManifestInUseError(
+        name,
+        (body.connections ?? []).map((c) => ({ uid: c.uid, name: c.name, manifest: name }))
+      );
+    default:
+      return e;
   }
 }
 
 /**
- * Read-modify-write of the whole registry. Re-reads right before writing and refuses the write when
- * the entry changed since the caller read it. The settings API has no compare-and-swap, so a write
- * landing between this re-read and the post can still win; REG-FR-08 moves the check server-side.
+ * Sends one registry write to the app backend, which validates it, checks the entry tag, attributes
+ * it to the signed-in user and saves it (REG-FR-08). Returns the registry after the write.
  */
-async function updateEntry(name: string, expected: ExpectedEtag, fn: (r: Registry) => void): Promise<Registry> {
-  const s = await getAppSettings();
-  const registry = normalize(s.jsonData?.registry);
-  checkEtag(name, registry.manifests[name], expected);
-  fn(registry);
-  if (registry.manifests[name]) {
-    registry.manifests[name].etag = newEtag();
+async function write(name: string, action: string, body: { etag: ExpectedEtag; manifest?: Manifest; force?: boolean }) {
+  try {
+    const r = await lastValueFrom(
+      getBackendSrv().fetch<unknown>({
+        url: `${resourcesUrl}/manifests/${encodeURIComponent(name)}/${action}`,
+        method: 'POST',
+        data: body,
+        showErrorAlert: false,
+      })
+    );
+    return normalize(r.data);
+  } catch (e) {
+    throw writeError(name, e);
   }
-  await getBackendSrv().post(settingsUrl, {
-    enabled: s.enabled,
-    pinned: s.pinned,
-    jsonData: { ...(s.jsonData ?? {}), registry },
-  });
-  return registry;
 }
 
-const now = () => new Date().toISOString();
-
-const emptyEntry = (name: string): RegistryEntry => ({ name, etag: '', history: [] });
-
-export function saveDraft(name: string, manifest: Manifest, expected: ExpectedEtag, user?: string) {
-  return updateEntry(name, expected, (r) => {
-    const e = r.manifests[name] ?? emptyEntry(name);
-    e.draft = { manifest: { ...manifest, name }, updatedAt: now(), updatedBy: user };
-    r.manifests[name] = e;
-  });
+export function saveDraft(name: string, manifest: Manifest, expected: ExpectedEtag) {
+  return write(name, 'draft', { etag: expected, manifest });
 }
 
 export function discardDraft(name: string, expected: ExpectedEtag) {
-  return updateEntry(name, expected, (r) => {
-    delete r.manifests[name]?.draft;
-  });
+  return write(name, 'discard-draft', { etag: expected });
 }
 
 /** Publishes: the manifest becomes the live definition for every connection; the old one goes to history. */
-export function publish(name: string, manifest: Manifest, expected: ExpectedEtag, user?: string) {
-  return updateEntry(name, expected, (r) => {
-    const e = r.manifests[name] ?? emptyEntry(name);
-    if (e.current) {
-      e.history = [e.current, ...e.history].slice(0, HISTORY_LIMIT);
-    }
-    e.current = {
-      revision: (e.current?.revision ?? 0) + 1,
-      manifest: { ...manifest, name },
-      publishedAt: now(),
-      publishedBy: user,
-    };
-    delete e.draft;
-    r.manifests[name] = e;
-  });
+export function publish(name: string, manifest: Manifest, expected: ExpectedEtag) {
+  return write(name, 'publish', { etag: expected, manifest });
 }
 
 export interface DeleteOptions {
@@ -197,19 +188,11 @@ export interface DeleteOptions {
 }
 
 /**
- * Deletes a manifest. Looks up the connections that use it at delete time, not from the page the
- * user opened, and refuses with ManifestInUseError unless forced (REG-FR-06).
+ * Deletes a manifest. The server looks up the connections that use it at delete time and refuses
+ * with ManifestInUseError unless forced (REG-FR-06).
  */
-export async function deleteManifest(name: string, expected: ExpectedEtag, { force = false }: DeleteOptions = {}) {
-  if (!force) {
-    const users = (await listConnections()).filter((c) => c.manifest === name);
-    if (users.length > 0) {
-      throw new ManifestInUseError(name, users);
-    }
-  }
-  return updateEntry(name, expected, (r) => {
-    delete r.manifests[name];
-  });
+export function deleteManifest(name: string, expected: ExpectedEtag, { force = false }: DeleteOptions = {}) {
+  return write(name, 'delete', { etag: expected, force });
 }
 
 /** The manifest name a connection uses. Older builds stored "name@version". */

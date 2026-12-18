@@ -8,7 +8,11 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOME_DIR="${GF_LOCAL_HOME:-/tmp/gf}"
 INSTALL="/opt/grafana-dl/grafana-${VERSION}"
 
-stop() { pkill -f "${INSTALL}/bin/grafana server" 2>/dev/null || true; }
+# Started by absolute path so stop matches only this Grafana; its plugin processes exit with it.
+stop() {
+  pkill -f "${INSTALL}/bin/grafana server" 2>/dev/null || true
+  for _ in $(seq 1 20); do pgrep -f "${INSTALL}/bin/grafana server" >/dev/null || return 0; sleep 0.5; done
+}
 
 if [[ "${1:-start}" == "stop" ]]; then stop; exit 0; fi
 
@@ -37,7 +41,7 @@ mkdir -p "${HOME_DIR}/prov/alerting" "${HOME_DIR}/prov/dashboards"
     GF_ANALYTICS_REPORTING_ENABLED=false GF_ANALYTICS_CHECK_FOR_UPDATES=false \
     GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false GF_NEWS_NEWS_FEED_ENABLED=false \
     NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1
-  setsid ./bin/grafana server >"${HOME_DIR}/grafana.log" 2>&1 &
+  setsid "${INSTALL}/bin/grafana" server --homepath "${INSTALL}" >"${HOME_DIR}/grafana.log" 2>&1 &
 )
 
 for _ in $(seq 1 60); do

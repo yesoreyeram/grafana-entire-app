@@ -4,6 +4,8 @@
   "name": "Entire",
   "id": "yesoreyeram-entire-app",
   "autoEnabled": true,
+  "backend": true,
+  "executable": "gpx_entire",
   "info": {
     "keywords": ["app", "datasource", "manifest", "http", "api"],
     "description": "Build datasources for any JSON HTTP API from shared manifests, without writing a plugin",
@@ -38,6 +40,22 @@
       "name": "Entire connection"
     }
   ],
+  "iam": {
+    "permissions": [
+      {
+        "action": "plugins.app:access",
+        "scope": "plugins:id:yesoreyeram-entire-app"
+      },
+      {
+        "action": "plugins:write",
+        "scope": "plugins:id:yesoreyeram-entire-app"
+      },
+      {
+        "action": "datasources:read",
+        "scope": "datasources:*"
+      }
+    ]
+  },
   "dependencies": {
     "grafanaDependency": ">=13.2.0",
     "plugins": []

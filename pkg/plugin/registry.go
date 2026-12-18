@@ -13,10 +13,11 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/config"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/registry"
 )
 
 // AppID is the plugin whose settings hold the manifest registry.
-const AppID = "yesoreyeram-entire-app"
+const AppID = registry.AppID
 
 // cacheTTL bounds how long a published manifest is reused before the registry
 // is read again. Manifests are live (not versioned), so edits reach every

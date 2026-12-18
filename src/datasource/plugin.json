@@ -6,7 +6,7 @@
   "metrics": true,
   "alerting": true,
   "backend": true,
-  "executable": "gpx_entire",
+  "executable": "../gpx_entire",
   "info": {
     "description": "A connection to an HTTP API, described by a manifest from the Entire app",
     "author": {

@@ -41,6 +41,17 @@ test.describe('Read-only users (UI-FR-11)', () => {
     await expect(page.getByRole('textbox', { name: /Name/ })).toHaveCount(0);
   });
 
+  test('the registry write API refuses them (REG-NFR-04)', async ({ page }) => {
+    const res = await page.request.post(
+      '/api/plugins/yesoreyeram-entire-app/resources/manifests/jsonplaceholder/discard-draft',
+      {
+        data: { etag: '' },
+      }
+    );
+    expect(res.status()).toBe(403);
+    expect((await res.json()).code).toBe('forbidden');
+  });
+
   test('connections page has no New connection action', async ({ page }) => {
     await page.goto(`${APP}/connections`);
     await expect(page.getByRole('main').getByText('JSONPlaceholder', { exact: true })).toBeVisible();

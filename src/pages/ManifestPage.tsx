@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { config, locationService, PluginPage } from '@grafana/runtime';
+import { locationService, PluginPage } from '@grafana/runtime';
 import {
   Alert,
   Button,
@@ -175,11 +175,10 @@ function ManifestPage() {
     }
   };
 
-  const user = config.bootData.user.login;
   const newConnection = canCreateConnections ? () => setCreatingConnection(true) : undefined;
   const onSaveDraft = () =>
     run(async () => {
-      await saveDraft(name, draft!, expected, user);
+      await saveDraft(name, draft!, expected);
       if (isNew) {
         guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
       }
@@ -187,7 +186,7 @@ function ManifestPage() {
   const doPublish = () =>
     run(
       async () => {
-        await publish(name, draft!, expected, user);
+        await publish(name, draft!, expected);
         if (isNew) {
           guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
         }
@@ -413,7 +412,7 @@ function ManifestPage() {
         alternativeText={invalid ? undefined : 'Save draft and leave'}
         onConfirm={guard.leave}
         onAlternative={async () => {
-          if (await run(() => saveDraft(name, draft!, expected, user), 'Draft saved.')) {
+          if (await run(() => saveDraft(name, draft!, expected), 'Draft saved.')) {
             guard.leave();
           } else {
             guard.stay();

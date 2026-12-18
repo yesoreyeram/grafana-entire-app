@@ -133,3 +133,32 @@ test.describe('Test tab request view (UI-FR-06)', () => {
     await expect(page.getByRole('main')).not.toContainText('passwd');
   });
 });
+
+test.describe('Registry writes through the app backend (REG-FR-08)', () => {
+  const name = `e2e-draft-${Date.now()}`;
+  const writes = `/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}`;
+
+  test('saves a draft from the editor, refuses a stale write and deletes', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await page.getByRole('textbox', { name: /Name/ }).fill(name);
+    const saved = page.waitForResponse((r) => r.url().endsWith(`${writes}/draft`) && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    expect((await saved).status()).toBe(200);
+    await expect(page.getByText(/Draft saved\. Connections keep/)).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/manifests/${name}$`));
+
+    // A write with a tag nobody read is refused, and nothing changes.
+    const stale = await page.request.post(`${writes}/discard-draft`, { data: { etag: 'not-the-current-tag' } });
+    expect(stale.status()).toBe(409);
+    expect((await stale.json()).code).toBe('conflict');
+
+    await page.getByRole('tab', { name: /History/ }).click();
+    await page.getByRole('button', { name: 'Delete manifest' }).click();
+    await page
+      .getByRole('dialog', { name: `Delete ${name}?` })
+      .getByRole('button', { name: 'Delete' })
+      .click();
+    await expect(page).toHaveURL(/\/manifests$/);
+    await expect(page.getByRole('main').getByRole('heading', { name, exact: true })).toHaveCount(0);
+  });
+});

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { config, locationService, PluginPage } from '@grafana/runtime';
+import { locationService, PluginPage } from '@grafana/runtime';
 import { Alert, Button, EmptyState, Icon, Input, LinkButton, LoadingPlaceholder, Stack, TagList } from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
 import { SAMPLE_MANIFESTS } from '../shared/manifest';
@@ -30,7 +30,7 @@ function ManifestsPage() {
       for (const m of missingSamples) {
         try {
           // null: only create; a sample someone else added meanwhile is left as they made it.
-          await publish(m.name, m, null, config.bootData.user.login);
+          await publish(m.name, m, null);
         } catch (e) {
           if (!(e instanceof RegistryConflictError)) {
             throw e;

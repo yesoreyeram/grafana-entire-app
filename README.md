@@ -38,7 +38,17 @@ editing.
 
 The datasource backend reads the registry through the Grafana API with the managed service
 account Grafana creates for it (`iam` in `src/datasource/plugin.json`), and caches it for 30 s.
-This needs the `externalServiceAccounts` feature toggle and
+
+Registry writes (save draft, discard draft, publish, delete) go through the app's backend
+(`POST /api/plugins/yesoreyeram-entire-app/resources/manifests/{name}/{draft|discard-draft|publish|delete}`),
+not straight to the settings API. The backend allows only org admins (who hold `plugins:write` on
+the app), validates the manifest with the same rules connections run it under, checks the entry
+tag the editor read (a stale write gets `409`), records the signed-in user as author, looks up the
+connections using a manifest before deleting it, and logs each write. It saves with the app's own
+managed service account (`iam` in `src/plugin.json`: `plugins:write` on this app, `datasources:read`).
+Both plugins run the same executable, `gpx_entire`.
+
+Both service accounts need the `externalServiceAccounts` feature toggle and
 `auth.managed_service_accounts_enabled = true` (single-org only). `docker-compose.yaml` sets both.
 
 ```
@@ -213,12 +223,12 @@ secret (for example an echoed API key) is refused.
 | Path                       | What                                                                                                                    |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `src/pages/`               | App pages: manifests grid, manifest editor (definition, preview, test, connections, history), connections               |
-| `src/shared/registry.ts`   | Registry and connection storage (app settings and datasource API)                                                       |
+| `src/shared/registry.ts`   | Registry reads (app settings), registry writes (app backend) and connections (datasource API)                           |
 | `src/shared/manifest.ts`   | Manifest types and helpers, shared by the app and the datasource                                                        |
 | `src/datasource/`          | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
 | `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests                                                              |
 | `docs/`                    | Requirements, security notes (host policy) and screenshots                                                              |
-| `pkg/`                     | Go backend of the datasource: manifest parsing, request rendering, auth, JSON → frame; `pkg/netguard` host policy       |
+| `pkg/`                     | Go backend: `plugin` (datasource runtime), `app` + `registry` (registry writes), `router`, `manifest`, `netguard`       |
 | `scripts/provisioning.mjs` | Generates dev provisioning from the samples                                                                             |
 
 ## Next steps
