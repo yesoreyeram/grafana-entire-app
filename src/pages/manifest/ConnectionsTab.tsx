@@ -65,7 +65,7 @@ export function ConnectionsTab({
                 <TextLink href={connectionSettingsUrl(c.uid)}>{c.name}</TextLink>
               </td>
               <td className={s.mono}>{manifest ? resolveBaseUrl(manifest, c.url, c.config) || '—' : '—'}</td>
-              <td>{AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType}</td>
+              <td className={s.nowrap}>{AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType}</td>
               <td>
                 <Stack gap={1} justifyContent="flex-end">
                   <LinkButton size="sm" variant="secondary" fill="text" icon="cog" href={connectionSettingsUrl(c.uid)}>

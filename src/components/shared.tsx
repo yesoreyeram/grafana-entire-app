@@ -139,6 +139,8 @@ export const getPageStyles = (theme: GrafanaTheme2) => ({
     'tbody tr:hover': { background: theme.colors.action.hover },
   }),
   mono: css({ fontFamily: theme.typography.fontFamilyMonospace, fontSize: theme.typography.bodySmall.fontSize }),
+  // Short table labels (auth type) stay on one line at narrow widths (UI-NFR-02).
+  nowrap: css({ whiteSpace: 'nowrap' }),
   panel: css({
     padding: theme.spacing(2),
     border: `1px solid ${theme.colors.border.weak}`,

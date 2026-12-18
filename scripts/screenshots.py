@@ -245,7 +245,43 @@ def main():
         settle(viewer, "Valid manifest")
         shot(viewer, "18-read-only-manifest-editor")
 
+        light_theme_at_min_width(browser)
+
         browser.close()
+
+
+def light_theme_at_min_width(browser):
+    """The main pages in the light theme at the narrowest supported width, 1280 px (UI-NFR-02)."""
+    api("PUT", "/api/user/preferences", {"theme": "light"})
+    try:
+        # Tall enough for the longest page, so the captures need no full-page stitching.
+        page = browser.new_page(viewport={"width": 1280, "height": 1400}, device_scale_factor=1)
+        log_in(page, "admin", "admin")
+
+        page.goto(f"{BASE}{APP}/manifests")
+        settle(page, "httpbin")
+        shot(page, "22-light-manifests", full=False)
+
+        page.goto(f"{BASE}{APP}/manifests/jsonplaceholder")
+        settle(page, "Valid manifest")
+        shot(page, "23-light-manifest-definition", full=False)
+
+        page.get_by_role("tab", name="Test").click()
+        settle(page, "Run against")
+        page.get_by_role("button", name="Run").click()
+        page.get_by_test_id("test-request").wait_for(timeout=30000)
+        page.wait_for_timeout(800)
+        shot(page, "24-light-manifest-test", full=False)
+
+        page.goto(f"{BASE}{APP}/connections")
+        settle(page, "httpbin (basic auth)")
+        shot(page, "25-light-connections", full=False)
+
+        page.goto(f"{BASE}/connections/datasources/edit/httpbin-basic")
+        settle(page, "Follows manifest")
+        shot(page, "26-light-connection-settings", full=False)
+    finally:
+        api("PUT", "/api/user/preferences", {"theme": ""})
 
 
 if __name__ == "__main__":

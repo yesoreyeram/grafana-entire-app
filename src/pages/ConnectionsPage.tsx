@@ -124,7 +124,7 @@ function ConnectionsPage() {
                         )}
                       </td>
                       <td className={s.mono}>{m ? resolveBaseUrl(m, c.url, c.config) || '—' : '—'}</td>
-                      <td>{AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType}</td>
+                      <td className={s.nowrap}>{AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType}</td>
                       <td>
                         <Stack gap={1} justifyContent="flex-end">
                           <LinkButton
