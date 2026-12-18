@@ -204,34 +204,6 @@ func apiKeyName(m *manifest.Manifest) string {
 	return "X-API-Key"
 }
 
-// doJSON sends the request and decodes a JSON response.
-func doJSON(client *http.Client, req *http.Request) (any, error) {
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := strings.TrimSpace(string(b))
-		if len(msg) > 200 {
-			msg = msg[:200] + "…"
-		}
-		return nil, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, msg)
-	}
-	var out any
-	if len(strings.TrimSpace(string(b))) == 0 {
-		return nil, nil
-	}
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil, fmt.Errorf("response is not JSON: %w", err)
-	}
-	return out, nil
-}
-
 // toFrame maps a JSON response to a frame using the query type's frame mapping.
 func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
 	matched, err := manifest.Eval(f.Rows, body)
@@ -297,7 +269,7 @@ func column(fd manifest.Field, rows []any) *data.Field {
 	case "time":
 		vals := make([]*time.Time, len(rows))
 		for i, r := range rows {
-			vals[i] = toTime(manifest.EvalOne(fd.Path, r))
+			vals[i] = parseTime(manifest.EvalOne(fd.Path, r))
 		}
 		return data.NewField(fd.Name, nil, vals)
 	case "boolean":
@@ -328,26 +300,6 @@ func toFloat(v any) *float64 {
 		if f, err := strconv.ParseFloat(strings.TrimSpace(t), 64); err == nil {
 			return &f
 		}
-	}
-	return nil
-}
-
-func toTime(v any) *time.Time {
-	switch t := v.(type) {
-	case string:
-		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
-			if ts, err := time.Parse(layout, t); err == nil {
-				return &ts
-			}
-		}
-	case float64:
-		var ts time.Time
-		if t >= 1e11 {
-			ts = time.UnixMilli(int64(t)).UTC()
-		} else {
-			ts = time.Unix(int64(t), 0).UTC()
-		}
-		return &ts
 	}
 	return nil
 }

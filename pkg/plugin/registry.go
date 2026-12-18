@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -150,7 +149,10 @@ func (r *grafanaRegistry) fetch(ctx context.Context) (*registryDoc, error) {
 		return nil, fmt.Errorf("reading the manifest registry: %w", err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+	body, err := readBody(resp.Body, maxResponseBytes)
+	if err != nil {
+		return nil, fmt.Errorf("reading the manifest registry: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("reading the manifest registry: Grafana returned %d", resp.StatusCode)
 	}

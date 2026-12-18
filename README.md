@@ -158,6 +158,16 @@ base URL only connection fields; a `static` URL none. Any other reference is a v
 
 **JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
 
+**Responses:** bodies are parsed as JSON whatever their content type, since many APIs label JSON as
+`text/plain`. A body that isn't JSON fails the query with the host, status and content type, for
+example `api.example.com returned 200: expected a JSON response but got content type "text/html"`.
+Responses over 20 MiB fail with a size-limit error.
+
+**Time fields:** a `time` column accepts RFC 3339 text with any offset (also with a space instead of
+`T`, without an offset, read as UTC, or a bare date), and epoch seconds or milliseconds as numbers or
+numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. Times are
+returned in UTC; anything else, or a time outside years 1 to 9999, becomes an empty cell.
+
 **Request safety:** values never change where a request goes. Path values are encoded as data
 (`a/b` → `a%2Fb`), `.`/`..` and empty segments are rejected, and values used in a `template` base URL
 can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base URLs are allowed.
