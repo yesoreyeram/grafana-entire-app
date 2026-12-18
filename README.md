@@ -153,6 +153,8 @@ after the rules below, so unknown or misspelled properties are rejected with the
       "label": "Orders",
       // Query builder inputs. type: string | number | select | multiselect. Keys are unique.
       // required: the query editor flags it and the backend refuses the query while it is empty.
+      // Every param also accepts a dashboard variable ($var). Declared options restrict select and
+      // multiselect values to those options (or a variable); without options any value is allowed.
       "params": [
         { "key": "status", "type": "multiselect", "options": ["open", "paid"], "required": true },
         { "key": "customer", "type": "string", "placeholder": "any" },
