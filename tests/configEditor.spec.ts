@@ -59,3 +59,21 @@ test('timeout and response limit are validated in the editor and by Save & test 
   await timeout.fill('60');
   await expect(page.getByText('Enter a whole number of seconds from 1 to 120')).toBeHidden();
 });
+
+test('Save & test refuses a loopback URL under the default host policy (SEC-FR-01)', async ({
+  createDataSourceConfigPage,
+  page,
+  selectors,
+}) => {
+  const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
+  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
+  await configPage
+    .getByGrafanaSelector(selectors.components.Select.option)
+    .getByText('jsonplaceholder', { exact: true })
+    .click();
+  // Grafana's own address: loopback is on the built-in deny list.
+  await page.getByRole('textbox', { name: 'URL' }).fill('http://localhost:3000');
+
+  await expect(configPage.saveAndTest()).not.toBeOK();
+  await expect(page.getByText(/blocked by the Entire host policy: loopback address/)).toBeVisible();
+});

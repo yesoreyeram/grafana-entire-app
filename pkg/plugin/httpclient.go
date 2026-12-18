@@ -3,12 +3,23 @@ package plugin
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 )
+
+// clientConfig is what a connection's HTTP client is built from besides the
+// instance settings.
+type clientConfig struct {
+	timeout       time.Duration
+	checkRedirect func(*http.Request, []*http.Request) error
+	policy        *netguard.Policy
+	resolver      netguard.Resolver
+}
 
 // clientOptions turns a connection's instance settings into SDK httpclient
 // options (HTTP-NFR-03). Grafana's proxy (secure socks), TLS settings and
@@ -17,7 +28,13 @@ import (
 // a connection may send, so Grafana's generic basic auth, custom headers and
 // forwarded headers are switched off. They would otherwise be added by
 // middleware on every hop, redirects to other origins included (AUTH-NFR-02).
-func clientOptions(ctx context.Context, s backend.DataSourceInstanceSettings, timeout time.Duration, checkRedirect func(*http.Request, []*http.Request) error) (httpclient.Options, error) {
+//
+// The host policy (SEC-FR-01) wraps the dialer, so every connection, redirects
+// included, goes only to addresses it allows, and checks each request's
+// hostname. With Grafana's secure socks proxy enabled the SDK replaces the
+// dialer after ConfigureTransport; the proxy then resolves names and only the
+// hostname check applies.
+func clientOptions(ctx context.Context, s backend.DataSourceInstanceSettings, cfg clientConfig) (httpclient.Options, error) {
 	opts, err := s.HTTPClientOptions(ctx)
 	if err != nil {
 		return httpclient.Options{}, fmt.Errorf("could not read the connection's HTTP settings: %w", err)
@@ -25,9 +42,19 @@ func clientOptions(ctx context.Context, s backend.DataSourceInstanceSettings, ti
 	opts.BasicAuth = nil
 	opts.Header = nil
 	opts.ForwardHTTPHeaders = false
-	opts.Timeouts = withTimeout(opts.Timeouts, timeout)
+	opts.Timeouts = withTimeout(opts.Timeouts, cfg.timeout)
+	opts.ConfigureTransport = func(_ httpclient.Options, t *http.Transport) {
+		dial := t.DialContext
+		if dial == nil {
+			dial = (&net.Dialer{}).DialContext
+		}
+		guard := netguard.NewDialer(cfg.policy, cfg.resolver, dial)
+		t.DialContext = guard.DialContext
+		t.Proxy = guard.TrustProxy(t.Proxy)
+	}
 	opts.ConfigureClient = func(_ httpclient.Options, c *http.Client) {
-		c.CheckRedirect = checkRedirect
+		c.CheckRedirect = cfg.checkRedirect
+		c.Transport = netguard.RoundTripper(cfg.policy, c.Transport)
 	}
 	return opts, nil
 }
@@ -45,8 +72,8 @@ func withTimeout(base *httpclient.TimeoutOptions, timeout time.Duration) *httpcl
 
 // newHTTPClient builds the connection's HTTP client. It is created once per
 // instance and reused by every query and health check until settings change.
-func newHTTPClient(ctx context.Context, s backend.DataSourceInstanceSettings, timeout time.Duration, checkRedirect func(*http.Request, []*http.Request) error) (*http.Client, error) {
-	opts, err := clientOptions(ctx, s, timeout, checkRedirect)
+func newHTTPClient(ctx context.Context, s backend.DataSourceInstanceSettings, cfg clientConfig) (*http.Client, error) {
+	opts, err := clientOptions(ctx, s, cfg)
 	if err != nil {
 		return nil, err
 	}

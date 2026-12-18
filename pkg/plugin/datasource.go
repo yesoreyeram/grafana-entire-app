@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 )
 
 var (
@@ -26,6 +29,12 @@ var (
 // Registry is where connections resolve their manifest. One per plugin process;
 // it caches resolved versions, which never change.
 var Registry ManifestSource = newGrafanaRegistry()
+
+// HostPolicy decides which hosts connections may call (SEC-FR-01). Server
+// admins set it in grafana.ini under [plugin.yesoreyeram-entire-datasource];
+// Grafana passes those keys to this process as GF_PLUGIN_* variables, so org
+// admins and editors can't change it. Read once per plugin process.
+var HostPolicy = netguard.Load(os.Getenv)
 
 // NewDatasource creates one connection: its own settings plus the name of a
 // manifest in the app's registry. The manifest itself is not stored here; the
@@ -63,7 +72,15 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 	if d.responseLimit, err = settings.ResponseLimit(); err != nil {
 		return err
 	}
-	client, err := newHTTPClient(ctx, s, timeout, redirectPolicy(d.secrets))
+	if err := HostPolicy.Err(); err != nil {
+		return err
+	}
+	client, err := newHTTPClient(ctx, s, clientConfig{
+		timeout:       timeout,
+		checkRedirect: redirectPolicy(d.secrets),
+		policy:        HostPolicy,
+		resolver:      net.DefaultResolver,
+	})
 	if err != nil {
 		return err
 	}
@@ -146,6 +163,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	body, err := doJSON(d.client, req, d.responseLimit)
+	if netguard.IsBlocked(err) {
+		return backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error()))
+	}
 	if err != nil {
 		return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, d.redact(err.Error()))
 	}

@@ -82,6 +82,18 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 
 `python3 scripts/screenshots.py http://localhost:3000` regenerates `docs/screenshots/`.
 
+## Restricting the hosts connections call
+
+Server admins restrict where connections may send requests in `grafana.ini`; loopback, link-local
+and cloud metadata addresses are refused by default. See
+[docs/security/host-policy.md](docs/security/host-policy.md).
+
+```ini
+[plugin.yesoreyeram-entire-datasource]
+allowed_hosts = api.example.com, *.example.org, 10.20.0.0/16
+denied_hosts = 10.0.0.0/8
+```
+
 ## Manifest reference
 
 ```jsonc
@@ -193,8 +205,8 @@ secret (for example an echoed API key) is refused.
 | `src/shared/manifest.ts`   | Manifest types and helpers, shared by the app and the datasource                                                        |
 | `src/datasource/`          | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
 | `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests                                                              |
-| `docs/`                    | Requirements and screenshots                                                                                            |
-| `pkg/`                     | Go backend of the datasource: manifest parsing, request rendering, auth, JSON → frame                                   |
+| `docs/`                    | Requirements, security notes (host policy) and screenshots                                                              |
+| `pkg/`                     | Go backend of the datasource: manifest parsing, request rendering, auth, JSON → frame; `pkg/netguard` host policy       |
 | `scripts/provisioning.mjs` | Generates dev provisioning from the samples                                                                             |
 
 ## Next steps

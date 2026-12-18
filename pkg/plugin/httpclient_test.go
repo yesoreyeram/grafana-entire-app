@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 )
 
 func TestClientOptionsDropGrafanaCredentials(t *testing.T) {
@@ -22,7 +24,7 @@ func TestClientOptionsDropGrafanaCredentials(t *testing.T) {
 			"httpHeaderValue1":  "header-secret",
 		},
 	}
-	opts, err := clientOptions(context.Background(), s, 7*time.Second, nil)
+	opts, err := clientOptions(context.Background(), s, clientConfig{timeout: 7 * time.Second, policy: testPolicy(t, netguard.Config{}), resolver: net.DefaultResolver})
 	if err != nil {
 		t.Fatal(err)
 	}
