@@ -25,7 +25,7 @@ func TestParseMigratesUnversionedManifests(t *testing.T) {
 }
 
 func TestParseKeepsDeclaredKindAndVersion(t *testing.T) {
-	m, err := Parse(`{"schemaVersion":1,"kind":"sql","name":"m","queries":[{"id":"a","request":{"path":"/a"}}]}`)
+	m, err := Parse(`{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"m","queries":[{"id":"a","sql":"SELECT 1"}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}

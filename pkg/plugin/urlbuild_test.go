@@ -93,7 +93,7 @@ func TestRequestURL(t *testing.T) {
 			if params == nil {
 				params = map[string]any{}
 			}
-			u, err := requestURL(m, &m.Queries[0].Request, testVars(m, tt.instance, params, tt.config, nil))
+			u, err := requestURL(m, m.Queries[0].HTTPRequest(), testVars(m, tt.instance, params, tt.config, nil))
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("requestURL() error = %v, want containing %q (url %v)", err, tt.wantErr, u)
@@ -113,7 +113,7 @@ func TestRequestURL(t *testing.T) {
 func TestTemplateURLErrorDoesNotLeakSecretValue(t *testing.T) {
 	m := mustManifest(t, `{"name":"t","url":{"type":"template","value":"https://${config.key}.example.com"},
 		"connection":{"fields":[{"key":"key","type":"secret"}]},"queries":[{"id":"q","request":{"path":"/"}}]}`)
-	_, err := requestURL(m, &m.Queries[0].Request, testVars(m, "", map[string]any{}, nil, map[string]string{"key": "s3cr3t/value"}))
+	_, err := requestURL(m, m.Queries[0].HTTPRequest(), testVars(m, "", map[string]any{}, nil, map[string]string{"key": "s3cr3t/value"}))
 	if err == nil || strings.Contains(err.Error(), "s3cr3t") {
 		t.Fatalf("expected an error without the secret, got %v", err)
 	}
@@ -152,7 +152,7 @@ func FuzzRequestURL(f *testing.F) {
 	m := mustManifest(f, `{"name":"t","queries":[{"id":"q","params":[{"key":"p"},{"key":"q"}],
 		"request":{"path":"/items/${p}/detail","query":{"q":"${q}"}}}]}`)
 	f.Fuzz(func(t *testing.T, p, q string) {
-		u, err := requestURL(m, &m.Queries[0].Request, testVars(m, "https://api.example.com:8443/v1", map[string]any{"p": p, "q": q}, nil, nil))
+		u, err := requestURL(m, m.Queries[0].HTTPRequest(), testVars(m, "https://api.example.com:8443/v1", map[string]any{"p": p, "q": q}, nil, nil))
 		if err != nil {
 			return
 		}

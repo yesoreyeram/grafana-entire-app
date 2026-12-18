@@ -156,6 +156,23 @@ describe('compareManifests', () => {
     expect(result.changes).toEqual(['Query "customers" added']);
   });
 
+  it('reports a SQL change and flags a driver change as breaking (SQL-FR-01)', () => {
+    const sql = {
+      schemaVersion: 1,
+      kind: 'sql',
+      driver: 'postgres',
+      name: 'db',
+      queries: [{ id: 'q', sql: 'SELECT 1' }],
+    } as Manifest;
+    const next = clone(sql);
+    next.driver = 'mysql';
+    next.queries[0].sql = 'SELECT 2';
+    expect(compareManifests(sql, next)).toEqual({
+      breaking: ['Driver changed (postgres → mysql): connections point at a database of another kind'],
+      changes: ['Query "q": SQL changed'],
+    });
+  });
+
   it('treats a URL mode change as breaking', () => {
     const next = { ...clone(base), url: { type: 'static', value: 'https://x.io' } } as Manifest;
     expect(compareManifests(base, next).breaking[0]).toMatch(/^Base URL changed \(input → static/);
@@ -175,7 +192,7 @@ describe('templateReferences', () => {
 
   it('reports the first unknown reference with a hint (MAN-FR-12)', () => {
     const m = clone(base);
-    m.queries[0].request.path = '/orders/${config.tenant}/${status}/${missing}';
+    m.queries[0].request!.path = '/orders/${config.tenant}/${status}/${missing}';
     expect(parseManifest(JSON.stringify(m)).error).toBe(
       'query "orders": request.path: unknown reference ${missing}: declare it as a param of this query, ' +
         'or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}'

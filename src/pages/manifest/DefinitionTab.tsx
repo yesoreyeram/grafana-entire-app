@@ -81,8 +81,14 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
               doesn&apos;t match it.
             </p>
             <p>
-              <code>schemaVersion</code>: 1. <code>kind</code>: <code>http</code> (or <code>sql</code>, not runnable
-              yet). At most 256 KiB and 200 queries.
+              <code>schemaVersion</code>: 1. <code>kind</code>: <code>http</code> or <code>sql</code>. At most 256 KiB
+              and 200 queries.
+            </p>
+            <p>
+              <code>sql</code> manifests (not runnable yet) declare a <code>driver</code> (<code>postgres</code>,{' '}
+              <code>mysql</code>, <code>mssql</code>, <code>clickhouse</code>) and give each query a <code>sql</code>{' '}
+              statement instead of a <code>request</code>; <code>{'${param}'}</code> values are bound, never written
+              into the SQL. They have no <code>url</code>, <code>auth</code> or <code>health</code>.
             </p>
             <p>
               <code>url.type</code>: <code>input</code> (each connection enters a URL), <code>static</code> (fixed{' '}

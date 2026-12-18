@@ -123,7 +123,7 @@ editor shows exactly what publishing would report:
 1. the text is not empty, at most 256 KiB and valid JSON;
 2. its shape matches the schema: a value of the wrong type or an unknown or misspelled property is
    reported first, with its JSON pointer (`/queries/0: unknown property "reqest"`);
-3. the rules below (format version, query ids, URL, requests, auth, inputs, references);
+3. the rules below (format version, query ids, kind, URL, requests, auth, inputs, references);
 4. every other schema violation, such as a missing required property.
 
 ```jsonc
@@ -131,7 +131,7 @@ editor shows exactly what publishing would report:
   // Format version. Manifests without one are read as version 1 HTTP manifests; a newer
   // version than the plugin knows is refused (upgrade the plugin).
   "schemaVersion": 1,
-  // Runtime: http or sql. Required with schemaVersion. Only http runs today.
+  // Runtime: http or sql. Required with schemaVersion. Only http runs today (see SQL manifests).
   "kind": "http",
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
@@ -193,12 +193,33 @@ editor shows exactly what publishing would report:
 }
 ```
 
+**SQL manifests** (`kind: sql`, not runnable yet) describe a database instead of an API. They
+declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
+`health` belong to http manifests and are refused, as are `driver` and `sql` in an http manifest.
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "kind": "sql",
+  "driver": "postgres", // postgres | mysql | mssql | clickhouse
+  "queries": [
+    {
+      "id": "cpu",
+      "params": [{ "key": "host", "required": true }],
+      // ${param}, ${config.key} and the time range become bound parameters ($1, ?, @p1), never SQL text.
+      "sql": "SELECT time, value FROM cpu WHERE $__timeFilter(time) AND host = ${host}",
+    },
+  ],
+}
+```
+
 **Limits:** a manifest is at most 256 KiB (UTF-8) and has at most 200 queries.
 
 **References:** a query's path, query values, header values and body may use `${param}` for that
 query's own params, `${config.key}` for declared connection fields, and `${__from}`, `${__to}`,
 `${__from:ms}`, `${__to:ms}`. `health` can use connection fields and the time range; a `template`
-base URL only connection fields; a `static` URL none. Any other reference is a validation error.
+base URL only connection fields; a `static` URL none. A sql query's statement may use the same
+references as an http query. Any other reference is a validation error.
 
 **JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
 

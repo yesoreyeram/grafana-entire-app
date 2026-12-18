@@ -680,13 +680,12 @@
       "manifest": {
         "schemaVersion": 1,
         "kind": "sql",
+        "driver": "postgres",
         "name": "m",
         "queries": [
           {
             "id": "a",
-            "request": {
-              "path": "/a"
-            }
+            "sql": "SELECT 1"
           }
         ]
       }
@@ -695,13 +694,12 @@
       "name": "an unversioned manifest may declare its kind",
       "manifest": {
         "kind": "sql",
+        "driver": "mysql",
         "name": "m",
         "queries": [
           {
             "id": "a",
-            "request": {
-              "path": "/a"
-            }
+            "sql": "SELECT 1"
           }
         ]
       }
@@ -2046,6 +2044,300 @@
           }
         ]
       }
+    },
+    {
+      "name": "every driver is accepted: clickhouse",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "clickhouse",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "every driver is accepted: mssql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "mssql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sql manifest without driver",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "driver is required when kind is sql: use postgres, mysql, mssql or clickhouse"
+    },
+    {
+      "name": "sql manifest with unknown driver",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "sqlite",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "driver must be postgres, mysql, mssql or clickhouse, not \"sqlite\""
+    },
+    {
+      "name": "driver in an http manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "driver is only used by sql manifests: remove it or set kind to sql"
+    },
+    {
+      "name": "sql in an http query",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "query \"a\": sql is only used by sql manifests: describe the call in request"
+    },
+    {
+      "name": "request in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request is only used by http manifests: write the statement in sql"
+    },
+    {
+      "name": "sql query without sql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a"
+          }
+        ]
+      },
+      "error": "query \"a\" needs sql: the statement it runs"
+    },
+    {
+      "name": "sql query with blank sql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": " \n\t"
+          }
+        ]
+      },
+      "error": "query \"a\" needs sql: the statement it runs"
+    },
+    {
+      "name": "url in a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "url": {
+          "type": "static",
+          "value": "https://x"
+        }
+      },
+      "error": "url is only used by http manifests: remove it from this sql manifest"
+    },
+    {
+      "name": "auth in a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "auth": {
+          "types": ["basic"]
+        }
+      },
+      "error": "auth is only used by http manifests: remove it from this sql manifest"
+    },
+    {
+      "name": "empty auth in a sql manifest is ignored",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "auth": {}
+      }
+    },
+    {
+      "name": "health in a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "health": {
+          "path": "/"
+        }
+      },
+      "error": "health is only used by http manifests: remove it from this sql manifest"
+    },
+    {
+      "name": "sql references params, fields and the time range",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT * FROM t WHERE $__timeFilter(ts) AND host = ${host} AND s = ${config.schema} AND ts > ${__from:ms}",
+            "params": [
+              {
+                "key": "host"
+              }
+            ]
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": "schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sql with an unknown reference",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT * FROM t WHERE host = ${host}"
+          }
+        ]
+      },
+      "error": "query \"a\": sql: unknown reference ${host}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "sql must be a string",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": 1
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/sql: must be string"
+    },
+    {
+      "name": "driver must be a string",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": 1,
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /driver: must be string"
     }
   ]
 }

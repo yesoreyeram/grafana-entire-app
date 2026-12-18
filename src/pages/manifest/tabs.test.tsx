@@ -5,6 +5,7 @@ import { Manifest } from '../../shared/manifest';
 import { Connection, RegistryEntry } from '../../shared/registry';
 import { ConnectionsTab } from './ConnectionsTab';
 import { HistoryTab } from './HistoryTab';
+import { PreviewTab } from './PreviewTab';
 import { TestTab } from './TestTab';
 
 const manifest: Manifest = { name: 'demo', queries: [{ id: 'items', request: { path: '/items' } }] };
@@ -65,5 +66,24 @@ describe('TestTab without connections (UI-FR-11)', () => {
     render(<TestTab {...props} />);
     expect(screen.queryByRole('button', { name: /new connection/i })).not.toBeInTheDocument();
     expect(screen.getByText(/ask an administrator/i)).toBeInTheDocument();
+  });
+});
+
+describe('PreviewTab query summary', () => {
+  it('shows the method and path of an http query', () => {
+    render(<PreviewTab manifest={manifest} />);
+    expect(screen.getByText('GET /items')).toBeInTheDocument();
+  });
+
+  it('shows the statement of a sql query (SQL-FR-01)', () => {
+    const sql: Manifest = {
+      schemaVersion: 1,
+      kind: 'sql',
+      driver: 'postgres',
+      name: 'db',
+      queries: [{ id: 'q', sql: 'SELECT 1' }],
+    };
+    render(<PreviewTab manifest={sql} />);
+    expect(screen.getByText('SELECT 1')).toBeInTheDocument();
   });
 });

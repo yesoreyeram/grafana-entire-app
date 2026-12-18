@@ -16,7 +16,10 @@ type Manifest struct {
 	// are the same version) and the schema requires a whole number.
 	Version *float64 `json:"schemaVersion,omitempty"`
 	// Kind selects the runtime: http or sql (MAN-FR-15).
-	Kind        string      `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	// Driver is the database a sql manifest talks to (SQL-FR-01); http
+	// manifests have none.
+	Driver      string      `json:"driver,omitempty"`
 	Name        string      `json:"name"`
 	Description string      `json:"description,omitempty"`
 	URL         *URL        `json:"url,omitempty"`
@@ -84,13 +87,24 @@ type Input struct {
 	Required bool `json:"required,omitempty"`
 }
 
-// QueryType is one operation offered in the query builder.
+// QueryType is one operation offered in the query builder. An http query
+// describes a Request; a sql query a SQL statement template (SQL-FR-01).
 type QueryType struct {
-	ID      string  `json:"id"`
-	Label   string  `json:"label,omitempty"`
-	Params  []Input `json:"params,omitempty"`
-	Request Request `json:"request"`
-	Frame   Frame   `json:"frame,omitempty"`
+	ID      string   `json:"id"`
+	Label   string   `json:"label,omitempty"`
+	Params  []Input  `json:"params,omitempty"`
+	Request *Request `json:"request,omitempty"`
+	SQL     string   `json:"sql,omitempty"`
+	Frame   Frame    `json:"frame,omitempty"`
+}
+
+// HTTPRequest returns the query's request template. An http query without one
+// calls the base URL with GET.
+func (q *QueryType) HTTPRequest() *Request {
+	if q.Request == nil {
+		return &Request{}
+	}
+	return q.Request
 }
 
 // Request is an HTTP request template. Strings may contain ${param},
@@ -160,6 +174,7 @@ func (m *Manifest) validateRules() error {
 		m.migrate,
 		m.validateFormat,
 		m.validateQueryIDs,
+		m.validateKind,
 		m.validateURL,
 		m.validateRequests,
 		m.validateAuth,

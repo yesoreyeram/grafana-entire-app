@@ -109,7 +109,7 @@ func (m *Manifest) validateRequests() error {
 	}
 	for i := range m.Queries {
 		q := &m.Queries[i]
-		if err := validateRequest(fmt.Sprintf("query %s", quote(q.ID)), &q.Request); err != nil {
+		if err := validateRequest(fmt.Sprintf("query %s", quote(q.ID)), q.HTTPRequest()); err != nil {
 			return err
 		}
 	}

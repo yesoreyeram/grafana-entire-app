@@ -264,7 +264,7 @@ func TestQueryErrorsAreRedacted(t *testing.T) {
 }
 
 func TestRuntimeIsSelectedByKind(t *testing.T) {
-	sqlManifest := `{"schemaVersion":1,"kind":"sql","name":"demo","health":{"path":"/"},"queries":[{"id":"q","request":{"path":"/"}}]}`
+	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
 	ds := newDS(t, "http://127.0.0.1:1", map[string]any{}, nil)
 	ds.source = staticSource{mustManifest(t, sqlManifest)}
 

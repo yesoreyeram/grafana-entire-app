@@ -43,7 +43,10 @@ export interface ManifestQuery {
   id: string;
   label?: string;
   params?: ManifestInput[];
-  request: ManifestRequest;
+  /** The HTTP call of an http query; without one, the query calls the base URL with GET. */
+  request?: ManifestRequest;
+  /** The statement template of a sql query (SQL-FR-01). */
+  sql?: string;
   frame?: { rows?: string; fields?: ManifestField[] };
 }
 
@@ -74,10 +77,16 @@ export interface ManifestURL {
 /** The runtime a manifest runs on (MAN-FR-15). */
 export type ManifestKind = 'http' | 'sql';
 
+/** The database a sql manifest talks to (SQL-FR-01); mirrors drivers in pkg/manifest/kind_rules.go. */
+export type SqlDriver = 'postgres' | 'mysql' | 'mssql' | 'clickhouse';
+export const SQL_DRIVERS: SqlDriver[] = ['postgres', 'mysql', 'mssql', 'clickhouse'];
+
 export interface Manifest {
   /** Format version (MAN-FR-16); manifests without one are migrated to SCHEMA_VERSION. */
   schemaVersion?: number;
   kind?: ManifestKind;
+  /** Required when kind is sql; not used by http manifests. */
+  driver?: SqlDriver;
   name: string;
   description?: string;
   url?: ManifestURL;
@@ -344,6 +353,14 @@ function checkURLReferences(manifest: Manifest, fields: Set<string>): string | u
   }
 }
 
+/** A query's request and SQL, in the order validateReferences in pkg/manifest/reference_rules.go checks them. */
+function validateQueryReferences(q: ManifestQuery, scope: ReferenceScope): string | undefined {
+  return (
+    checkRequestReferences(`query ${quote(q.id)}: request`, q.request, scope) ??
+    checkReferences(`query ${quote(q.id)}: sql`, q.sql, scope)
+  );
+}
+
 const keySet = (inputs: ManifestInput[] | undefined) => new Set((inputs ?? []).map((i) => i.key));
 
 /**
@@ -356,13 +373,7 @@ export function validateReferences(manifest: Manifest): string | undefined {
     checkURLReferences(manifest, fields) ??
     checkRequestReferences('health', manifest.health, { fields, builtins: true }) ??
     manifest.queries
-      .map((q) =>
-        checkRequestReferences(`query ${quote(q.id)}: request`, q.request, {
-          fields,
-          params: keySet(q.params),
-          builtins: true,
-        })
-      )
+      .map((q) => validateQueryReferences(q, { fields, params: keySet(q.params), builtins: true }))
       .find(Boolean)
   );
 }
@@ -437,6 +448,59 @@ export function validateQueryIds(manifest: Manifest): string | undefined {
   return dupe === undefined ? undefined : `query id ${quote(dupe)} is used twice`;
 }
 
+const DRIVER_CHOICES = 'postgres, mysql, mssql or clickhouse';
+
+/** An http manifest has no driver and no SQL, as validateHTTPShape in pkg/manifest/kind_rules.go. */
+function validateHttpShape(manifest: Manifest): string | undefined {
+  if (manifest.driver) {
+    return 'driver is only used by sql manifests: remove it or set kind to sql';
+  }
+  const q = manifest.queries.find((query) => query.sql);
+  return q ? `query ${quote(q.id)}: sql is only used by sql manifests: describe the call in request` : undefined;
+}
+
+/** A sql manifest names a known driver and has no url, auth or health (an empty auth counts as absent). */
+function validateSqlParts(manifest: Manifest): string | undefined {
+  if (!manifest.driver) {
+    return `driver is required when kind is sql: use ${DRIVER_CHOICES}`;
+  }
+  if (!SQL_DRIVERS.includes(manifest.driver)) {
+    return `driver must be ${DRIVER_CHOICES}, not ${quote(manifest.driver)}`;
+  }
+  const auth = manifest.auth;
+  const present: Array<[string, boolean]> = [
+    ['url', manifest.url !== undefined],
+    ['auth', (auth?.types ?? []).length > 0 || !!auth?.apiKey?.in || !!auth?.apiKey?.name],
+    ['health', manifest.health !== undefined],
+  ];
+  const part = present.find(([, isSet]) => isSet);
+  return part ? `${part[0]} is only used by http manifests: remove it from this sql manifest` : undefined;
+}
+
+/** Every query of a sql manifest has a statement and no request, as validateSQLShape in pkg/manifest/kind_rules.go. */
+function validateSqlQueries(manifest: Manifest): string | undefined {
+  for (const q of manifest.queries) {
+    if (q.request !== undefined) {
+      return `query ${quote(q.id)}: request is only used by http manifests: write the statement in sql`;
+    }
+    if (isBlank(q.sql)) {
+      return `query ${quote(q.id)} needs sql: the statement it runs`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The manifest only uses the parts of the format its kind runs (MAN-FR-15, SQL-FR-01), as validateKind in
+ * pkg/manifest/kind_rules.go. A manifest without a kind predates versioning and is an HTTP manifest.
+ */
+export function validateKind(manifest: Manifest): string | undefined {
+  if (manifest.kind === 'sql') {
+    return validateSqlParts(manifest) ?? validateSqlQueries(manifest);
+  }
+  return validateHttpShape(manifest);
+}
+
 /** The base URL source (MAN-FR-02), as validateURL in pkg/manifest/manifest.go. */
 export function validateUrl(manifest: Manifest): string | undefined {
   const t = urlType(manifest);
@@ -461,6 +525,7 @@ function validateRules(manifest: Manifest): string | undefined {
   return (
     validateFormat(manifest) ??
     validateQueryIds(manifest) ??
+    validateKind(manifest) ??
     validateUrl(manifest) ??
     validateRequests(manifest) ??
     validateAuth(manifest.auth) ??
@@ -546,6 +611,9 @@ export function compareManifests(
     if (JSON.stringify(pq.request) !== JSON.stringify(nq.request)) {
       changes.push(`Query "${id}": request changed`);
     }
+    if (pq.sql !== nq.sql) {
+      changes.push(`Query "${id}": SQL changed`);
+    }
   }
   for (const id of nextQueries.keys()) {
     if (!prevQueries.has(id)) {
@@ -578,6 +646,11 @@ export function compareManifests(
   if (urlType(prev) !== urlType(next) || prev.url?.value !== next.url?.value) {
     (urlType(prev) !== urlType(next) ? breaking : changes).push(
       `Base URL changed (${urlType(prev)} → ${urlType(next)}${next.url?.value ? `: ${next.url.value}` : ''})`
+    );
+  }
+  if (prev.driver !== next.driver) {
+    breaking.push(
+      `Driver changed (${prev.driver ?? 'none'} → ${next.driver ?? 'none'}): connections point at a database of another kind`
     );
   }
   if (prev.description !== next.description) {

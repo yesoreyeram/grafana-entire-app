@@ -22,6 +22,11 @@
       "enum": ["http", "sql"],
       "description": "The runtime that runs the queries. Required when schemaVersion is set."
     },
+    "driver": {
+      "type": "string",
+      "enum": ["postgres", "mysql", "mssql", "clickhouse"],
+      "description": "The database a sql manifest talks to. Required when kind is sql; not used by http manifests."
+    },
     "name": {
       "type": "string",
       "description": "Unique, immutable name: lowercase letters, digits and dashes, set when the manifest is created."
@@ -260,7 +265,13 @@
           }
         },
         "request": {
-          "$ref": "#/definitions/request"
+          "$ref": "#/definitions/request",
+          "description": "The HTTP call of an http query."
+        },
+        "sql": {
+          "type": "string",
+          "description": "The statement of a sql query. ${param}, ${config.key} and the time range become bound parameters; $__timeFilter(col), $__timeFrom(), $__timeTo() and $__timeGroup(col, 5m) expand per driver.",
+          "examples": ["SELECT time, value FROM metrics WHERE $__timeFilter(time) AND host = ${host}"]
         },
         "frame": {
           "$ref": "#/definitions/frame"

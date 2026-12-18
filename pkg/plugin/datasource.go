@@ -160,7 +160,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	}
 	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
 
-	req, err := buildRequest(ctx, m, &qt.Request, v)
+	req, err := buildRequest(ctx, m, qt.HTTPRequest(), v)
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 	}

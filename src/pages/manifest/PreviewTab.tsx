@@ -10,8 +10,24 @@ import {
   Select,
   Stack,
 } from '@grafana/ui';
-import { AUTH_LABELS, AuthType, Manifest, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
+import {
+  AUTH_LABELS,
+  AuthType,
+  Manifest,
+  ManifestInput,
+  ManifestQuery,
+  resolveBaseUrl,
+  urlType,
+} from '../../shared/manifest';
 import { URL_TYPE_LABEL, usePageStyles } from '../../components/shared';
+
+/** What a query runs, in one line: its statement for sql, its method and path for http. */
+function querySummary(query: ManifestQuery): string {
+  if (query.sql !== undefined) {
+    return query.sql;
+  }
+  return `${query.request?.method ?? 'GET'} ${query.request?.path ?? ''}`;
+}
 
 /** Shows the connection settings form and the query builder this manifest generates. */
 export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: string }) {
@@ -101,9 +117,7 @@ export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: s
           ))}
           {(query.params ?? []).length === 0 && <p className={s.muted}>This query has no parameters.</p>}
           <div className={s.muted}>
-            <span className={s.mono}>
-              {query.request.method ?? 'GET'} {query.request.path}
-            </span>
+            <span className={s.mono}>{querySummary(query)}</span>
           </div>
         </Stack>
       </div>

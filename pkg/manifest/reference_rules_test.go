@@ -34,7 +34,7 @@ func TestValidateReferences(t *testing.T) {
 			Queries: []QueryType{{
 				ID:     "q",
 				Params: []Input{{Key: "id"}},
-				Request: Request{
+				Request: &Request{
 					Path:    "/items/${id}",
 					Query:   map[string]string{"from": "${__from}", "to": "${__to:ms}", "r": "${config.region}"},
 					Headers: map[string]string{"X-Region": "${config.region}"},
@@ -55,7 +55,7 @@ func TestValidateReferences(t *testing.T) {
 		{"undeclared param in body", func(m *Manifest) { m.Queries[0].Request.Body = "${x}" }, `request.body: unknown reference ${x}`},
 		{"unknown built-in", func(m *Manifest) { m.Queries[0].Request.Path = "/${__now}" }, "unknown reference ${__now}"},
 		{"param of another query", func(m *Manifest) {
-			m.Queries = append(m.Queries, QueryType{ID: "r", Request: Request{Path: "/r/${id}"}})
+			m.Queries = append(m.Queries, QueryType{ID: "r", Request: &Request{Path: "/r/${id}"}})
 		}, `query "r": request.path: unknown reference ${id}`},
 		{"first error in key order", func(m *Manifest) {
 			m.Queries[0].Request.Query = map[string]string{"b": "${b}", "a": "${a}"}
