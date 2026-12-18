@@ -5,6 +5,7 @@ import { Alert, Button, EmptyState, Field, Input, RadioButtonGroup, Select, Stac
 import { Manifest } from '../../shared/manifest';
 import { Connection, DATASOURCE_TYPE } from '../../shared/registry';
 import { usePageStyles } from '../../components/shared';
+import { RequestDetails, RequestSummary, ResponseSummary } from './RequestDetails';
 
 interface Props {
   name: string;
@@ -19,8 +20,22 @@ interface Props {
 }
 
 interface FrameJSON {
-  schema?: { fields: Array<{ name: string }>; meta?: { executedQueryString?: string } };
+  schema?: {
+    fields: Array<{ name: string }>;
+    meta?: { executedQueryString?: string; custom?: { request?: RequestSummary; response?: ResponseSummary } };
+  };
   data?: { values: unknown[][] };
+}
+
+interface QueryResult {
+  frames?: FrameJSON[];
+  error?: string;
+}
+
+interface RunResult {
+  frame?: FrameJSON;
+  error?: string;
+  ms?: number;
 }
 
 /** Runs a query through a real connection, against the published manifest or the saved draft. */
@@ -31,7 +46,7 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
   const [queryId, setQueryId] = useState<string>();
   const [params, setParams] = useState<Record<string, string>>({});
   const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<{ frame?: FrameJSON; error?: string; ms?: number }>();
+  const [result, setResult] = useState<RunResult>();
 
   if (connections.length === 0) {
     return (
@@ -70,7 +85,7 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
     }
     try {
       const res = await lastValueFrom(
-        getBackendSrv().fetch<{ results: Record<string, { frames?: FrameJSON[]; error?: string }> }>({
+        getBackendSrv().fetch<{ results: Record<string, QueryResult> }>({
           url: '/api/ds/query',
           method: 'POST',
           showErrorAlert: false,
@@ -92,13 +107,23 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
       const a = res.data.results.A;
       setResult({ frame: a.frames?.[0], error: a.error, ms: Math.round(performance.now() - started) });
     } catch (e) {
-      const err = e as { data?: { results?: Record<string, { error?: string }>; message?: string } };
-      setResult({ error: err.data?.results?.A?.error ?? err.data?.message ?? String(e) });
+      // Grafana answers a failed query with an HTTP error whose body still holds the
+      // result, including the frame that describes the request that was sent.
+      const err = e as { data?: { results?: Record<string, QueryResult>; message?: string } };
+      const a = err.data?.results?.A;
+      setResult({
+        frame: a?.frames?.[0],
+        error: a?.error ?? err.data?.message ?? String(e),
+        ms: Math.round(performance.now() - started),
+      });
     } finally {
       setRunning(false);
     }
   };
 
+  const meta = result?.frame?.schema?.meta;
+  const sent = meta?.custom?.request;
+  const received = meta?.custom?.response;
   const fields = result?.frame?.schema?.fields ?? [];
   const cols = result?.frame?.data?.values ?? [];
   const rowCount = cols[0]?.length ?? 0;
@@ -166,15 +191,27 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
         )}
       </div>
 
-      {result?.error && <Alert title="Query failed">{result.error}</Alert>}
+      {result?.error && (
+        <Alert title="Query failed" severity="error">
+          {result.error}
+        </Alert>
+      )}
+      {sent && result?.error && (
+        <div className={s.panel}>
+          <RequestDetails request={sent} response={received} totalMs={result.ms} />
+        </div>
+      )}
       {result && !result.error && (
         <div className={s.panel}>
-          <Stack justifyContent="space-between" wrap="wrap">
-            <span className={s.mono}>{result.frame?.schema?.meta?.executedQueryString}</span>
-            <span className={s.muted}>
-              {rowCount} row{rowCount === 1 ? '' : 's'} · {result.ms} ms
-            </span>
-          </Stack>
+          {sent ? (
+            <RequestDetails request={sent} response={received} totalMs={result.ms} />
+          ) : (
+            <span className={s.mono}>{meta?.executedQueryString}</span>
+          )}
+          <div className={s.muted}>
+            {rowCount} row{rowCount === 1 ? '' : 's'}
+            {!sent && ` · ${result.ms} ms`}
+          </div>
           <div style={{ overflowX: 'auto', marginTop: 8 }}>
             <table className={s.table}>
               <thead>

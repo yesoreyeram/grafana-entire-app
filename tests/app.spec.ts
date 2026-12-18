@@ -113,3 +113,23 @@ test.describe('Deleting a manifest in use (REG-FR-06)', () => {
     await expect(dialog).toBeHidden();
   });
 });
+
+test.describe('Test tab request view (UI-FR-06)', () => {
+  test('shows the redacted request whether or not the upstream answers', async ({ page }) => {
+    await page.goto(`${APP}/manifests/httpbin`);
+    await page.getByRole('tab', { name: /Test/ }).click();
+    // The Connection picker is the first combobox on the tab.
+    await page.getByRole('main').getByRole('combobox').first().click();
+    await page.getByRole('option', { name: 'httpbin (basic auth)' }).click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+
+    const request = page.getByTestId('test-request');
+    await expect(request).toContainText('GET https://httpbin.org/basic-auth/user/***');
+    await expect(request).toContainText(/Upstream .* ms/);
+
+    await request.getByText('Request details').click();
+    const headers = request.getByRole('table', { name: 'Request headers' });
+    await expect(headers.getByRole('row', { name: /Authorization/ })).toContainText('***');
+    await expect(page.getByRole('main')).not.toContainText('passwd');
+  });
+});

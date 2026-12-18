@@ -28,7 +28,9 @@ per API.
 
 **Live manifests.** A connection stores only the manifest **name** and always runs the currently
 published manifest. There is no version pinning. Editing saves a **draft**, which you can run in
-the **Test** tab without affecting connections. **Publish** compares the draft with the published
+the **Test** tab without affecting connections; each run shows the table, the request that was sent
+(credentials and secret values as `***`), the upstream status and the time spent upstream and in
+total, also when the request fails. **Publish** compares the draft with the published
 manifest and asks for confirmation when a change would break existing panels or alerts (a removed
 query, column or connection field). Older revisions are kept in **History** and can be restored.
 Leaving the editor with unsaved changes asks whether to save a draft, discard the changes or keep

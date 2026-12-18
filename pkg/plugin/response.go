@@ -23,24 +23,34 @@ const maxErrorBodyChars = 200
 // errResponseTooLarge marks a response that exceeds maxResponseBytes.
 var errResponseTooLarge = errors.New("response is too large")
 
+// upstreamResponse is what doJSON read: the decoded body, the status code (0
+// when no response arrived) and the body size in bytes.
+type upstreamResponse struct {
+	body   any
+	status int
+	bytes  int
+}
+
 // doJSON sends the request and decodes a JSON response of at most limit bytes.
-// An empty body decodes to nil.
-func doJSON(client *http.Client, req *http.Request, limit int64) (any, error) {
+// An empty body decodes to nil. The status and size are set whenever a
+// response arrived, also when it is an error.
+func doJSON(client *http.Client, req *http.Request, limit int64) (upstreamResponse, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return upstreamResponse{}, err
 	}
 	defer resp.Body.Close()
+	out := upstreamResponse{status: resp.StatusCode}
 	b, err := readBody(resp.Body, limit)
 	if err != nil {
-		return nil, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
+		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
 	}
+	out.bytes = len(b)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b))
+		return out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b))
 	}
-	out, err := decodeJSON(b, resp.Header.Get("Content-Type"))
-	if err != nil {
-		return nil, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
+	if out.body, err = decodeJSON(b, resp.Header.Get("Content-Type")); err != nil {
+		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
 	}
 	return out, nil
 }

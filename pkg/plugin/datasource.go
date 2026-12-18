@@ -163,23 +163,34 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 	}
-	body, err := doJSON(d.client, req, d.responseLimit)
+	ex := exchange{request: summarizeRequest(req, credentialsOf(m), d.redact)}
+	started := time.Now()
+	res, err := doJSON(d.client, req, d.responseLimit)
+	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
+	meta := ex.meta(m.Name, qm.Draft)
 	if netguard.IsBlocked(err) {
-		return backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error()))
+		return withMeta(backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
 	}
 	if err != nil {
-		return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, d.redact(err.Error()))
+		return withMeta(backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, d.redact(err.Error())), q.RefID, meta)
 	}
-	frame, err := toFrame(qt.ID, qt.Frame, body)
+	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		return withMeta(backend.ErrDataResponse(backend.StatusBadRequest, err.Error()), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
-	frame.SetMeta(&data.FrameMeta{
-		ExecutedQueryString: req.Method + " " + d.redact(req.URL.String()),
-		Custom:              map[string]any{"manifest": m.Name, "draft": qm.Draft},
-	})
+	frame.SetMeta(meta)
 	return backend.DataResponse{Frames: data.Frames{frame}}
+}
+
+// withMeta adds an empty frame carrying the request summary to a failed
+// response, so the Test tab and the query inspector show what was sent.
+func withMeta(res backend.DataResponse, refID string, meta *data.FrameMeta) backend.DataResponse {
+	frame := data.NewFrame("")
+	frame.RefID = refID
+	frame.SetMeta(meta)
+	res.Frames = data.Frames{frame}
+	return res
 }
 
 // secrets lists this connection's credential values: API key, token, password

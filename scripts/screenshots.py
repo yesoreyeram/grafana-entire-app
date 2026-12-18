@@ -127,9 +127,14 @@ def main():
         page.get_by_role("tab", name="Test").click()
         settle(page, "Run against")
         page.get_by_role("button", name="Run").click()
-        page.get_by_text("rows ·").first.wait_for(timeout=30000)
+        request = page.get_by_test_id("test-request")
+        request.wait_for(timeout=30000)
         page.wait_for_timeout(800)
         shot(page, "04-manifest-test")
+
+        request.get_by_text("Request details").click()
+        page.wait_for_timeout(500)
+        shot(page, "21-manifest-test-request")
 
         page.get_by_role("tab", name="Connections").click()
         settle(page, "Configure")
