@@ -20,17 +20,34 @@ excluded: it reads files on the Grafana server.
 
 ## Functional requirements
 
-| ID        | Requirement                                                                                                                     | Priority | Status |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------- | -------- | ------ |
-| SQL-FR-01 | Manifest `kind: sql` with `driver` (`postgres`, `mysql`, `mssql`, `clickhouse`).                                                | P0       | Todo   |
-| SQL-FR-02 | Connection fields: host, port, database, username, password (secret), TLS mode, CA/client cert (secret).                        | P0       | Todo   |
-| SQL-FR-03 | Query templates use **bound parameters** only (`${param}` becomes a driver placeholder); no string interpolation of values.     | P0       | Todo   |
-| SQL-FR-04 | Identifiers (table, column) can only come from a param of type `identifier` validated against an allow-list or the live schema. | P1       | Todo   |
-| SQL-FR-05 | Time macros: `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, interval)` per dialect.                   | P0       | Todo   |
-| SQL-FR-06 | Results become frames with types from column metadata; wide/long time series conversion.                                        | P0       | Todo   |
-| SQL-FR-07 | Health check runs `SELECT 1` and reports server version.                                                                        | P0       | Todo   |
-| SQL-FR-08 | Schema browser for the query editor (schemas, tables, columns) via resource calls.                                              | P1       | Todo   |
-| SQL-FR-09 | Sample manifests for each driver, provisioned in dev with Docker databases.                                                     | P0       | Todo   |
+| ID        | Requirement                                                                                                                                    | Priority | Status                                                                                 |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------- |
+| SQL-FR-01 | Manifest `kind: sql` with `driver` (`postgres`, `mysql`, `mssql`, `clickhouse`).                                                               | P0       | Todo                                                                                   |
+| SQL-FR-02 | Connection fields: host, port, database, username, password (secret), TLS mode, CA/client cert (secret).                                       | P0       | Todo                                                                                   |
+| SQL-FR-03 | Query templates use **bound parameters** only (`${param}` becomes a driver placeholder); no string interpolation of values.                    | P0       | Partial (compiler in `pkg/sqltemplate`, #36; runs once the SQL runtime lands)          |
+| SQL-FR-04 | Identifiers (table, column) can only come from a param of type `identifier` validated against an allow-list or the live schema.                | P1       | Todo                                                                                   |
+| SQL-FR-05 | Time macros: `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, interval)` per dialect.                                  | P0       | Partial (all four dialects in `pkg/sqltemplate`, #36; runs once the SQL runtime lands) |
+| SQL-FR-06 | Results become frames with types from column metadata; wide/long time series conversion.                                                       | P0       | Todo                                                                                   |
+| SQL-FR-07 | Health check runs `SELECT 1` and reports server version.                                                                                       | P0       | Todo                                                                                   |
+| SQL-FR-08 | Schema browser for the query editor (schemas, tables, columns) via resource calls.                                                             | P1       | Todo                                                                                   |
+| SQL-FR-09 | Sample manifests for each driver, provisioned in dev with Docker databases.                                                                    | P0       | Todo                                                                                   |
+| SQL-FR-10 | `executedQueryString` shows the compiled SQL with its placeholders and the bound values, with the values of secret connection fields redacted. | P1       | Todo                                                                                   |
+
+## Query templates
+
+A query's SQL is a template compiled per dialect by `pkg/sqltemplate` (SQL-FR-03, SQL-FR-05):
+
+- `${param}`, `${config.key}`, `${__from}`, `${__to}`, `${__from:ms}` and `${__to:ms}` each become a
+  driver placeholder (`$1` PostgreSQL, `?` MySQL and ClickHouse, `@p1` SQL Server) and their values
+  are bound, never written into the SQL. A multi-value param becomes one placeholder per value, so
+  `id IN (${ids})` works; an empty list binds a single `NULL`.
+- References inside quotes (`'${x}'`) are rejected: write them without quotes. Driver placeholders
+  typed into a template (`$1`, `?`, `@p1`) are rejected, because they would shift the numbering.
+  Text inside string literals, quoted identifiers, dollar quotes and comments is left as it is.
+- Macros: `$__timeFilter(col)` becomes `col BETWEEN <from> AND <to>` with both bounds bound;
+  `$__timeFrom()` and `$__timeTo()` bind one bound; `$__timeGroup(col, 5m)` floors `col` to buckets
+  of whole seconds (`ms`, `s`, `m`, `h`, `d`, `w`, or `$__interval`). A macro's column must be a
+  plain or quoted, optionally qualified, column name.
 
 ## Non-functional requirements
 
