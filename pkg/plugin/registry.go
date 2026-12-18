@@ -3,12 +3,14 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/config"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
@@ -20,6 +22,20 @@ const AppID = "yesoreyeram-entire-app"
 // is read again. Manifests are live (not versioned), so edits reach every
 // connection within this window.
 const cacheTTL = 30 * time.Second
+
+// staleTTL bounds how long the last good copy of a published manifest is
+// served while the registry can't be read (REG-NFR-03). Past it, queries fail
+// rather than run a definition that may have been changed or withdrawn.
+const staleTTL = 10 * time.Minute
+
+// retryBackoff spaces out registry reads while serving a stale copy, so an
+// unreachable Grafana API doesn't add its timeout to every query.
+const retryBackoff = 10 * time.Second
+
+// warnLogger is the part of the SDK logger the registry needs.
+type warnLogger interface {
+	Warn(msg string, args ...any)
+}
 
 // ManifestSource resolves a manifest by name: the published definition, or
 // the unpublished draft when testing from the manifest editor.
@@ -64,20 +80,27 @@ type registryDoc struct {
 
 type cached struct {
 	m       *manifest.Manifest
-	fetched time.Time
+	fetched time.Time // when the registry was last read successfully for this manifest
+	retryAt time.Time // no registry read before this time while serving a stale copy
 }
 
 // grafanaRegistry reads the registry from the app's settings through the Grafana
 // API, using the service account Grafana creates for this plugin (plugin.json "iam").
 type grafanaRegistry struct {
 	client *http.Client
+	logger warnLogger
 	mu     sync.Mutex
 	cache  map[string]cached
 	now    func() time.Time
 }
 
 func newGrafanaRegistry() *grafanaRegistry {
-	return &grafanaRegistry{client: &http.Client{Timeout: 10 * time.Second}, cache: map[string]cached{}, now: time.Now}
+	return &grafanaRegistry{
+		client: &http.Client{Timeout: 10 * time.Second},
+		logger: log.DefaultLogger,
+		cache:  map[string]cached{},
+		now:    time.Now,
+	}
 }
 
 func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) (*manifest.Manifest, error) {
@@ -85,18 +108,54 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) 
 	if err != nil {
 		return nil, err
 	}
-	if !draft {
-		r.mu.Lock()
-		c, ok := r.cache[name]
-		r.mu.Unlock()
-		if ok && r.now().Sub(c.fetched) < cacheTTL {
-			return c.m, nil
-		}
+	if draft {
+		return r.resolveFresh(ctx, name, true)
 	}
+	r.mu.Lock()
+	c, ok := r.cache[name]
+	r.mu.Unlock()
+	now := r.now()
+	if ok && (now.Sub(c.fetched) < cacheTTL || (now.Before(c.retryAt) && now.Sub(c.fetched) < staleTTL)) {
+		return c.m, nil
+	}
+	m, err := r.resolveFresh(ctx, name, false)
+	if err == nil {
+		r.store(name, cached{m: m, fetched: now})
+		return m, nil
+	}
+	if ok && isReadFailure(err) && now.Sub(c.fetched) < staleTTL {
+		r.logger.Warn("Manifest registry unreadable; serving the last good copy",
+			"manifest", name, "ageSeconds", int(now.Sub(c.fetched).Seconds()), "error", err.Error())
+		r.store(name, cached{m: c.m, fetched: c.fetched, retryAt: now.Add(retryBackoff)})
+		return c.m, nil
+	}
+	return nil, err
+}
 
+func (r *grafanaRegistry) store(name string, c cached) {
+	r.mu.Lock()
+	r.cache[name] = c
+	r.mu.Unlock()
+}
+
+// registryReadError marks a failure to read the registry itself, as opposed to
+// a registry that was read but has no usable manifest under the name. Only
+// read failures fall back to the last good copy.
+type registryReadError struct{ err error }
+
+func (e *registryReadError) Error() string { return e.err.Error() }
+func (e *registryReadError) Unwrap() error { return e.err }
+
+func isReadFailure(err error) bool {
+	var re *registryReadError
+	return errors.As(err, &re)
+}
+
+// resolveFresh reads the registry and parses the named manifest, without the cache.
+func (r *grafanaRegistry) resolveFresh(ctx context.Context, name string, draft bool) (*manifest.Manifest, error) {
 	doc, err := r.fetch(ctx)
 	if err != nil {
-		return nil, err
+		return nil, &registryReadError{err: err}
 	}
 	entry, ok := doc.JSONData.Registry.Manifests[name]
 	if !ok {
@@ -119,11 +178,6 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) 
 	}
 	if m.Name == "" {
 		m.Name = name
-	}
-	if !draft {
-		r.mu.Lock()
-		r.cache[name] = cached{m: m, fetched: r.now()}
-		r.mu.Unlock()
 	}
 	return m, nil
 }
