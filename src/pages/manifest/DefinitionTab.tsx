@@ -11,10 +11,12 @@ interface Props {
   diff?: { breaking: string[]; changes: string[] };
   isNew: boolean;
   dirty: boolean;
+  /** Users who can't edit manifests see the definition without being able to change it. */
+  readOnly?: boolean;
 }
 
 /** JSON editor with live validation and a summary of changes against the published manifest. */
-export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew }: Props) {
+export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, readOnly = false }: Props) {
   const s = usePageStyles();
   const [help, setHelp] = React.useState(false);
   return (
@@ -25,6 +27,7 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew }:
         value={text}
         showLineNumbers
         showMiniMap={false}
+        readOnly={readOnly}
         onChange={(value) => onEditing?.(value !== text)}
         onBlur={onChange}
         onSave={onChange}

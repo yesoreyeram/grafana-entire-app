@@ -25,6 +25,7 @@ import {
 } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
 import { useUnsavedChangesGuard } from '../shared/useUnsavedChangesGuard';
+import { READ_ONLY_MESSAGE, READ_ONLY_TITLE, usePermissions } from '../shared/permissions';
 import { NewConnectionModal, StatusBadges, timeAgo, usePageStyles } from '../components/shared';
 import { DefinitionTab } from './manifest/DefinitionTab';
 import { PreviewTab } from './manifest/PreviewTab';
@@ -64,6 +65,7 @@ function ManifestPage() {
   const isNew = routeName === 'new';
   const { registry, connections, loading, reload } = useRegistry();
   const entry = isNew ? undefined : registry?.manifests[routeName];
+  const { canEditManifests, canCreateConnections } = usePermissions();
 
   const [text, setText] = useState<string>();
   // True while the code editor holds typed text it has not yet reported (it reports on blur).
@@ -77,11 +79,20 @@ function ManifestPage() {
   const [creatingConnection, setCreatingConnection] = useState(false);
 
   const savedManifest = entry?.draft?.manifest ?? entry?.current?.manifest;
-  const unsaved = hasUnsavedChanges({ isNew, newName, text, editing, saved: savedManifest });
+  const unsaved = canEditManifests && hasUnsavedChanges({ isNew, newName, text, editing, saved: savedManifest });
   const guard = useUnsavedChangesGuard(unsaved);
 
   if (loading && !registry) {
     return <LoadingPlaceholder text="Loading manifest" />;
+  }
+  if (isNew && !canEditManifests) {
+    return (
+      <PluginPage pageNav={{ text: 'New manifest' }}>
+        <Alert severity="info" title={READ_ONLY_TITLE}>
+          {READ_ONLY_MESSAGE}
+        </Alert>
+      </PluginPage>
+    );
   }
   if (!isNew && registry && !entry) {
     return (
@@ -134,6 +145,7 @@ function ManifestPage() {
   };
 
   const user = config.bootData.user.login;
+  const newConnection = canCreateConnections ? () => setCreatingConnection(true) : undefined;
   const onSaveDraft = () =>
     run(async () => {
       await saveDraft(name, draft!, user);
@@ -156,34 +168,36 @@ function ManifestPage() {
     <PluginPage
       pageNav={{ text: isNew ? 'New manifest' : name, subTitle: isNew ? undefined : saved?.description }}
       actions={
-        <Stack gap={1}>
-          {!isNew && entry?.draft && (
+        canEditManifests && (
+          <Stack gap={1}>
+            {!isNew && entry?.draft && (
+              <Button
+                variant="secondary"
+                fill="outline"
+                icon="history"
+                disabled={busy}
+                onClick={() => run(() => discardDraft(name), 'Draft discarded.')}
+              >
+                Discard draft
+              </Button>
+            )}
             <Button
               variant="secondary"
-              fill="outline"
-              icon="history"
-              disabled={busy}
-              onClick={() => run(() => discardDraft(name), 'Draft discarded.')}
+              icon="save"
+              disabled={busy || invalid || (!dirty && !isNew)}
+              onClick={onSaveDraft}
             >
-              Discard draft
+              Save draft
             </Button>
-          )}
-          <Button
-            variant="secondary"
-            icon="save"
-            disabled={busy || invalid || (!dirty && !isNew)}
-            onClick={onSaveDraft}
-          >
-            Save draft
-          </Button>
-          <Button
-            icon="upload"
-            disabled={busy || invalid || unchangedFromPublished}
-            onClick={() => (diff?.breaking.length ? setConfirmPublish(true) : doPublish())}
-          >
-            Publish
-          </Button>
-        </Stack>
+            <Button
+              icon="upload"
+              disabled={busy || invalid || unchangedFromPublished}
+              onClick={() => (diff?.breaking.length ? setConfirmPublish(true) : doPublish())}
+            >
+              Publish
+            </Button>
+          </Stack>
+        )
       }
     >
       <Stack direction="column" gap={2}>
@@ -214,6 +228,11 @@ function ManifestPage() {
           </Stack>
         )}
 
+        {!canEditManifests && (
+          <Alert severity="info" title={READ_ONLY_TITLE}>
+            {READ_ONLY_MESSAGE}
+          </Alert>
+        )}
         {message && <Alert severity={message.severity} title={message.text} onRemove={() => setMessage(undefined)} />}
 
         <TabsBar>
@@ -257,6 +276,7 @@ function ManifestPage() {
               diff={diff}
               isNew={isNew}
               dirty={dirty}
+              readOnly={!canEditManifests}
             />
           )}
           {tab === 'preview' && <PreviewTab manifest={draft} error={draftError} />}
@@ -267,27 +287,30 @@ function ManifestPage() {
               draft={draft}
               hasSavedDraft={!!entry.draft}
               dirty={dirty}
-              onSaveDraft={onSaveDraft}
-              onNewConnection={() => setCreatingConnection(true)}
+              onSaveDraft={canEditManifests ? onSaveDraft : undefined}
+              onNewConnection={newConnection}
             />
           )}
           {tab === 'connections' && entry && (
-            <ConnectionsTab
-              manifest={entry.current?.manifest}
-              connections={used}
-              onNew={() => setCreatingConnection(true)}
-            />
+            <ConnectionsTab manifest={entry.current?.manifest} connections={used} onNew={newConnection} />
           )}
           {tab === 'history' && entry && (
             <HistoryTab
               entry={entry}
-              onRestore={(m) => {
-                setText(bodyText(m));
-                setEditing(false);
-                setTab('definition');
-                setMessage({ severity: 'info', text: 'Loaded into the editor. Save as draft or publish to use it.' });
-              }}
-              onDelete={used.length === 0 ? () => setConfirmDelete(true) : undefined}
+              onRestore={
+                canEditManifests
+                  ? (m) => {
+                      setText(bodyText(m));
+                      setEditing(false);
+                      setTab('definition');
+                      setMessage({
+                        severity: 'info',
+                        text: 'Loaded into the editor. Save as draft or publish to use it.',
+                      });
+                    }
+                  : undefined
+              }
+              onDelete={canEditManifests && used.length === 0 ? () => setConfirmDelete(true) : undefined}
             />
           )}
         </TabContent>

@@ -56,6 +56,30 @@ def delete_datasource(uid):
             raise
 
 
+VIEWER = {"login": "screenshot-viewer", "password": "screenshot-viewer-pw"}
+
+
+def ensure_viewer():
+    """Creates a Viewer (no plugins:write, no datasources:create) for the read-only screenshots."""
+    try:
+        api("POST", "/api/admin/users", {"name": "Viewer", **VIEWER})
+    except urllib.error.HTTPError as e:
+        if e.code != 412:  # already exists
+            raise
+
+
+def log_in(page, user, password):
+    page.goto(f"{BASE}/login")
+    page.get_by_label("Email or username").fill(user)
+    page.get_by_label("Password").first.fill(password)
+    page.get_by_role("button", name="Log in").click()
+    page.wait_for_timeout(1500)
+    skip = page.get_by_role("button", name="Skip")
+    if skip.count():
+        skip.click()
+    page.wait_for_load_state("networkidle")
+
+
 def chrome():
     for p in ("google-chrome", "chromium", "chromium-browser"):
         if shutil.which(p):
@@ -83,15 +107,7 @@ def main():
         browser = p.chromium.launch(executable_path=exe) if exe else p.chromium.launch()
         page = browser.new_page(viewport={"width": 1600, "height": 1000}, device_scale_factor=1)
 
-        page.goto(f"{BASE}/login")
-        page.get_by_label("Email or username").fill("admin")
-        page.get_by_label("Password").first.fill("admin")
-        page.get_by_role("button", name="Log in").click()
-        page.wait_for_timeout(1500)
-        skip = page.get_by_role("button", name="Skip")
-        if skip.count():
-            skip.click()
-        page.wait_for_load_state("networkidle")
+        log_in(page, "admin", "admin")
 
         # Manifests
         page.goto(f"{BASE}{APP}/manifests")
@@ -182,6 +198,17 @@ def main():
         settle(page, "User IDs")
         page.wait_for_timeout(2500)
         shot(page, "14-explore-query-builder", full=False)
+
+        # Read-only pages for users without write permission (UI-FR-11)
+        ensure_viewer()
+        viewer = browser.new_page(viewport={"width": 1600, "height": 1000}, device_scale_factor=1)
+        log_in(viewer, VIEWER["login"], VIEWER["password"])
+        viewer.goto(f"{BASE}{APP}/manifests")
+        settle(viewer, "Read-only access")
+        shot(viewer, "17-read-only-manifests")
+        viewer.goto(f"{BASE}{APP}/manifests/jsonplaceholder")
+        settle(viewer, "Valid manifest")
+        shot(viewer, "18-read-only-manifest-editor")
 
         browser.close()
 

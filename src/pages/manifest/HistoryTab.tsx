@@ -4,14 +4,17 @@ import { Manifest } from '../../shared/manifest';
 import { RegistryEntry } from '../../shared/registry';
 import { timeAgo, usePageStyles } from '../../components/shared';
 
-/** Published revisions, newest first. Restoring loads one into the editor; nothing changes until it is published. */
+/**
+ * Published revisions, newest first. Restoring loads one into the editor; nothing changes until it is published.
+ * Without `onRestore` (read-only users) the table has no actions.
+ */
 export function HistoryTab({
   entry,
   onRestore,
   onDelete,
 }: {
   entry: RegistryEntry;
-  onRestore: (m: Manifest) => void;
+  onRestore?: (m: Manifest) => void;
   onDelete?: () => void;
 }) {
   const s = usePageStyles();
@@ -29,7 +32,7 @@ export function HistoryTab({
             <th>Published</th>
             <th>By</th>
             <th>Queries</th>
-            <th />
+            {onRestore && <th />}
           </tr>
         </thead>
         <tbody>
@@ -44,11 +47,19 @@ export function HistoryTab({
               <td title={r.publishedAt}>{timeAgo(r.publishedAt)}</td>
               <td>{r.publishedBy ?? '—'}</td>
               <td>{r.manifest.queries.length}</td>
-              <td style={{ textAlign: 'right' }}>
-                <Button size="sm" variant="secondary" fill="text" icon="history" onClick={() => onRestore(r.manifest)}>
-                  {i === 0 ? 'Load into editor' : 'Restore'}
-                </Button>
-              </td>
+              {onRestore && (
+                <td style={{ textAlign: 'right' }}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fill="text"
+                    icon="history"
+                    onClick={() => onRestore(r.manifest)}
+                  >
+                    {i === 0 ? 'Load into editor' : 'Restore'}
+                  </Button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

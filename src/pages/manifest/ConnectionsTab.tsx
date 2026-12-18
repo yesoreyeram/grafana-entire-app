@@ -12,7 +12,8 @@ export function ConnectionsTab({
 }: {
   manifest?: Manifest;
   connections: Connection[];
-  onNew: () => void;
+  /** Absent when the user can't create connections. */
+  onNew?: () => void;
 }) {
   const s = usePageStyles();
   if (connections.length === 0) {
@@ -21,14 +22,18 @@ export function ConnectionsTab({
         variant="call-to-action"
         message="No connections use this manifest yet"
         button={
-          <Button icon="plus" disabled={!manifest} onClick={onNew}>
-            New connection
-          </Button>
+          onNew && (
+            <Button icon="plus" disabled={!manifest} onClick={onNew}>
+              New connection
+            </Button>
+          )
         }
       >
-        {manifest
-          ? 'Create one per environment or account, each with its own credentials.'
-          : 'Publish the manifest first.'}
+        {!manifest
+          ? 'Publish the manifest first.'
+          : onNew
+            ? 'Create one per environment or account, each with its own credentials.'
+            : 'Ask an administrator to create one.'}
       </EmptyState>
     );
   }
@@ -38,9 +43,11 @@ export function ConnectionsTab({
         <span className={s.muted}>
           All connections run the published manifest. Publishing updates them within about 30 seconds.
         </span>
-        <Button icon="plus" variant="secondary" onClick={onNew}>
-          New connection
-        </Button>
+        {onNew && (
+          <Button icon="plus" variant="secondary" onClick={onNew}>
+            New connection
+          </Button>
+        )}
       </Stack>
       <table className={s.table}>
         <thead>

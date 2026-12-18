@@ -5,6 +5,7 @@ import { prefixRoute, ROUTES } from '../constants';
 import { SAMPLE_MANIFESTS } from '../shared/manifest';
 import { publish } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
+import { READ_ONLY_MESSAGE, READ_ONLY_TITLE, usePermissions } from '../shared/permissions';
 import { StatusBadges, timeAgo, UrlBadge, usePageStyles } from '../components/shared';
 
 /** All manifests in the registry, as a searchable grid. */
@@ -13,6 +14,7 @@ function ManifestsPage() {
   const { registry, connections, error, loading, reload } = useRegistry();
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
+  const { canEditManifests } = usePermissions();
 
   const missingSamples = SAMPLE_MANIFESTS.filter((m) => !registry?.manifests[m.name]);
   const entries = Object.values(registry?.manifests ?? {})
@@ -37,37 +39,50 @@ function ManifestsPage() {
   return (
     <PluginPage
       actions={
-        <Stack gap={1}>
-          {missingSamples.length > 0 && (
-            <Button variant="secondary" icon="import" disabled={busy || loading} onClick={addSamples}>
-              Add samples
-            </Button>
-          )}
-          <LinkButton icon="plus" href={prefixRoute(`${ROUTES.Manifests}/new`)}>
-            New manifest
-          </LinkButton>
-        </Stack>
+        canEditManifests && (
+          <Stack gap={1}>
+            {missingSamples.length > 0 && (
+              <Button variant="secondary" icon="import" disabled={busy || loading} onClick={addSamples}>
+                Add samples
+              </Button>
+            )}
+            <LinkButton icon="plus" href={prefixRoute(`${ROUTES.Manifests}/new`)}>
+              New manifest
+            </LinkButton>
+          </Stack>
+        )
       }
     >
       <p className={s.intro}>
         A manifest describes one HTTP API once: where it lives, how to authenticate, and which queries it offers. Every
         connection created from it follows the published manifest, so an update reaches all of them.
       </p>
+      {!canEditManifests && (
+        <Alert severity="info" title={READ_ONLY_TITLE}>
+          {READ_ONLY_MESSAGE}
+        </Alert>
+      )}
       {error && <Alert title="Could not load the registry">{error}</Alert>}
       {loading && !registry && <LoadingPlaceholder text="Loading manifests" />}
 
       {registry && Object.keys(registry.manifests).length === 0 ? (
-        <EmptyState
-          variant="call-to-action"
-          message="No manifests yet"
-          button={
-            <LinkButton icon="plus" href={prefixRoute(`${ROUTES.Manifests}/new`)}>
-              New manifest
-            </LinkButton>
-          }
-        >
-          Describe an API, or add the httpbin, JSONPlaceholder and Grafana stack samples to explore.
-        </EmptyState>
+        canEditManifests ? (
+          <EmptyState
+            variant="call-to-action"
+            message="No manifests yet"
+            button={
+              <LinkButton icon="plus" href={prefixRoute(`${ROUTES.Manifests}/new`)}>
+                New manifest
+              </LinkButton>
+            }
+          >
+            Describe an API, or add the httpbin, JSONPlaceholder and Grafana stack samples to explore.
+          </EmptyState>
+        ) : (
+          <EmptyState variant="not-found" message="No manifests yet">
+            An administrator publishes manifests here; connections are created from them.
+          </EmptyState>
+        )
       ) : (
         <>
           <div className={s.toolbar}>

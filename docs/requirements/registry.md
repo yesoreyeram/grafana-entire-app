@@ -30,13 +30,13 @@ manifests.
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                                                                                   | Priority | Status         |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------- |
-| REG-NFR-01 | Supports at least 200 manifests per org within the settings size budget (≤ 4 MiB); beyond that, the App Platform store is required.                           | P1       | Todo (measure) |
-| REG-NFR-02 | Published changes reach every backend replica within 30 s.                                                                                                    | P0       | Done (TTL)     |
-| REG-NFR-03 | If the registry can't be read, the backend serves the last good copy for up to 10 min and logs a warning.                                                     | P0       | Done           |
-| REG-NFR-04 | Only users with `plugins:write` on the app can change the registry; everyone with datasource query access can read the manifest of a connection they use.     | P0       | Partial        |
-| REG-NFR-05 | Concurrent cache misses for the same manifest share one registry read (single flight), so a cold cache or an outage doesn't multiply load on the Grafana API. | P1       | Todo           |
+| ID         | Requirement                                                                                                                                                   | Priority | Status                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------- |
+| REG-NFR-01 | Supports at least 200 manifests per org within the settings size budget (≤ 4 MiB); beyond that, the App Platform store is required.                           | P1       | Todo (measure)                                                                                |
+| REG-NFR-02 | Published changes reach every backend replica within 30 s.                                                                                                    | P0       | Done (TTL)                                                                                    |
+| REG-NFR-03 | If the registry can't be read, the backend serves the last good copy for up to 10 min and logs a warning.                                                     | P0       | Done                                                                                          |
+| REG-NFR-04 | Only users with `plugins:write` on the app can change the registry; everyone with datasource query access can read the manifest of a connection they use.     | P0       | Partial (UI hides writes without `plugins:write`, UI-FR-11; server-side check with REG-FR-08) |
+| REG-NFR-05 | Concurrent cache misses for the same manifest share one registry read (single flight), so a cold cache or an outage doesn't multiply load on the Grafana API. | P1       | Todo                                                                                          |
 
 ## Known limits
 

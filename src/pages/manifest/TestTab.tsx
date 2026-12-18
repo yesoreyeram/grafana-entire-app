@@ -12,8 +12,10 @@ interface Props {
   draft?: Manifest;
   hasSavedDraft: boolean;
   dirty: boolean;
-  onSaveDraft: () => void;
-  onNewConnection: () => void;
+  /** Absent when the user can't edit manifests. */
+  onSaveDraft?: () => void;
+  /** Absent when the user can't create connections. */
+  onNewConnection?: () => void;
 }
 
 interface FrameJSON {
@@ -37,12 +39,16 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
         variant="call-to-action"
         message="Tests run through a connection"
         button={
-          <Button icon="plus" onClick={onNewConnection}>
-            New connection
-          </Button>
+          onNewConnection && (
+            <Button icon="plus" onClick={onNewConnection}>
+              New connection
+            </Button>
+          )
         }
       >
-        Create a connection with a URL and credentials, then run queries against the published manifest or your draft.
+        {onNewConnection
+          ? 'Create a connection with a URL and credentials, then run queries against the published manifest or your draft.'
+          : 'No connection uses this manifest yet. Ask an administrator to create one.'}
       </EmptyState>
     );
   }
@@ -150,7 +156,7 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
             Run
           </Button>
         </Stack>
-        {dirty && target === 'draft' && (
+        {dirty && target === 'draft' && onSaveDraft && (
           <Alert severity="info" title="The editor has unsaved changes" style={{ marginTop: 16, marginBottom: 0 }}>
             Tests use the saved draft.{' '}
             <Button size="sm" variant="secondary" onClick={onSaveDraft}>

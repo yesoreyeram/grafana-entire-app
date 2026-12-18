@@ -18,6 +18,7 @@ import { AUTH_LABELS, AuthType, resolveBaseUrl } from '../shared/manifest';
 import { connectionSettingsUrl, createConnection, exploreUrl } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
 import { NewConnectionModal, usePageStyles } from '../components/shared';
+import { usePermissions } from '../shared/permissions';
 
 /** Every connection (datasource) and the manifest it follows. */
 function ConnectionsPage() {
@@ -26,6 +27,7 @@ function ConnectionsPage() {
   const [search, setSearch] = useState('');
   const [manifestFilter, setManifestFilter] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const { canCreateConnections } = usePermissions();
 
   const names = Object.keys(registry?.manifests ?? {}).filter((n) => registry?.manifests[n].current);
   const rows = connections.filter(
@@ -37,9 +39,11 @@ function ConnectionsPage() {
   return (
     <PluginPage
       actions={
-        <Button icon="plus" disabled={names.length === 0} onClick={() => setCreating(true)}>
-          New connection
-        </Button>
+        canCreateConnections && (
+          <Button icon="plus" disabled={names.length === 0} onClick={() => setCreating(true)}>
+            New connection
+          </Button>
+        )
       }
     >
       <p className={s.intro}>
@@ -54,7 +58,7 @@ function ConnectionsPage() {
           variant="call-to-action"
           message="No connections yet"
           button={
-            names.length > 0 ? (
+            !canCreateConnections ? undefined : names.length > 0 ? (
               <Button icon="plus" onClick={() => setCreating(true)}>
                 New connection
               </Button>
@@ -65,7 +69,9 @@ function ConnectionsPage() {
             )
           }
         >
-          Create a connection from a published manifest.
+          {canCreateConnections
+            ? 'Create a connection from a published manifest.'
+            : 'Ask an administrator to create a connection from a published manifest.'}
         </EmptyState>
       ) : (
         registry && (

@@ -5,19 +5,20 @@ The app must look and behave like the rest of Grafana: `@grafana/ui` components,
 
 ## Functional requirements
 
-| ID       | Requirement                                                                                                               | Priority | Status                    |
-| -------- | ------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------- |
-| UI-FR-01 | Sidebar nav with **Manifests** and **Connections**.                                                                       | P0       | Done                      |
-| UI-FR-02 | Manifests: searchable grid with status, URL mode, auth and counts; empty state with **Add samples** and **New manifest**. | P0       | Done                      |
-| UI-FR-03 | Manifest editor tabs: Definition, Preview, Test, Connections, History.                                                    | P0       | Done                      |
-| UI-FR-04 | Definition: code editor with schema autocomplete and inline errors (MAN-FR-10).                                           | P0       | Partial (no autocomplete) |
-| UI-FR-05 | A form-based editor for common cases (URL, auth, fields, queries) that stays in sync with the JSON.                       | P1       | Todo                      |
-| UI-FR-06 | Test: run any query against any connection using the draft, showing table, request (redacted) and timing.                 | P0       | Partial (no request view) |
-| UI-FR-07 | Connections page: search, manifest filter, configure, Explore, create.                                                    | P0       | Done                      |
-| UI-FR-08 | Config editor shows only what the manifest needs (URL by mode, allowed auth, declared fields).                            | P0       | Done                      |
-| UI-FR-09 | Query editor generated from params, supports dashboard variables, validates required params.                              | P0       | Partial                   |
-| UI-FR-10 | Unsaved-changes prompt when leaving the editor.                                                                           | P0       | Done                      |
-| UI-FR-11 | Users without write permission see read-only pages with no write actions.                                                 | P0       | Todo                      |
+| ID       | Requirement                                                                                                                                                                                              | Priority | Status                    |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------- |
+| UI-FR-01 | Sidebar nav with **Manifests** and **Connections**.                                                                                                                                                      | P0       | Done                      |
+| UI-FR-02 | Manifests: searchable grid with status, URL mode, auth and counts; empty state with **Add samples** and **New manifest**.                                                                                | P0       | Done                      |
+| UI-FR-03 | Manifest editor tabs: Definition, Preview, Test, Connections, History.                                                                                                                                   | P0       | Done                      |
+| UI-FR-04 | Definition: code editor with schema autocomplete and inline errors (MAN-FR-10).                                                                                                                          | P0       | Partial (no autocomplete) |
+| UI-FR-05 | A form-based editor for common cases (URL, auth, fields, queries) that stays in sync with the JSON.                                                                                                      | P1       | Todo                      |
+| UI-FR-06 | Test: run any query against any connection using the draft, showing table, request (redacted) and timing.                                                                                                | P0       | Partial (no request view) |
+| UI-FR-07 | Connections page: search, manifest filter, configure, Explore, create.                                                                                                                                   | P0       | Done                      |
+| UI-FR-08 | Config editor shows only what the manifest needs (URL by mode, allowed auth, declared fields).                                                                                                           | P0       | Done                      |
+| UI-FR-09 | Query editor generated from params, supports dashboard variables, validates required params.                                                                                                             | P0       | Partial                   |
+| UI-FR-10 | Unsaved-changes prompt when leaving the editor.                                                                                                                                                          | P0       | Done                      |
+| UI-FR-11 | Users without write permission see read-only pages with no write actions.                                                                                                                                | P0       | Done                      |
+| UI-FR-12 | Write actions are gated on the scoped permission (`plugins:write` on `plugins:id:yesoreyeram-entire-app`), not the action alone, so a user who can write another plugin's settings stays read-only here. | P1       | Todo                      |
 
 ## Non-functional requirements
 
