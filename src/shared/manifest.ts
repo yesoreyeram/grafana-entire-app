@@ -89,6 +89,73 @@ export function resolveBaseUrl(m: Manifest, instanceUrl: string | undefined, con
   }
 }
 
+const ALLOWED_METHODS = ['GET', 'POST'];
+
+/** Headers a manifest can't set (SEC-FR-04); mirrors deniedHeaders in pkg/manifest/request_rules.go. */
+const DENIED_HEADERS = new Set([
+  'host',
+  'cookie',
+  'content-length',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+function checkPath(path: string): string | undefined {
+  if (path !== '' && !path.startsWith('/')) {
+    return `path "${path}" must start with /`;
+  }
+  if (/[?#]/.test(path)) {
+    return `path "${path}" can't contain ? or #: put query parameters in request.query`;
+  }
+  if (path.includes('\\')) {
+    return `path "${path}" can't contain a backslash`;
+  }
+  if (path.split('/').some((seg) => seg === '.' || seg === '..')) {
+    return `path "${path}" can't contain . or .. segments`;
+  }
+  return undefined;
+}
+
+function checkHeader(name: string): string | undefined {
+  const lower = name.trim().toLowerCase();
+  if (!lower) {
+    return `header names can't be empty`;
+  }
+  if (DENIED_HEADERS.has(lower) || lower.startsWith('x-grafana-')) {
+    return `header "${name}" can't be set by a manifest`;
+  }
+  return undefined;
+}
+
+/**
+ * Checks one request template against the same rules as the backend (HTTP-FR-03, SEC-FR-04):
+ * GET or POST only, a path that stays under the base URL, and no reserved headers.
+ */
+export function validateRequest(where: string, request: ManifestRequest | undefined): string | undefined {
+  if (!request) {
+    return undefined;
+  }
+  if (request.method && !ALLOWED_METHODS.includes(request.method.toUpperCase())) {
+    return `${where}: method "${request.method}" is not allowed: queries can only use GET or POST`;
+  }
+  const pathError = checkPath(request.path ?? '');
+  if (pathError) {
+    return `${where}: ${pathError}`;
+  }
+  const headerError = Object.keys(request.headers ?? {})
+    .sort()
+    .map(checkHeader)
+    .find(Boolean);
+  return headerError ? `${where}: ${headerError}` : undefined;
+}
+
 export function parseManifest(text?: string): { manifest?: Manifest; error?: string } {
   if (!text || !text.trim()) {
     return { error: 'The manifest is empty.' };
@@ -112,6 +179,12 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
     const dupe = ids.find((id, i) => ids.indexOf(id) !== i);
     if (dupe) {
       return { manifest, error: `Query id "${dupe}" is used twice.` };
+    }
+    const requestError =
+      validateRequest('health', manifest.health) ??
+      manifest.queries.map((q) => validateRequest(`query "${q.id}"`, q.request)).find(Boolean);
+    if (requestError) {
+      return { manifest, error: requestError };
     }
     return { manifest };
   } catch (e) {

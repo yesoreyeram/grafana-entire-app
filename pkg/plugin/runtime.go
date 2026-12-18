@@ -89,89 +89,95 @@ func stringify(v any) string {
 	}
 }
 
-// baseURL resolves the base URL from the manifest's URL type and the connection.
-func baseURL(m *manifest.Manifest, v vars) (*url.URL, error) {
-	raw := v.settings.URL
-	switch m.URLType() {
-	case "static":
-		raw = m.URL.Value
-	case "template":
-		raw = v.render(m.URL.Value, nil)
-	}
-	base, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || base.Host == "" {
-		if m.URLType() == "input" {
-			return nil, fmt.Errorf("set the URL in this connection's settings")
-		}
-		return nil, fmt.Errorf("base URL %q is not valid: fill in the connection fields it uses", raw)
-	}
-	return base, nil
-}
-
 // buildRequest renders a request template against the connection's base URL and auth.
 func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request, v vars) (*http.Request, error) {
 	v.manifest = m
-	base, err := baseURL(m, v)
-	if err != nil {
+	if err := manifest.CheckMethod(r.Method); err != nil {
 		return nil, err
 	}
-	u := *base
-	u.Path = strings.TrimSuffix(base.Path, "/") + v.render(r.Path, url.PathEscape)
-	q := u.Query()
-	for k, tmpl := range r.Query {
-		// A query value that is exactly one multi-value param is sent as a
-		// repeated parameter: ?id=1&id=2. Anything else is rendered as text.
-		if m := placeholder.FindStringSubmatch(tmpl); m != nil && m[0] == tmpl {
-			if list, ok := v.params[m[1]].([]any); ok {
-				for _, x := range list {
-					if s := stringify(x); s != "" {
-						q.Add(k, s)
-					}
-				}
-				continue
-			}
-		}
-		if s := v.render(tmpl, nil); s != "" {
-			q.Set(k, s)
-		}
-	}
-
-	auth := v.settings.AuthType
-	if auth == "apiKey" && strings.EqualFold(m.Auth.APIKey.In, "query") {
-		q.Set(apiKeyName(m), v.settings.APIKey)
-	}
-	u.RawQuery = q.Encode()
-
-	method := strings.ToUpper(r.Method)
-	if method == "" {
-		method = http.MethodGet
+	u, err := requestURL(m, r, v)
+	if err != nil {
+		return nil, err
 	}
 	var body io.Reader
 	if r.Body != "" {
 		body = strings.NewReader(v.render(r.Body, nil))
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	req, err := http.NewRequestWithContext(ctx, r.MethodOrDefault(), u.String(), body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not create the request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 	if r.Body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, tmpl := range r.Headers {
+		if err := manifest.CheckHeader(k); err != nil {
+			return nil, err
+		}
 		req.Header.Set(k, v.render(tmpl, nil))
 	}
-	switch auth {
-	case "basic":
-		req.SetBasicAuth(v.settings.Username, v.settings.Password)
-	case "bearer":
-		req.Header.Set("Authorization", "Bearer "+v.settings.Token)
-	case "apiKey":
-		if !strings.EqualFold(m.Auth.APIKey.In, "query") {
-			req.Header.Set(apiKeyName(m), v.settings.APIKey)
+	setAuth(req, m, v.settings)
+	return req, nil
+}
+
+// requestURL builds the full request URL: base URL, path and query.
+func requestURL(m *manifest.Manifest, r *manifest.Request, v vars) (*url.URL, error) {
+	base, err := baseURL(m, v)
+	if err != nil {
+		return nil, err
+	}
+	path, err := renderPath(r.Path, v)
+	if err != nil {
+		return nil, err
+	}
+	u, err := joinPath(base, path)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	for k, tmpl := range r.Query {
+		addQueryValue(q, k, tmpl, v)
+	}
+	if v.settings.AuthType == "apiKey" && strings.EqualFold(m.Auth.APIKey.In, "query") {
+		q.Set(apiKeyName(m), v.settings.APIKey)
+	}
+	u.RawQuery = q.Encode()
+	return u, nil
+}
+
+// addQueryValue renders one query parameter. A value that is exactly one
+// multi-value param is sent as a repeated parameter: ?id=1&id=2. Anything else
+// is rendered as text; empty values are left out.
+func addQueryValue(q url.Values, key, tmpl string, v vars) {
+	if m := placeholder.FindStringSubmatch(tmpl); m != nil && m[0] == tmpl {
+		if list, ok := v.params[m[1]].([]any); ok {
+			for _, x := range list {
+				if s := stringify(x); s != "" {
+					q.Add(key, s)
+				}
+			}
+			return
 		}
 	}
-	return req, nil
+	if s := v.render(tmpl, nil); s != "" {
+		q.Set(key, s)
+	}
+}
+
+// setAuth adds the connection's credentials. API keys in the query string are
+// added by requestURL.
+func setAuth(req *http.Request, m *manifest.Manifest, s *models.PluginSettings) {
+	switch s.AuthType {
+	case "basic":
+		req.SetBasicAuth(s.Username, s.Password)
+	case "bearer":
+		req.Header.Set("Authorization", "Bearer "+s.Token)
+	case "apiKey":
+		if !strings.EqualFold(m.Auth.APIKey.In, "query") {
+			req.Header.Set(apiKeyName(m), s.APIKey)
+		}
+	}
 }
 
 func apiKeyName(m *manifest.Manifest) string {

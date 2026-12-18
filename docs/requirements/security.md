@@ -13,15 +13,15 @@ server-side request surface. Security requirements here take priority over featu
 
 ## Functional requirements
 
-| ID        | Requirement                                                                                                                                           | Priority | Status  |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
-| SEC-FR-01 | Admin-configured host allow-list and deny-list (default deny: link-local, metadata IPs, loopback) applied after DNS resolution and on every redirect. | P0       | Todo    |
-| SEC-FR-02 | Only `http`/`https` schemes; `https` required unless the admin allows `http`.                                                                         | P0       | Todo    |
-| SEC-FR-03 | Template values can't change scheme, host or port (encoded as data only).                                                                             | P0       | Partial |
-| SEC-FR-04 | Header deny-list (`Host`, `Cookie`, `X-Grafana-*`, hop-by-hop headers).                                                                               | P0       | Todo    |
-| SEC-FR-05 | Registry writes validated server-side and restricted by RBAC (REG-FR-08, REG-NFR-04).                                                                 | P0       | Todo    |
-| SEC-FR-06 | SQL uses bound parameters only (SQL-FR-03) and read-only sessions (SQL-NFR-01).                                                                       | P0       | Todo    |
-| SEC-FR-07 | Max redirects 3; cross-host redirects drop auth (AUTH-NFR-02).                                                                                        | P0       | Todo    |
+| ID        | Requirement                                                                                                                                           | Priority | Status                                                  |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------- |
+| SEC-FR-01 | Admin-configured host allow-list and deny-list (default deny: link-local, metadata IPs, loopback) applied after DNS resolution and on every redirect. | P0       | Todo                                                    |
+| SEC-FR-02 | Only `http`/`https` schemes; `https` required unless the admin allows `http`.                                                                         | P0       | Partial (http/https only; admin https-only switch todo) |
+| SEC-FR-03 | Template values can't change scheme, host or port (encoded as data only).                                                                             | P0       | Done                                                    |
+| SEC-FR-04 | Header deny-list (`Host`, `Cookie`, `X-Grafana-*`, hop-by-hop headers).                                                                               | P0       | Done                                                    |
+| SEC-FR-05 | Registry writes validated server-side and restricted by RBAC (REG-FR-08, REG-NFR-04).                                                                 | P0       | Todo                                                    |
+| SEC-FR-06 | SQL uses bound parameters only (SQL-FR-03) and read-only sessions (SQL-NFR-01).                                                                       | P0       | Todo                                                    |
+| SEC-FR-07 | Max redirects 3; cross-host redirects drop auth (AUTH-NFR-02).                                                                                        | P0       | Todo                                                    |
 
 ## Non-functional requirements
 
@@ -31,4 +31,4 @@ server-side request surface. Security requirements here take priority over featu
 | SEC-NFR-02 | Dependencies pinned; Dependabot enabled.                                                   | P1       | Todo                                                |
 | SEC-NFR-03 | A threat model document is kept current and reviewed for each new connector kind.          | P1       | Todo                                                |
 | SEC-NFR-04 | `SECURITY.md` with a disclosure process.                                                   | P1       | Todo                                                |
-| SEC-NFR-05 | Fuzz tests for the template renderer, JSONPath evaluator and URL builder.                  | P1       | Partial (JSONPath fuzz target)                      |
+| SEC-NFR-05 | Fuzz tests for the template renderer, JSONPath evaluator and URL builder.                  | P1       | Partial (JSONPath and URL builder fuzz targets)     |

@@ -1,0 +1,93 @@
+{
+  "description": "Shared validation fixtures (MAN-NFR-02): pkg/manifest and src/shared/manifest.ts must agree on every case. `error` is a fragment both validators' messages contain.",
+  "cases": [
+    {
+      "name": "GET is the default method",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a" } }] }
+    },
+    {
+      "name": "POST is allowed",
+      "manifest": {
+        "name": "m",
+        "queries": [{ "id": "a", "request": { "method": "post", "path": "/a", "body": "{}" } }]
+      }
+    },
+    {
+      "name": "DELETE is rejected",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "method": "DELETE", "path": "/a" } }] },
+      "error": "can only use GET or POST"
+    },
+    {
+      "name": "PUT in health is rejected",
+      "manifest": {
+        "name": "m",
+        "health": { "method": "PUT", "path": "/" },
+        "queries": [{ "id": "a", "request": { "path": "/a" } }]
+      },
+      "error": "can only use GET or POST"
+    },
+    {
+      "name": "path without leading slash",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "a" } }] },
+      "error": "must start with /"
+    },
+    {
+      "name": "query string in path",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a?b=1" } }] },
+      "error": "request.query"
+    },
+    {
+      "name": "dot-dot segment",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a/../b" } }] },
+      "error": ". or .. segments"
+    },
+    {
+      "name": "backslash in path",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a\\b" } }] },
+      "error": "backslash"
+    },
+    {
+      "name": "templated path",
+      "manifest": {
+        "name": "m",
+        "queries": [{ "id": "a", "params": [{ "key": "id" }], "request": { "path": "/items/${id}" } }]
+      }
+    },
+    {
+      "name": "Host header",
+      "manifest": { "name": "m", "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "host": "x" } } }] },
+      "error": "can't be set by a manifest"
+    },
+    {
+      "name": "Cookie header",
+      "manifest": {
+        "name": "m",
+        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "Cookie": "x" } } }]
+      },
+      "error": "can't be set by a manifest"
+    },
+    {
+      "name": "Grafana identity header",
+      "manifest": {
+        "name": "m",
+        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "X-Grafana-User": "admin" } } }]
+      },
+      "error": "can't be set by a manifest"
+    },
+    {
+      "name": "hop-by-hop header",
+      "manifest": {
+        "name": "m",
+        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "Transfer-Encoding": "chunked" } } }]
+      },
+      "error": "can't be set by a manifest"
+    },
+    {
+      "name": "custom header",
+      "manifest": {
+        "name": "m",
+        "queries": [{ "id": "a", "request": { "path": "/a", "headers": { "X-Tenant": "${config.tenant}" } } }]
+      }
+    }
+  ]
+}

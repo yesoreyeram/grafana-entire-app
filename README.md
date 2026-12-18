@@ -116,13 +116,15 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
         { "key": "customer", "type": "string", "placeholder": "any" },
       ],
       "request": {
-        "method": "GET",
+        "method": "GET", // GET (default) or POST
+        // Starts with /; no ?, # or ./.. segments. Values are encoded as one path segment each.
         "path": "/tenants/${config.tenant}/orders",
         "query": {
           "status": "${status}", // multi-value → ?status=open&status=paid
           "customer": "${customer}", // empty values are left out
           "from": "${__from}", // ISO; also ${__to}, ${__from:ms}, ${__to:ms}
         },
+        // Host, Cookie, Content-Length, hop-by-hop and X-Grafana-* headers are rejected.
         "headers": { "X-Tenant": "${config.tenant}" },
         "body": "", // optional JSON body template
       },
@@ -140,6 +142,10 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 ```
 
 **JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
+
+**Request safety:** values never change where a request goes. Path values are encoded as data
+(`a/b` → `a%2Fb`), `.`/`..` and empty segments are rejected, and values used in a `template` base URL
+can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base URLs are allowed.
 
 **Secrets:** API keys, tokens, passwords and secret connection fields are replaced with `***` in the
 query inspector.

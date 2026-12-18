@@ -1,3 +1,6 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 import { compareManifests, Manifest, parseManifest, resolveBaseUrl, SAMPLE_MANIFESTS, urlType } from './manifest';
 
 const base: Manifest = {
@@ -16,6 +19,32 @@ const base: Manifest = {
 } as Manifest;
 
 const clone = (m: Manifest): Manifest => JSON.parse(JSON.stringify(m));
+
+interface ValidationCase {
+  name: string;
+  manifest: unknown;
+  error?: string;
+}
+
+// Shared with pkg/manifest/request_rules_test.go so both validators agree (MAN-NFR-02).
+const sharedCases: ValidationCase[] = JSON.parse(
+  readFileSync(join(__dirname, '../../pkg/manifest/testdata/validation.json'), 'utf8')
+).cases;
+
+describe('shared validation fixtures', () => {
+  it('has cases', () => {
+    expect(sharedCases.length).toBeGreaterThan(0);
+  });
+
+  it.each(sharedCases.map((c) => [c.name, c] as const))('%s', (_, c) => {
+    const { error } = parseManifest(JSON.stringify(c.manifest));
+    if (c.error) {
+      expect(error).toContain(c.error);
+    } else {
+      expect(error).toBeUndefined();
+    }
+  });
+});
 
 describe('parseManifest', () => {
   it.each([

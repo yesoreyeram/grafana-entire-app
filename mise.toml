@@ -81,8 +81,11 @@ description = "Go unit tests with the race detector and coverage"
 run = "go test -race -count=1 -coverprofile=coverage.out ./pkg/..."
 
 [tasks."test:fuzz"]
-description = "Short fuzz run for parsers (FUZZTIME, default 30s)"
-run = "go test -run='^$' -fuzz=FuzzEval -fuzztime=${FUZZTIME:-30s} ./pkg/manifest"
+description = "Short fuzz run for parsers and the URL builder (FUZZTIME per target, default 30s)"
+run = [
+  "go test -run='^$' -fuzz=FuzzEval -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
+  "go test -run='^$' -fuzz=FuzzRequestURL -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
+]
 
 [tasks."test:e2e"]
 description = "Playwright + @grafana/plugin-e2e against $GRAFANA_URL (start Grafana first: mise run grafana)"

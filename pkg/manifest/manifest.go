@@ -140,6 +140,9 @@ func Parse(raw string) (*Manifest, error) {
 	default:
 		return nil, fmt.Errorf("url.type must be input, static or template")
 	}
+	if err := m.validateRequests(); err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
