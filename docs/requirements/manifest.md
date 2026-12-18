@@ -26,11 +26,11 @@ which connection fields it needs, and which queries it offers. It contains no co
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                         | Priority | Status           |
-| ---------- | --------------------------------------------------------------------------------------------------- | -------- | ---------------- |
-| MAN-NFR-01 | Manifest size is limited to 256 KiB and 200 queries.                                                | P0       | Todo             |
-| MAN-NFR-02 | Parsing and validation are deterministic and identical in Go and TypeScript (shared test fixtures). | P0       | Partial          |
-| MAN-NFR-03 | The format is documented with a reference and examples for each feature.                            | P1       | Partial (README) |
+| ID         | Requirement                                                                                         | Priority | Status                           |
+| ---------- | --------------------------------------------------------------------------------------------------- | -------- | -------------------------------- |
+| MAN-NFR-01 | Manifest size is limited to 256 KiB and 200 queries.                                                | P0       | Todo                             |
+| MAN-NFR-02 | Parsing and validation are deterministic and identical in Go and TypeScript (shared test fixtures). | P0       | Partial (query id rules aligned) |
+| MAN-NFR-03 | The format is documented with a reference and examples for each feature.                            | P1       | Partial (README)                 |
 
 ## Acceptance
 

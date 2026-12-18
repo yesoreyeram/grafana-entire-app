@@ -138,7 +138,7 @@ func (d *Datasource) redact(s string) string {
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
 	m, err := d.manifest(ctx, false)
 	if err != nil {
-		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
+		return d.unhealthy(err)
 	}
 	if m.Health == nil {
 		return &backend.CheckHealthResult{
@@ -149,12 +149,18 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 	now := time.Now()
 	req, err := buildRequest(ctx, m, m.Health, vars{params: map[string]any{}, settings: d.settings, from: now.Add(-time.Hour), to: now})
 	if err != nil {
-		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
+		return d.unhealthy(err)
 	}
 	if _, err := doJSON(d.client, req); err != nil {
-		return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: err.Error()}, nil
+		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil
+}
+
+// unhealthy reports a failed health check. Grafana expects health failures in the
+// result, not as an error; the message is redacted because it can echo upstream responses.
+func (d *Datasource) unhealthy(err error) (*backend.CheckHealthResult, error) {
+	return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: d.redact(err.Error())}, nil
 }
 
 // CallResource serves GET /manifest: the resolved manifest for the query editor,

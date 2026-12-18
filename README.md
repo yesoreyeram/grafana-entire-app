@@ -60,10 +60,10 @@ The manifest's `url` decides whether a connection asks for a URL:
 ## Try it
 
 ```bash
-npm install
-npm run build                 # or: npm run dev
-mage -v build:linux
-docker compose up             # Grafana on http://localhost:3000
+mise install && mise run setup   # tools (Node, pnpm, Go, linters) and dependencies
+mise run grafana                 # build and run Grafana on http://localhost:3000 (admin/admin)
+# or: mise run build && mise run server   (docker compose)
+mise run ci                      # all checks; see docs/development.md
 ```
 
 Provisioning (`npm run provisioning` regenerates it from `src/samples/`) seeds the registry with

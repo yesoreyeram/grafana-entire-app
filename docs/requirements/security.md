@@ -25,10 +25,10 @@ server-side request surface. Security requirements here take priority over featu
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                | Priority | Status |
-| ---------- | ------------------------------------------------------------------------------------------ | -------- | ------ |
-| SEC-NFR-01 | `govulncheck`, `npm audit` (high+), CodeQL and secret scanning run in CI and block merges. | P0       | Todo   |
-| SEC-NFR-02 | Dependencies pinned; Dependabot enabled.                                                   | P1       | Todo   |
-| SEC-NFR-03 | A threat model document is kept current and reviewed for each new connector kind.          | P1       | Todo   |
-| SEC-NFR-04 | `SECURITY.md` with a disclosure process.                                                   | P1       | Todo   |
-| SEC-NFR-05 | Fuzz tests for the template renderer, JSONPath evaluator and URL builder.                  | P1       | Todo   |
+| ID         | Requirement                                                                                | Priority | Status                                              |
+| ---------- | ------------------------------------------------------------------------------------------ | -------- | --------------------------------------------------- |
+| SEC-NFR-01 | `govulncheck`, `npm audit` (high+), CodeQL and secret scanning run in CI and block merges. | P0       | Done (CodeQL, gosec SARIF, govulncheck, pnpm audit) |
+| SEC-NFR-02 | Dependencies pinned; Dependabot enabled.                                                   | P1       | Todo                                                |
+| SEC-NFR-03 | A threat model document is kept current and reviewed for each new connector kind.          | P1       | Todo                                                |
+| SEC-NFR-04 | `SECURITY.md` with a disclosure process.                                                   | P1       | Todo                                                |
+| SEC-NFR-05 | Fuzz tests for the template renderer, JSONPath evaluator and URL builder.                  | P1       | Partial (JSONPath fuzz target)                      |

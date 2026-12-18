@@ -46,3 +46,9 @@ ci/
 .idea
 
 .eslintcache
+coverage.out
+coverage/
+playwright-report/
+test-results/
+playwright/.auth/
+gosec.sarif

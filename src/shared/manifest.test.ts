@@ -1,0 +1,108 @@
+import { compareManifests, Manifest, parseManifest, resolveBaseUrl, SAMPLE_MANIFESTS, urlType } from './manifest';
+
+const base: Manifest = {
+  name: 'orders',
+  connection: { fields: [{ key: 'tenant', label: 'Tenant', type: 'string', default: 'acme' }] },
+  auth: { types: ['basic', 'bearer'] },
+  queries: [
+    {
+      id: 'orders',
+      label: 'Orders',
+      params: [{ key: 'status', label: 'Status', type: 'select' }],
+      request: { path: '/orders' },
+      frame: { fields: [{ name: 'id', path: '$.id', type: 'number' }] },
+    },
+  ],
+} as Manifest;
+
+const clone = (m: Manifest): Manifest => JSON.parse(JSON.stringify(m));
+
+describe('parseManifest', () => {
+  it.each([
+    ['', 'The manifest is empty.'],
+    ['{', 'Not valid JSON'],
+    ['{"queries":[]}', 'Add at least one entry'],
+    ['{"url":{"type":"static"},"queries":[{"id":"a"}]}', 'url.value is required'],
+    ['{"url":{"type":"ftp"},"queries":[{"id":"a"}]}', 'url.type must be'],
+    ['{"queries":[{"id":"a"},{"id":"a"}]}', 'Query id "a" is used twice.'],
+    ['{"queries":[{"label":"x"}]}', 'Every query needs an "id".'],
+  ])('rejects %p', (text, error) => {
+    expect(parseManifest(text).error).toContain(error);
+  });
+
+  it('accepts a valid manifest', () => {
+    expect(parseManifest(JSON.stringify(base))).toEqual({ manifest: base });
+  });
+
+  it('accepts every bundled sample', () => {
+    for (const sample of SAMPLE_MANIFESTS) {
+      expect(parseManifest(JSON.stringify(sample)).error).toBeUndefined();
+    }
+  });
+});
+
+describe('resolveBaseUrl', () => {
+  it('uses the connection URL in input mode', () => {
+    expect(urlType(base)).toBe('input');
+    expect(resolveBaseUrl(base, 'https://api.example.com')).toBe('https://api.example.com');
+  });
+
+  it('returns the fixed URL in static mode', () => {
+    const m = { ...base, url: { type: 'static', value: 'https://saas.example.com' } } as Manifest;
+    expect(resolveBaseUrl(m, 'ignored')).toBe('https://saas.example.com');
+  });
+
+  it('fills template parts from config, then defaults, then a placeholder', () => {
+    const m = {
+      ...base,
+      url: { type: 'template', value: 'https://${config.tenant}.example.com/${config.region}' },
+    } as Manifest;
+    expect(resolveBaseUrl(m, undefined, { tenant: 'blue', region: 'eu' })).toBe('https://blue.example.com/eu');
+    expect(resolveBaseUrl(m, undefined)).toBe('https://acme.example.com/{region}');
+  });
+});
+
+describe('compareManifests', () => {
+  it('reports the first publish', () => {
+    expect(compareManifests(undefined, base)).toEqual({ breaking: [], changes: ['First publish'] });
+  });
+
+  it('reports no changes for an identical manifest', () => {
+    expect(compareManifests(base, clone(base))).toEqual({ breaking: [], changes: [] });
+  });
+
+  it('flags removed queries, params, columns, fields and auth types as breaking', () => {
+    const next = clone(base);
+    next.queries[0].params = [];
+    next.queries[0].frame = { fields: [] };
+    next.connection = { fields: [] };
+    next.auth = { types: ['bearer'] };
+    const { breaking } = compareManifests(base, next);
+    expect(breaking).toEqual(
+      expect.arrayContaining([
+        'Query "orders": param "status" removed',
+        'Query "orders": column "id" removed',
+        'Connection field "tenant" removed: values saved in connections are ignored',
+        'Auth type "basic" removed: connections using it stop authenticating',
+      ])
+    );
+  });
+
+  it('flags type changes as breaking and additions as non-breaking', () => {
+    const next = clone(base);
+    next.queries[0].frame!.fields![0].type = 'string';
+    next.queries.push({
+      id: 'customers',
+      label: 'Customers',
+      request: { path: '/customers' },
+    } as Manifest['queries'][0]);
+    const result = compareManifests(base, next);
+    expect(result.breaking).toEqual(['Query "orders": column "id" changed from number to string']);
+    expect(result.changes).toEqual(['Query "customers" added']);
+  });
+
+  it('treats a URL mode change as breaking', () => {
+    const next = { ...clone(base), url: { type: 'static', value: 'https://x.io' } } as Manifest;
+    expect(compareManifests(base, next).breaking[0]).toMatch(/^Base URL changed \(input → static/);
+  });
+});

@@ -1,0 +1,140 @@
+# Toolchain and task runner. Install mise (https://mise.jdx.dev), then:
+#   mise install        # tools below
+#   mise run setup      # dependencies
+#   mise tasks          # list tasks
+#   mise run ci         # everything CI runs, locally
+
+[tools]
+node = "24"
+pnpm = "10.26.1"
+go = "1.24.7"
+golangci-lint = "2.5.0"
+"go:github.com/magefile/mage" = "1.15.0"
+"go:github.com/securego/gosec/v2/cmd/gosec" = "2.22.11"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.1.4"
+
+[env]
+GOTOOLCHAIN = "local"
+GRAFANA_URL = "http://127.0.0.1:3000"
+
+[settings]
+experimental = true
+
+# ---------- setup ----------
+
+[tasks.setup]
+description = "Install frontend and backend dependencies"
+run = ["pnpm install --frozen-lockfile", "go mod download"]
+
+# ---------- build ----------
+
+[tasks."build:frontend"]
+description = "Build the frontend with the scaffolded webpack config"
+run = "pnpm run build"
+
+[tasks."build:backend"]
+description = "Build the backend binary for the current platform (SDK mage targets)"
+run = "mage -v build:linux"
+
+[tasks."build:all"]
+description = "Build the backend for every platform Grafana supports"
+run = "mage -v buildAll"
+
+[tasks.build]
+description = "Build frontend and backend"
+depends = ["build:frontend", "build:backend"]
+
+[tasks.dev]
+description = "Watch and rebuild the frontend"
+run = "pnpm run dev"
+
+# ---------- quality ----------
+
+[tasks.typecheck]
+description = "TypeScript type check"
+run = "pnpm run typecheck"
+
+[tasks."lint:frontend"]
+description = "ESLint and Prettier check"
+run = ["pnpm run lint", "pnpm run format:check"]
+
+[tasks."lint:backend"]
+description = "golangci-lint (govet, staticcheck, gosec, errcheck, revive, ...) and go vet"
+run = ["go vet ./...", "golangci-lint run ./..."]
+
+[tasks.lint]
+description = "All linters"
+depends = ["lint:frontend", "lint:backend", "typecheck"]
+
+[tasks.fix]
+description = "Auto-fix lint and formatting issues"
+run = ["pnpm run lint:fix", "golangci-lint run --fix ./...", "golangci-lint fmt ./..."]
+
+# ---------- tests ----------
+
+[tasks."test:frontend"]
+description = "Jest unit tests"
+run = "pnpm run test:ci"
+
+[tasks."test:backend"]
+description = "Go unit tests with the race detector and coverage"
+run = "go test -race -count=1 -coverprofile=coverage.out ./pkg/..."
+
+[tasks."test:fuzz"]
+description = "Short fuzz run for parsers (FUZZTIME, default 30s)"
+run = "go test -run='^$' -fuzz=FuzzEval -fuzztime=${FUZZTIME:-30s} ./pkg/manifest"
+
+[tasks."test:e2e"]
+description = "Playwright + @grafana/plugin-e2e against $GRAFANA_URL (start Grafana first: mise run grafana)"
+run = "pnpm exec playwright test"
+
+[tasks.test]
+description = "Unit tests (frontend and backend)"
+depends = ["test:frontend", "test:backend"]
+
+# ---------- security ----------
+
+[tasks."audit:frontend"]
+description = "pnpm audit for high and critical production advisories (exceptions: docs/security/audit-exceptions.md)"
+run = "pnpm run audit"
+
+[tasks.gosec]
+description = "gosec static security scan"
+run = "gosec -quiet ./pkg/..."
+
+[tasks.govulncheck]
+description = "Known Go vulnerabilities reachable from our code"
+run = "govulncheck ./..."
+
+[tasks.security]
+description = "All security checks"
+depends = ["audit:frontend", "gosec", "govulncheck"]
+
+# ---------- local Grafana ----------
+
+[tasks.provisioning]
+description = "Regenerate dev provisioning from src/samples"
+run = "pnpm run provisioning"
+
+[tasks.grafana]
+description = "Build and run Grafana locally without Docker on :3000 (admin/admin)"
+depends = ["build", "provisioning"]
+run = "scripts/local-grafana.sh"
+
+[tasks."grafana:stop"]
+description = "Stop the local Grafana"
+run = "scripts/local-grafana.sh stop"
+
+[tasks.server]
+description = "Run Grafana with docker compose"
+run = "docker compose up --build"
+
+[tasks.screenshots]
+description = "Regenerate docs/screenshots from a running Grafana"
+run = "python3 scripts/screenshots.py ${GRAFANA_URL}"
+
+# ---------- aggregate ----------
+
+[tasks.ci]
+description = "Everything CI runs except e2e: lint, typecheck, unit tests, security, build"
+depends = ["lint", "test", "security", "build"]

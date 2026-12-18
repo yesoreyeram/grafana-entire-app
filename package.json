@@ -5,14 +5,18 @@
     "build": "webpack -c ./webpack.config.ts --env production",
     "dev": "webpack -w -c ./webpack.config.ts --env development",
     "test": "jest --watch --onlyChanged",
-    "test:ci": "jest --passWithNoTests --maxWorkers 4",
+    "test:ci": "jest --maxWorkers 4",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --cache .",
-    "lint:fix": "npm run lint -- --fix && prettier --write --list-different .",
+    "lint:fix": "pnpm run lint --fix && prettier --write --list-different .",
     "e2e": "playwright test",
     "server": "docker compose up --build",
     "sign": "sign-plugin",
-    "provisioning": "node scripts/provisioning.mjs"
+    "provisioning": "node scripts/provisioning.mjs",
+    "test:coverage": "jest --coverage --maxWorkers 4",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "audit": "pnpm audit --audit-level high --prod"
   },
   "author": "Yesoreyeram",
   "license": "Apache-2.0",
@@ -80,5 +84,12 @@
     "react-router-dom": "^6.30.6",
     "rxjs": "^7.8.2"
   },
-  "packageManager": "npm@10.9.9"
+  "packageManager": "pnpm@10.26.1",
+  "pnpm": {
+    "auditConfig": {
+      "ignoreGhsas": [
+        "GHSA-x8j4-g9rr-8j87"
+      ]
+    }
+  }
 }

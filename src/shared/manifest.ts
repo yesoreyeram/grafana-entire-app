@@ -106,9 +106,12 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
       return { manifest, error: `url.value is required when url.type is "${t}".` };
     }
     const ids = manifest.queries.map((q) => q.id);
-    const dupe = ids.find((id, i) => !id || ids.indexOf(id) !== i);
-    if (dupe !== undefined) {
-      return { manifest, error: dupe ? `Query id "${dupe}" is used twice.` : 'Every query needs an "id".' };
+    if (ids.some((id) => !id)) {
+      return { manifest, error: 'Every query needs an "id".' };
+    }
+    const dupe = ids.find((id, i) => ids.indexOf(id) !== i);
+    if (dupe) {
+      return { manifest, error: `Query id "${dupe}" is used twice.` };
     }
     return { manifest };
   } catch (e) {

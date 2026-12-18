@@ -1,0 +1,8 @@
+# Generated or managed files
+pnpm-lock.yaml
+provisioning/
+dist/
+coverage/
+playwright-report/
+test-results/
+.config/

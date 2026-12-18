@@ -104,6 +104,7 @@ export function QueryEditor({ datasource, query, onChange, onRunQuery }: Props) 
     <Stack direction="column" gap={1}>
       <InlineField label="Query" labelWidth={12}>
         <Select
+          inputId={`entire-query-${query.refId}`}
           width={40}
           options={manifest.queries.map((q) => ({ label: q.label ?? q.id, value: q.id }))}
           value={query.queryId ?? null}

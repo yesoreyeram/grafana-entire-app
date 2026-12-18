@@ -121,6 +121,16 @@ func Parse(raw string) (*Manifest, error) {
 	if len(m.Queries) == 0 {
 		return nil, fmt.Errorf("manifest has no queries")
 	}
+	seen := make(map[string]bool, len(m.Queries))
+	for _, q := range m.Queries {
+		if q.ID == "" {
+			return nil, fmt.Errorf("every query needs an id")
+		}
+		if seen[q.ID] {
+			return nil, fmt.Errorf("query id %q is used twice", q.ID)
+		}
+		seen[q.ID] = true
+	}
 	switch m.URLType() {
 	case "input":
 	case "static", "template":
