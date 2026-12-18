@@ -86,6 +86,11 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 
 ```jsonc
 {
+  // Format version. Manifests without one are read as version 1 HTTP manifests; a newer
+  // version than the plugin knows is refused (upgrade the plugin).
+  "schemaVersion": 1,
+  // Runtime: http or sql. Required with schemaVersion. Only http runs today.
+  "kind": "http",
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
 
@@ -143,6 +148,8 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
   ],
 }
 ```
+
+**Limits:** a manifest is at most 256 KiB (UTF-8) and has at most 200 queries.
 
 **JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
 

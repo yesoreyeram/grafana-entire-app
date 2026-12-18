@@ -65,6 +65,10 @@ export function DefinitionTab({ text, onChange, error, diff, isNew }: Props) {
         <Collapse label="Manifest cheat sheet" isOpen={help} onToggle={() => setHelp(!help)} collapsible>
           <div className={s.muted}>
             <p>
+              <code>schemaVersion</code>: 1. <code>kind</code>: <code>http</code> (or <code>sql</code>, not runnable
+              yet). At most 256 KiB and 200 queries.
+            </p>
+            <p>
               <code>url.type</code>: <code>input</code> (each connection enters a URL), <code>static</code> (fixed{' '}
               <code>url.value</code>), or <code>template</code> (<code>url.value</code> with{' '}
               <code>{'${config.key}'}</code> parts).

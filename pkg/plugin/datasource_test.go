@@ -262,3 +262,17 @@ func TestQueryErrorsAreRedacted(t *testing.T) {
 		t.Fatalf("expected a redacted error, got %v", res.Error)
 	}
 }
+
+func TestRuntimeIsSelectedByKind(t *testing.T) {
+	sqlManifest := `{"schemaVersion":1,"kind":"sql","name":"demo","health":{"path":"/"},"queries":[{"id":"q","request":{"path":"/"}}]}`
+	ds := newDS(t, "http://127.0.0.1:1", map[string]any{}, nil)
+	ds.source = staticSource{mustManifest(t, sqlManifest)}
+
+	if res := run(t, ds, `{"queryId":"q"}`); res.Error == nil || !strings.Contains(res.Error.Error(), `kind "sql"`) {
+		t.Fatalf("query: expected an unsupported kind error, got %v", res.Error)
+	}
+	res, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, `kind "sql"`) {
+		t.Fatalf("health: expected an unsupported kind error, got %+v", res)
+	}
+}

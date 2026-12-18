@@ -1,4 +1,6 @@
 {
+  "schemaVersion": 1,
+  "kind": "http",
   "name": "jsonplaceholder",
   "description": "Users, posts and todos from https://jsonplaceholder.typicode.com",
   "url": {

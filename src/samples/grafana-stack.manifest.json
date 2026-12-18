@@ -1,4 +1,6 @@
 {
+  "schemaVersion": 1,
+  "kind": "http",
   "name": "grafana-stack",
   "description": "Dashboards and data sources of a Grafana Cloud stack. The URL is built from the stack slug.",
   "url": {

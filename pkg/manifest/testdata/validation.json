@@ -637,6 +637,185 @@
           }
         ]
       }
+    },
+    {
+      "name": "an unversioned manifest is migrated to http",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "schemaVersion 1 with kind http",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "schemaVersion 1 with kind sql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unversioned manifest may declare its kind",
+      "manifest": {
+        "kind": "sql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "schemaVersion 1 requires kind",
+      "manifest": {
+        "schemaVersion": 1,
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "kind must be http or sql"
+    },
+    {
+      "name": "unknown kind is rejected",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "grpc",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "kind must be http or sql"
+    },
+    {
+      "name": "kind must be a string",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": 3,
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "kind must be"
+    },
+    {
+      "name": "newer schemaVersion is refused",
+      "manifest": {
+        "schemaVersion": 2,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "schemaVersion 2 is newer than this plugin supports"
+    },
+    {
+      "name": "schemaVersion 0 is rejected",
+      "manifest": {
+        "schemaVersion": 0,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "schemaVersion must be a whole number"
+    },
+    {
+      "name": "fractional schemaVersion is rejected",
+      "manifest": {
+        "schemaVersion": 1.5,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "schemaVersion must be a whole number"
+    },
+    {
+      "name": "string schemaVersion is rejected",
+      "manifest": {
+        "schemaVersion": "1",
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "schemaVersion must be a whole number"
     }
   ]
 }

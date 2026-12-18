@@ -64,7 +64,13 @@ export interface ManifestURL {
   description?: string;
 }
 
+/** The runtime a manifest runs on (MAN-FR-15). */
+export type ManifestKind = 'http' | 'sql';
+
 export interface Manifest {
+  /** Format version (MAN-FR-16); manifests without one are migrated to SCHEMA_VERSION. */
+  schemaVersion?: number;
+  kind?: ManifestKind;
   name: string;
   description?: string;
   url?: ManifestURL;
@@ -250,12 +256,65 @@ export function isEmptyValue(value: unknown): boolean {
   return String(value) === '';
 }
 
+/** Mirrors the constants in pkg/manifest/format_rules.go (MAN-FR-15, MAN-FR-16, MAN-NFR-01). */
+export const SCHEMA_VERSION = 1;
+export const MANIFEST_KINDS: ManifestKind[] = ['http', 'sql'];
+export const MAX_MANIFEST_BYTES = 256 * 1024;
+export const MAX_QUERIES = 200;
+
+/** UTF-8 length of a string, which is what the backend's size limit counts. */
+export function utf8Length(text: string): number {
+  let bytes = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * Checks schemaVersion, kind and the query count with the same rules as migrate and validateFormat in
+ * pkg/manifest/format_rules.go. A manifest without a schemaVersion predates versioning and is an HTTP manifest.
+ */
+export function validateFormat(manifest: Manifest): string | undefined {
+  const version: unknown = manifest.schemaVersion;
+  if (version !== undefined) {
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) {
+      return `schemaVersion must be a whole number of at least 1, not ${JSON.stringify(version)}`;
+    }
+    if (version > SCHEMA_VERSION) {
+      return `schemaVersion ${version} is newer than this plugin supports (${SCHEMA_VERSION}): upgrade the Entire plugin`;
+    }
+  }
+  const kind: unknown = manifest.kind;
+  if (kind === undefined) {
+    if (version !== undefined) {
+      return 'kind must be http or sql: every manifest with a schemaVersion declares its kind';
+    }
+  } else if (!MANIFEST_KINDS.includes(kind as ManifestKind)) {
+    return `kind must be http or sql, not ${JSON.stringify(kind)}`;
+  }
+  const count = Array.isArray(manifest.queries) ? manifest.queries.length : 0;
+  if (count > MAX_QUERIES) {
+    return `a manifest can have at most ${MAX_QUERIES} queries, not ${count}`;
+  }
+  return undefined;
+}
+
 export function parseManifest(text?: string): { manifest?: Manifest; error?: string } {
   if (!text || !text.trim()) {
     return { error: 'The manifest is empty.' };
   }
+  const size = utf8Length(text);
+  if (size > MAX_MANIFEST_BYTES) {
+    return { error: `The manifest is larger than ${MAX_MANIFEST_BYTES / 1024} KiB (${size} bytes).` };
+  }
   try {
     const manifest = JSON.parse(text) as Manifest;
+    const formatError = validateFormat(manifest);
+    if (formatError) {
+      return { manifest, error: formatError };
+    }
     if (!Array.isArray(manifest.queries) || manifest.queries.length === 0) {
       return { manifest, error: 'Add at least one entry to "queries".' };
     }
@@ -377,6 +436,8 @@ export function compareManifests(
 export const SAMPLE_MANIFESTS = [httpbin, jsonplaceholder, grafanaStack] as unknown as Manifest[];
 
 export const BLANK_MANIFEST: Omit<Manifest, 'name'> = {
+  schemaVersion: SCHEMA_VERSION,
+  kind: 'http',
   description: 'What this API provides',
   url: { type: 'input', placeholder: 'https://api.example.com' },
   auth: { types: ['none', 'bearer'] },

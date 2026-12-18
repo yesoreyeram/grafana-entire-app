@@ -21,19 +21,20 @@ which connection fields it needs, and which queries it offers. It contains no co
 | MAN-FR-12 | Templates may only reference declared params and connection fields; unknown references are validation errors.                                                                                   | P0       | Todo   |
 | MAN-FR-13 | Pagination: `cursor`, `page`/`offset` and `Link` header strategies with a page limit.                                                                                                           | P1       | Todo   |
 | MAN-FR-14 | Query-param options can come from another query (dependent dropdowns).                                                                                                                          | P1       | Todo   |
-| MAN-FR-15 | Manifests declare `kind: http` or `kind: sql`; the runtime is selected from it.                                                                                                                 | P0       | Todo   |
-| MAN-FR-16 | Manifests carry a `schemaVersion` so the format can evolve with migrations.                                                                                                                     | P0       | Todo   |
+| MAN-FR-15 | Manifests declare `kind: http` or `kind: sql`; the runtime is selected from it.                                                                                                                 | P0       | Done   |
+| MAN-FR-16 | Manifests carry a `schemaVersion` so the format can evolve with migrations.                                                                                                                     | P0       | Done   |
 | MAN-FR-17 | Request templates: `method` is `GET` (default) or `POST`; `path` starts with `/` and has no `?`, `#`, `\` or `.`/`..` segments; reserved headers (HTTP-FR-03, SEC-FR-04) are rejected.          | P0       | Done   |
 | MAN-FR-18 | `auth` is validated: `types` only `none`, `basic`, `bearer`, `apiKey`; `apiKey.in` is `header` or `query`; an API key header name follows the header deny-list (SEC-FR-04).                     | P0       | Done   |
 | MAN-FR-19 | Connection field and param values are checked against their type on the server: numbers parse, `select` values are one of the options when options are declared (dashboard variables excepted). | P1       | Todo   |
+| MAN-FR-20 | The UI shows the kind of each manifest and marks manifests whose kind has no runtime in this build as not runnable (grid, connection picker, Test tab).                                         | P1       | Todo   |
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                         | Priority | Status                                                      |
-| ---------- | --------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------------------- |
-| MAN-NFR-01 | Manifest size is limited to 256 KiB and 200 queries.                                                | P0       | Todo                                                        |
-| MAN-NFR-02 | Parsing and validation are deterministic and identical in Go and TypeScript (shared test fixtures). | P0       | Partial (shared fixtures for request, auth and input rules) |
-| MAN-NFR-03 | The format is documented with a reference and examples for each feature.                            | P1       | Partial (README)                                            |
+| ID         | Requirement                                                                                         | Priority | Status                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------- |
+| MAN-NFR-01 | Manifest size is limited to 256 KiB and 200 queries.                                                | P0       | Done                                                          |
+| MAN-NFR-02 | Parsing and validation are deterministic and identical in Go and TypeScript (shared test fixtures). | P0       | Partial (shared fixtures for format, request, auth and input) |
+| MAN-NFR-03 | The format is documented with a reference and examples for each feature.                            | P1       | Partial (README)                                              |
 
 ## Acceptance
 

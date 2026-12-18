@@ -1,4 +1,6 @@
 {
+  "schemaVersion": 1,
+  "kind": "http",
   "name": "httpbin",
   "description": "httpbin.org test endpoints: check basic auth, bearer tokens and API key headers, and echo query parameters",
   "url": {

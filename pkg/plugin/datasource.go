@@ -54,6 +54,20 @@ func (d *Datasource) manifest(ctx context.Context, draft bool) (*manifest.Manife
 	return d.source.Resolve(ctx, d.settings.Manifest, draft)
 }
 
+// runnable resolves the manifest and checks that this build has a runtime for
+// its kind (MAN-FR-15). HTTP is the only runtime so far; the SQL runtime arrives
+// with the SQL connector (SQL-FR-*).
+func (d *Datasource) runnable(ctx context.Context, draft bool) (*manifest.Manifest, error) {
+	m, err := d.manifest(ctx, draft)
+	if err != nil {
+		return nil, err
+	}
+	if m.Kind != manifest.KindHTTP {
+		return nil, fmt.Errorf("manifest %s is of kind %q, which this version of Entire can't run: only http connections are supported", m.Name, m.Kind)
+	}
+	return m, nil
+}
+
 // Dispose is called when settings change and a new instance replaces this one.
 func (d *Datasource) Dispose() { d.client.CloseIdleConnections() }
 
@@ -79,7 +93,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
-	m, err := d.manifest(ctx, qm.Draft)
+	m, err := d.runnable(ctx, qm.Draft)
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
@@ -150,7 +164,7 @@ func (d *Datasource) redact(s string) string {
 // CheckHealth backs "Save & test": it parses the manifest and, if the manifest
 // declares a health request, sends it.
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
-	m, err := d.manifest(ctx, false)
+	m, err := d.runnable(ctx, false)
 	if err != nil {
 		return d.unhealthy(err)
 	}

@@ -11,6 +11,11 @@ import (
 
 // Manifest describes one API.
 type Manifest struct {
+	// Version is the format version (MAN-FR-16); Parse migrates older manifests
+	// and sets it to SchemaVersion.
+	Version *int `json:"schemaVersion,omitempty"`
+	// Kind selects the runtime: http or sql (MAN-FR-15).
+	Kind        string      `json:"kind,omitempty"`
 	Name        string      `json:"name"`
 	Description string      `json:"description,omitempty"`
 	URL         *URL        `json:"url,omitempty"`
@@ -111,14 +116,25 @@ type Field struct {
 	Type string `json:"type,omitempty"` // string (default), number, time, boolean
 }
 
-// Parse decodes a manifest and checks the few things the runtime needs.
+// Parse decodes a manifest, migrates it to the current schema version and
+// validates it. The TypeScript validator in src/shared/manifest.ts applies the
+// same rules (MAN-NFR-02).
 func Parse(raw string) (*Manifest, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, fmt.Errorf("no manifest: pick a manifest version in this connection's settings (manifests are managed in the Entire app)")
 	}
+	if err := checkSize(raw); err != nil {
+		return nil, err
+	}
 	var m Manifest
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil, fmt.Errorf("manifest is not valid JSON: %w", err)
+		return nil, decodeError(err)
+	}
+	if err := m.migrate(); err != nil {
+		return nil, err
+	}
+	if err := m.validateFormat(); err != nil {
+		return nil, err
 	}
 	if len(m.Queries) == 0 {
 		return nil, fmt.Errorf("manifest has no queries")
