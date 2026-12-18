@@ -7,11 +7,11 @@
 [tools]
 node = "24"
 pnpm = "10.26.1"
-go = "1.24.7"
-golangci-lint = "2.5.0"
-"go:github.com/magefile/mage" = "1.15.0"
-"go:github.com/securego/gosec/v2/cmd/gosec" = "2.22.11"
-"go:golang.org/x/vuln/cmd/govulncheck" = "1.1.4"
+go = "1.27.5"
+golangci-lint = "2.16.0"
+"go:github.com/magefile/mage" = "1.17.2"
+"go:github.com/securego/gosec/v2/cmd/gosec" = "2.30.0"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.11.0"
 
 [env]
 GOTOOLCHAIN = "local"

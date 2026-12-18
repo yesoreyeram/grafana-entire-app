@@ -163,7 +163,7 @@ See the epics in GitHub issues and [`docs/requirements/`](docs/requirements/).
 
 ## Development notes
 
-- Go 1.24 with `grafana-plugin-sdk-go` v0.284.0. The backend binary is built into
+- Go 1.27 with `grafana-plugin-sdk-go` v0.303. The backend binary is built into
   `dist/datasource/` (the nested datasource), as the SDK's mage targets do for apps with nested
   backend datasources.
 - `.config/` is managed by `@grafana/create-plugin`; it was regenerated for the app plugin ID. The

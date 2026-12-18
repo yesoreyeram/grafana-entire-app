@@ -25,8 +25,8 @@ mise run ci                        # lint, typecheck, unit tests, security, buil
 Package manager: **pnpm** (`pnpm-lock.yaml`). Install scripts are disabled in `.npmrc`. Audit
 exceptions need a justification in [`docs/security/audit-exceptions.md`](security/audit-exceptions.md).
 
-Without mise, run the commands in `mise.toml` directly. Go is 1.24 with `grafana-plugin-sdk-go`
-v0.284.0; behind a restrictive proxy use `GOPROXY='https://proxy.golang.org|direct' GOTOOLCHAIN=local`.
+Without mise, run the commands in `mise.toml` directly. Go is 1.27.5 with `grafana-plugin-sdk-go`
+v0.303. Without mise, `GOTOOLCHAIN=go1.27.5` downloads the toolchain through the Go module proxy.
 Set `PLAYWRIGHT_CHANNEL=chrome` to run e2e with an installed Google Chrome.
 
 ## CI

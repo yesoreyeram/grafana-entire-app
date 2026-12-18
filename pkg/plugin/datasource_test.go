@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/config"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
@@ -127,9 +128,9 @@ func TestRegistryResolvesLiveManifestAndDraft(t *testing.T) {
 		}}}}`))
 	}))
 	defer grafana.Close()
-	ctx := backend.WithGrafanaConfig(context.Background(), backend.NewGrafanaCfg(map[string]string{
-		backend.AppURL:          grafana.URL,
-		backend.AppClientSecret: "sa-token",
+	ctx := config.WithGrafanaConfig(context.Background(), config.NewGrafanaCfg(map[string]string{
+		config.AppURL:          grafana.URL,
+		config.AppClientSecret: "sa-token",
 	}))
 	now := time.Now()
 	reg := newGrafanaRegistry()

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/config"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
@@ -130,7 +130,7 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) 
 }
 
 func (r *grafanaRegistry) fetch(ctx context.Context) (*registryDoc, error) {
-	cfg := backend.GrafanaConfigFromContext(ctx)
+	cfg := config.GrafanaConfigFromContext(ctx)
 	appURL, err := cfg.AppURL()
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach the manifest registry: %w", err)
