@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -117,6 +118,27 @@ func TestRoundTripperChecksHostBeforeSending(t *testing.T) {
 	_ = resp.Body.Close()
 	if sent != 1 {
 		t.Errorf("sent %d requests, want only the allowed one", sent)
+	}
+}
+
+func TestRoundTripperChecksSchemeBeforeSending(t *testing.T) {
+	sent := 0
+	next := roundTripperFunc(func(*http.Request) (*http.Response, error) {
+		sent++
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+	rt := RoundTripper(mustParse(t, Config{}), next)
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://api.example.com/x", nil)
+	resp, err := rt.RoundTrip(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if !IsBlocked(err) || !strings.Contains(err.Error(), "use https") {
+		t.Fatalf("error = %v, want an http refusal", err)
+	}
+	if sent != 0 {
+		t.Errorf("sent %d requests, want none", sent)
 	}
 }
 

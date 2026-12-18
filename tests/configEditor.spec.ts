@@ -71,9 +71,27 @@ test('Save & test refuses a loopback URL under the default host policy (SEC-FR-0
     .getByGrafanaSelector(selectors.components.Select.option)
     .getByText('jsonplaceholder', { exact: true })
     .click();
-  // Grafana's own address: loopback is on the built-in deny list.
-  await page.getByRole('textbox', { name: 'URL' }).fill('http://localhost:3000');
+  // Grafana's host: loopback is on the built-in deny list. https, so the scheme rule (SEC-FR-02) passes.
+  await page.getByRole('textbox', { name: 'URL' }).fill('https://localhost:3000');
 
   await expect(configPage.saveAndTest()).not.toBeOK();
   await expect(page.getByText(/blocked by the Entire host policy: loopback address/)).toBeVisible();
+});
+
+test('Save & test refuses plain http unless the server admin allows it (SEC-FR-02)', async ({
+  createDataSourceConfigPage,
+  page,
+  selectors,
+}) => {
+  const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
+  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
+  await configPage
+    .getByGrafanaSelector(selectors.components.Select.option)
+    .getByText('jsonplaceholder', { exact: true })
+    .click();
+  // A public host, so only the scheme rule applies; the request is refused before it is sent.
+  await page.getByRole('textbox', { name: 'URL' }).fill('http://jsonplaceholder.typicode.com');
+
+  await expect(configPage.saveAndTest()).not.toBeOK();
+  await expect(page.getByText(/plain http is not allowed, use https/)).toBeVisible();
 });

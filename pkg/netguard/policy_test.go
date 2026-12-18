@@ -220,3 +220,76 @@ func exempted(p *Policy, ip netip.Addr) bool {
 	}
 	return false
 }
+
+// SEC-FR-02: https always, http only when the admin allows it.
+func TestCheckScheme(t *testing.T) {
+	httpsOnly := mustParse(t, Config{})
+	allowHTTP := mustParse(t, Config{AllowHTTP: true})
+	tests := []struct {
+		name   string
+		policy *Policy
+		scheme string
+		want   string // "" means allowed
+	}{
+		{"https by default", httpsOnly, "https", ""},
+		{"upper-case https", httpsOnly, "HTTPS", ""},
+		{"http by default", httpsOnly, "http", "plain http is not allowed"},
+		{"http when allowed", allowHTTP, "http", ""},
+		{"https when http is allowed", allowHTTP, "https", ""},
+		{"ftp even when http is allowed", allowHTTP, "ftp", `scheme "ftp" is not allowed`},
+		{"empty scheme", allowHTTP, "", `scheme "" is not allowed`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.policy.CheckScheme("API.example.com", tt.scheme)
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("CheckScheme(%q) = %v, want allowed", tt.scheme, err)
+				}
+				return
+			}
+			if !IsBlocked(err) || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), `"api.example.com"`) {
+				t.Fatalf("CheckScheme(%q) = %v, want a refusal naming the host and %q", tt.scheme, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoadAllowHTTP(t *testing.T) {
+	tests := []struct {
+		value     string
+		allowHTTP bool
+		invalid   bool
+	}{
+		{"", false, false},
+		{"false", false, false},
+		{" true ", true, false},
+		{"1", true, false},
+		{"yes", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			p := Load(func(k string) string {
+				if k == EnvAllowHTTP {
+					return tt.value
+				}
+				return ""
+			})
+			if tt.invalid {
+				if p.Err() == nil || !strings.Contains(p.Err().Error(), "allow_http") {
+					t.Fatalf("Err() = %v, want an allow_http config error", p.Err())
+				}
+				if err := p.CheckScheme("api.example.com", "https"); err == nil {
+					t.Error("an invalid policy must refuse every request")
+				}
+				return
+			}
+			if p.Err() != nil {
+				t.Fatalf("Err() = %v", p.Err())
+			}
+			if got := p.CheckScheme("api.example.com", "http") == nil; got != tt.allowHTTP {
+				t.Errorf("http allowed = %v, want %v", got, tt.allowHTTP)
+			}
+		})
+	}
+}

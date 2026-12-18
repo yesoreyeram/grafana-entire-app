@@ -7,10 +7,11 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 )
 
-// TestMain lets tests reach httptest servers on loopback, which the default
-// host policy refuses (SEC-FR-01). Tests of the policy itself swap it out.
+// TestMain lets tests reach plain-http httptest servers on loopback, which the
+// default host policy refuses (SEC-FR-01, SEC-FR-02). Tests of the policy
+// itself swap it out.
 func TestMain(m *testing.M) {
-	p, err := netguard.Parse(netguard.Config{AllowedInternalNetworks: "127.0.0.0/8, ::1"})
+	p, err := netguard.Parse(netguard.Config{AllowedInternalNetworks: "127.0.0.0/8, ::1", AllowHTTP: true})
 	if err != nil {
 		panic(err)
 	}

@@ -85,13 +85,15 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 ## Restricting the hosts connections call
 
 Server admins restrict where connections may send requests in `grafana.ini`; loopback, link-local
-and cloud metadata addresses are refused by default. See
+and cloud metadata addresses are refused by default, and only `https` is sent unless
+`allow_http = true`. See
 [docs/security/host-policy.md](docs/security/host-policy.md).
 
 ```ini
 [plugin.yesoreyeram-entire-datasource]
 allowed_hosts = api.example.com, *.example.org, 10.20.0.0/16
 denied_hosts = 10.0.0.0/8
+allow_http = false
 ```
 
 ## Manifest reference

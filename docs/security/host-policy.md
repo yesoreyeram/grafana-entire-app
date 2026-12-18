@@ -1,4 +1,4 @@
-# Host policy (SEC-FR-01)
+# Host policy (SEC-FR-01, SEC-FR-02)
 
 Manifests let users make the Grafana server send HTTP requests. The host policy decides which
 targets those requests may reach. Only Grafana **server admins** set it, in `grafana.ini` (or the
@@ -14,10 +14,20 @@ allowed_hosts = api.example.com, *.example.org, 10.20.0.0/16
 denied_hosts = vault.example.org, 10.0.0.0/8
 ; CIDR ranges exempt from the built-in deny list, e.g. an upstream on the Grafana host in development.
 allowed_internal_networks = 127.0.0.1/32
+; Let connections send plain http requests. Default false: https only.
+allow_http = false
 ```
 
 Grafana passes each key to the plugin process as `GF_PLUGIN_<KEY>` (`GF_PLUGIN_ALLOWED_HOSTS`, ...).
 Lists are separated by commas or whitespace. Restart Grafana after changing them.
+
+## https only (SEC-FR-02)
+
+Connections send `https` requests only, so credentials and query results always travel over TLS.
+Plain `http` is refused, on the first request and on every redirect (an `https` upstream can't
+downgrade to `http`), unless a server admin sets `allow_http = true` (`GF_PLUGIN_ALLOW_HTTP`), for
+example for an internal API without TLS or a development upstream. Values are `true`/`false` (also
+`1`/`0`); anything else is an invalid policy and fails closed. Other schemes are never sent.
 
 ## Built-in deny list
 
@@ -37,8 +47,8 @@ self-hosted APIs live there; deny them with `denied_hosts` if connections must s
 
 ## Enforcement
 
-- **Before sending** each request (and each redirect, which is a new request) the hostname is
-  checked; IP literals are checked as addresses.
+- **Before sending** each request (and each redirect, which is a new request) the hostname and
+  then the scheme are checked; IP literals are checked as addresses.
 - **When dialing**, the plugin resolves the name itself and connects only to addresses the policy
   allows. The checked address is the address connected to, so a DNS answer that changes between
   check and connect (DNS rebinding) can't get through.
@@ -54,3 +64,5 @@ self-hosted APIs live there; deny them with `denied_hosts` if connections must s
   proxy as well.
 - Grafana's secure socks proxy: the SDK replaces the dialer, so again only the hostname check
   applies.
+
+The scheme rule applies with and without a proxy.

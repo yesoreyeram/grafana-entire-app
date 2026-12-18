@@ -124,12 +124,16 @@ func ipNetwork(network string) string {
 	}
 }
 
-// RoundTripper checks each request's hostname before passing it on. Every
-// redirect is a new request, so it is checked too. Through an HTTP or SOCKS
-// proxy only this hostname check applies, as the proxy resolves the name.
+// RoundTripper checks each request's hostname and scheme before passing it
+// on. Every redirect is a new request, so it is checked too. Through an HTTP or
+// SOCKS proxy only these checks apply, as the proxy resolves the name.
 func RoundTripper(policy *Policy, next http.RoundTripper) http.RoundTripper {
 	return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-		if err := policy.CheckHost(req.URL.Hostname()); err != nil {
+		host := req.URL.Hostname()
+		if err := policy.CheckHost(host); err != nil {
+			return nil, err
+		}
+		if err := policy.CheckScheme(host, req.URL.Scheme); err != nil {
 			return nil, err
 		}
 		return next.RoundTrip(req)

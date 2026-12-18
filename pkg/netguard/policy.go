@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strconv"
 	"strings"
 )
 
@@ -28,6 +29,9 @@ type Config struct {
 	// AllowedInternalNetworks are CIDR ranges exempt from the built-in deny
 	// list, e.g. 127.0.0.1/32 for an upstream on the Grafana host in development.
 	AllowedInternalNetworks string
+	// AllowHTTP lets connections send plain http requests (SEC-FR-02). Off by
+	// default: credentials and query results then always travel over TLS.
+	AllowHTTP bool
 }
 
 // Environment variables Grafana sets from [plugin.yesoreyeram-entire-datasource]:
@@ -36,6 +40,7 @@ const (
 	EnvAllowedHosts            = "GF_PLUGIN_ALLOWED_HOSTS"
 	EnvDeniedHosts             = "GF_PLUGIN_DENIED_HOSTS"
 	EnvAllowedInternalNetworks = "GF_PLUGIN_ALLOWED_INTERNAL_NETWORKS"
+	EnvAllowHTTP               = "GF_PLUGIN_ALLOW_HTTP"
 )
 
 // builtinDenied are never dialed unless AllowedInternalNetworks exempts them:
@@ -77,10 +82,11 @@ type hostList struct {
 // Policy is a parsed Config. A Policy whose config failed to parse refuses
 // every target and reports the config error, so a typo never opens the policy.
 type Policy struct {
-	allowed  hostList
-	denied   hostList
-	internal []netip.Prefix
-	err      error
+	allowed   hostList
+	denied    hostList
+	internal  []netip.Prefix
+	allowHTTP bool
+	err       error
 }
 
 // Parse validates a Config.
@@ -100,21 +106,43 @@ func Parse(c Config) (*Policy, error) {
 	for _, h := range builtinDeniedHosts {
 		denied.names[h] = true
 	}
-	return &Policy{allowed: allowed, denied: denied, internal: internal}, nil
+	return &Policy{allowed: allowed, denied: denied, internal: internal, allowHTTP: c.AllowHTTP}, nil
 }
 
 // Load reads the policy from the environment Grafana gives the plugin. An
 // invalid config yields a Policy that refuses everything (see Err).
 func Load(getenv func(string) string) *Policy {
-	p, err := Parse(Config{
-		AllowedHosts:            getenv(EnvAllowedHosts),
-		DeniedHosts:             getenv(EnvDeniedHosts),
-		AllowedInternalNetworks: getenv(EnvAllowedInternalNetworks),
-	})
+	p, err := parseEnv(getenv)
 	if err != nil {
 		return &Policy{err: fmt.Errorf("the host policy in [plugin.yesoreyeram-entire-datasource] of Grafana's config is invalid, so no requests are sent: %w", err)}
 	}
 	return p
+}
+
+func parseEnv(getenv func(string) string) (*Policy, error) {
+	allowHTTP, err := parseBool(getenv(EnvAllowHTTP))
+	if err != nil {
+		return nil, fmt.Errorf("allow_http: %w", err)
+	}
+	return Parse(Config{
+		AllowedHosts:            getenv(EnvAllowedHosts),
+		DeniedHosts:             getenv(EnvDeniedHosts),
+		AllowedInternalNetworks: getenv(EnvAllowedInternalNetworks),
+		AllowHTTP:               allowHTTP,
+	})
+}
+
+// parseBool reads a switch; unset means off.
+func parseBool(s string) (bool, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		return false, fmt.Errorf("%q is not true or false", s)
+	}
+	return b, nil
 }
 
 // Err is the config error of a policy that refuses everything, or nil.
@@ -138,6 +166,26 @@ func (p *Policy) CheckHost(host string) error {
 		return nil
 	}
 	return blocked(host, "not in the allowed hosts")
+}
+
+// CheckScheme checks a request's URL scheme (SEC-FR-02): https always, http
+// only when the admin allows it. Every redirect hop is a new request, so an
+// https upstream can't downgrade the connection to http either.
+func (p *Policy) CheckScheme(host, scheme string) error {
+	if p.err != nil {
+		return p.err
+	}
+	switch strings.ToLower(scheme) {
+	case "https":
+		return nil
+	case "http":
+		if p.allowHTTP {
+			return nil
+		}
+		return blocked(normalizeHost(host), "plain http is not allowed, use https (a Grafana server admin can set allow_http = true)")
+	default:
+		return blocked(normalizeHost(host), fmt.Sprintf("scheme %q is not allowed, use https", scheme))
+	}
 }
 
 // CheckIP checks an address host resolved to, right before it is dialed.

@@ -52,9 +52,9 @@ func TestHostPolicyIsCheckedOnEveryRedirect(t *testing.T) {
 		policy netguard.Config
 		want   string
 	}{
-		{"redirect to a denied host", false, byName(target.srv.URL), netguard.Config{DeniedHosts: "localhost", AllowedInternalNetworks: "127.0.0.0/8"}, "denied host"},
-		{"redirect to cloud metadata", false, "http://169.254.169.254", netguard.Config{AllowedInternalNetworks: "127.0.0.0/8"}, "metadata"},
-		{"redirect outside the allow-list", true, target.srv.URL, netguard.Config{AllowedHosts: "localhost", AllowedInternalNetworks: "127.0.0.0/8"}, "not in the allowed hosts"},
+		{"redirect to a denied host", false, byName(target.srv.URL), netguard.Config{DeniedHosts: "localhost", AllowedInternalNetworks: "127.0.0.0/8", AllowHTTP: true}, "denied host"},
+		{"redirect to cloud metadata", false, "http://169.254.169.254", netguard.Config{AllowedInternalNetworks: "127.0.0.0/8", AllowHTTP: true}, "metadata"},
+		{"redirect outside the allow-list", true, target.srv.URL, netguard.Config{AllowedHosts: "localhost", AllowedInternalNetworks: "127.0.0.0/8", AllowHTTP: true}, "not in the allowed hosts"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -77,10 +77,76 @@ func TestHostPolicyIsCheckedOnEveryRedirect(t *testing.T) {
 
 func TestAllowListedUpstreamIsReached(t *testing.T) {
 	target := newRecorder(t)
-	withHostPolicy(t, testPolicy(t, netguard.Config{AllowedHosts: "127.0.0.1", AllowedInternalNetworks: "127.0.0.1"}))
+	withHostPolicy(t, testPolicy(t, netguard.Config{AllowedHosts: "127.0.0.1", AllowedInternalNetworks: "127.0.0.1", AllowHTTP: true}))
 	ds := newDS(t, target.srv.URL, map[string]any{}, nil)
 	if res := run(t, ds, `{"queryId":"raw"}`); res.Error != nil {
 		t.Fatalf("query failed: %v", res.Error)
+	}
+}
+
+// SEC-FR-02: without allow_http only https is sent, also after a redirect.
+func TestHTTPSRequiredUnlessAdminAllowsHTTP(t *testing.T) {
+	target := newRecorder(t)
+	tlsUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(tlsUpstream.Close)
+	downgrade := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.srv.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(downgrade.Close)
+	// The test servers' certificates are self-signed.
+	tlsSettings := func() map[string]any { return map[string]any{"tlsSkipVerify": true} }
+	httpsOnly := netguard.Config{AllowedInternalNetworks: "127.0.0.0/8"}
+
+	tests := []struct {
+		name     string
+		url      string
+		jsonData map[string]any
+		policy   netguard.Config
+		want     string // "" means the query succeeds
+	}{
+		{"http refused by default", target.srv.URL, map[string]any{}, httpsOnly, "plain http is not allowed"},
+		{"https to http redirect refused", downgrade.URL, tlsSettings(), httpsOnly, "plain http is not allowed"},
+		{"https allowed", tlsUpstream.URL, tlsSettings(), httpsOnly, ""},
+		{"http allowed by the admin", target.srv.URL, map[string]any{}, netguard.Config{AllowedInternalNetworks: "127.0.0.0/8", AllowHTTP: true}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := target.hits.Load()
+			withHostPolicy(t, testPolicy(t, tt.policy))
+			res := run(t, newDS(t, tt.url, tt.jsonData, nil), `{"queryId":"raw"}`)
+			if tt.want == "" {
+				if res.Error != nil {
+					t.Fatalf("query failed: %v", res.Error)
+				}
+				return
+			}
+			if res.Error == nil || !strings.Contains(res.Error.Error(), tt.want) || res.Status != backend.StatusForbidden {
+				t.Fatalf("query = %v (status %d), want a 403 containing %q", res.Error, res.Status, tt.want)
+			}
+			if target.hits.Load() != before {
+				t.Error("the http upstream was called")
+			}
+		})
+	}
+}
+
+func TestHealthCheckRequiresHTTPS(t *testing.T) {
+	target := newRecorder(t)
+	withHostPolicy(t, testPolicy(t, netguard.Config{AllowedInternalNetworks: "127.0.0.0/8"}))
+	ds := newDS(t, target.srv.URL, map[string]any{}, nil)
+	m, err := manifest.Parse(`{"name":"demo","health":{"path":"/health"},"queries":[{"id":"raw","request":{"path":"/stats"}}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds.source = staticSource{m}
+	health, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if health.Status != backend.HealthStatusError || !strings.Contains(health.Message, "use https") {
+		t.Errorf("health = %+v, want an http refusal", health)
+	}
+	if target.hits.Load() != 0 {
+		t.Errorf("upstream received %d requests, want none", target.hits.Load())
 	}
 }
 
