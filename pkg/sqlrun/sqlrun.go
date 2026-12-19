@@ -66,6 +66,11 @@ type driver struct {
 	// transaction. Databases whose DDL commits implicitly (MySQL) need it:
 	// there a read-only transaction alone doesn't stop CREATE or DROP.
 	sessionReadOnly string
+	// rollbackOnly marks databases without read-only transactions (SQL
+	// Server): statements run in an ordinary transaction that is still always
+	// rolled back, and only a read-only database user stops a statement that
+	// commits it itself.
+	rollbackOnly bool
 	// converters type columns that sqlutil's defaults would leave as text.
 	converters []sqlutil.Converter
 }
@@ -77,6 +82,12 @@ var drivers = map[string]driver{
 		versionQuery:    "SELECT VERSION()",
 		sessionReadOnly: "SET SESSION TRANSACTION READ ONLY",
 		converters:      mysqlConverters,
+	},
+	manifest.DriverMSSQL: {
+		open:         openMSSQL,
+		versionQuery: mssqlVersionQuery,
+		rollbackOnly: true,
+		converters:   mssqlConverters,
 	},
 }
 

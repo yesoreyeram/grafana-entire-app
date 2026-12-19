@@ -70,6 +70,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Entire-test1
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Entire-test1 -Q 'SELECT 1' -b"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -88,6 +101,10 @@ jobs:
           ENTIRE_TEST_MYSQL_USER: entire
           ENTIRE_TEST_MYSQL_PASSWORD: entire-test
           ENTIRE_TEST_MYSQL_DATABASE: entire
+          ENTIRE_TEST_MSSQL_HOST: 127.0.0.1
+          ENTIRE_TEST_MSSQL_PORT: '1433'
+          ENTIRE_TEST_MSSQL_USER: sa
+          ENTIRE_TEST_MSSQL_PASSWORD: Entire-test1
       - name: Fuzz parsers
         run: mise run test:fuzz
         env:

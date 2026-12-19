@@ -247,6 +247,56 @@ func TestMySQLSaveAndQuery(t *testing.T) {
 	}
 }
 
+const mssqlTestManifest = `{"schemaVersion":1,"kind":"sql","driver":"mssql","name":"erp",
+	"connection":{"fields":[{"key":"region","default":"eu"}]},
+	"queries":[
+		{"id":"q","params":[{"key":"id"}],
+			"sql":"SELECT CAST(${id} AS nvarchar(50)) AS id, CAST(${config.region} AS nvarchar(10)) AS region FROM (SELECT DATEADD(minute, -1, SYSUTCDATETIME()) AS t) AS s WHERE $__timeFilter(t)"},
+		{"id":"series","format":"time_series",
+			"sql":"SELECT CAST('2026-01-01T00:00:00' AS datetime2) AS time, 'a' AS host, CAST(1.5 AS decimal(4,1)) AS cpu UNION ALL SELECT CAST('2026-01-01T00:00:00' AS datetime2), 'b', 2.5"},
+		{"id":"slow","sql":"WAITFOR DELAY '00:00:03'; SELECT 1 AS n"}]}`
+
+// End to end against SQL Server (SQL-NFR-05); see pkg/sqlrun for the variables.
+func TestMSSQLSaveAndQuery(t *testing.T) {
+	ds := databaseDS(t, "ENTIRE_TEST_MSSQL_", 1433, mssqlTestManifest, map[string]any{"timeout": 1})
+	health, err := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.Status != backend.HealthStatusOk || !strings.HasPrefix(health.Message, "Connected to mssql ") {
+		t.Fatalf("health = %+v, want connected with the server version", health)
+	}
+
+	res := run(t, ds, `{"queryId":"q","params":{"id":"x' OR '1'='1"}}`)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	frame := res.Frames[0]
+	if id, _ := frame.Fields[0].ConcreteAt(0); id != "x' OR '1'='1" {
+		t.Errorf("id = %v, want the param bound as text", id)
+	}
+	if region, _ := frame.Fields[1].ConcreteAt(0); region != "eu" {
+		t.Errorf("region = %v, want the connection field default", region)
+	}
+	want := "SELECT CAST(@p1 AS nvarchar(50)) AS id, CAST(@p2 AS nvarchar(10)) AS region FROM (SELECT DATEADD(minute, -1, SYSUTCDATETIME()) AS t) AS s WHERE t BETWEEN @p3 AND @p4"
+	if got := frame.Meta.ExecutedQueryString; got != want {
+		t.Errorf("executed query = %q, want %q", got, want)
+	}
+
+	series := run(t, ds, `{"queryId":"series"}`)
+	if series.Error != nil {
+		t.Fatal(series.Error)
+	}
+	if got := len(series.Frames[0].Fields); got != 3 {
+		t.Errorf("time series has %d fields, want time and one cpu series per host", got)
+	}
+
+	slow := run(t, ds, `{"queryId":"slow"}`)
+	if slow.Status != backend.StatusTimeout || slow.ErrorSource != backend.ErrorSourceDownstream {
+		t.Errorf("slow query: status %v source %v, want a downstream timeout", slow.Status, slow.ErrorSource)
+	}
+}
+
 func TestShapeResult(t *testing.T) {
 	long := func() *data.Frame {
 		return data.NewFrame("q",

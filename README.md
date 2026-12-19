@@ -131,7 +131,7 @@ editor shows exactly what publishing would report:
   // Format version. Manifests without one are read as version 1 HTTP manifests; a newer
   // version than the plugin knows is refused (upgrade the plugin).
   "schemaVersion": 1,
-  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL and MySQL today (see SQL manifests).
+  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL, MySQL and SQL Server today (see SQL manifests).
   "kind": "http",
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
@@ -193,7 +193,7 @@ editor shows exactly what publishing would report:
 }
 ```
 
-**SQL manifests** (`kind: sql`; PostgreSQL and MySQL/MariaDB run today, SQL Server and ClickHouse follow) describe a database instead of an API. They
+**SQL manifests** (`kind: sql`; PostgreSQL, MySQL/MariaDB and SQL Server/Azure SQL run today, ClickHouse follows) describe a database instead of an API. They
 declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
 `health` belong to http manifests and are refused, as are `driver`, `sql` and `format` in an http manifest.
 
@@ -236,7 +236,14 @@ also default to read-only and stop statements at the timeout server-side; MySQL 
 read-only before every query, because MySQL commits DDL implicitly, and a statement is stopped at
 the timeout by closing its connection. MySQL connections can't read files on the Grafana server
 (`LOAD DATA LOCAL INFILE`), never send the password in clear text and run one statement per query;
-`DECIMAL` columns become numbers. Result columns become
+`DECIMAL` columns become numbers. SQL Server has no read-only transactions: statements run in a
+transaction that is always rolled back, which undoes their changes unless the statement commits it
+itself, so on SQL Server a read-only user (for example only the `db_datareader` role) is what keeps
+the database unchanged. SQL Server connections use SQL Server authentication over TCP (no Windows
+authentication as the Grafana service, no SQL Browser lookups); TLS verifies the certificate
+(there is no trust-server-certificate option), and a server the login redirects to (Azure SQL
+gateways, availability groups) is checked against the host policy and verified by its own name.
+`DECIMAL`, `MONEY` and `UNIQUEIDENTIFIER` columns become numbers and text. Result columns become
 frame fields typed from the database's column types. A query with `"format": "time_series"`
 (SQL-FR-06) needs a time column and at least one numeric column: rows are sorted by the first time
 column, and text and boolean columns become labels, so a long result (`time, host, cpu`) turns into

@@ -86,9 +86,10 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
             </p>
             <p>
               <code>sql</code> manifests declare a <code>driver</code> (<code>postgres</code>, <code>mysql</code>,{' '}
-              <code>mssql</code>, <code>clickhouse</code>; postgres and mysql run in this version) and give each query a{' '}
-              <code>sql</code> statement instead of a <code>request</code>; <code>{'${param}'}</code> values are bound,
-              never written into the SQL. They have no <code>url</code>, <code>auth</code> or <code>health</code>.
+              <code>mssql</code>, <code>clickhouse</code>; postgres, mysql and mssql run in this version) and give each
+              query a <code>sql</code> statement instead of a <code>request</code>; <code>{'${param}'}</code> values are
+              bound, never written into the SQL. They have no <code>url</code>, <code>auth</code> or <code>health</code>
+              .
             </p>
             <p>
               <code>url.type</code>: <code>input</code> (each connection enters a URL), <code>static</code> (fixed{' '}

@@ -30,14 +30,18 @@ v0.303. Without mise, `GOTOOLCHAIN=go1.27.5` downloads the toolchain through the
 Set `PLAYWRIGHT_CHANNEL=chrome` to run e2e with an installed Google Chrome.
 
 SQL integration tests (`pkg/sqlrun`, `pkg/plugin`) run when a test database is configured, and are
-skipped otherwise. CI runs them against PostgreSQL and MySQL service containers. Locally, start
-any PostgreSQL or MySQL (8.0 or later) and set the variables of the ones you have:
+skipped otherwise. CI runs them against PostgreSQL, MySQL and SQL Server service containers.
+Locally, start any PostgreSQL, MySQL (8.0 or later) or SQL Server (2017 or later; for example
+`docker run -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=... -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest`)
+and set the variables of the ones you have:
 
 ```bash
 export ENTIRE_TEST_POSTGRES_HOST=127.0.0.1 ENTIRE_TEST_POSTGRES_PORT=5432 \
   ENTIRE_TEST_POSTGRES_USER=postgres ENTIRE_TEST_POSTGRES_PASSWORD=... ENTIRE_TEST_POSTGRES_DATABASE=postgres
 export ENTIRE_TEST_MYSQL_HOST=127.0.0.1 ENTIRE_TEST_MYSQL_PORT=3306 \
   ENTIRE_TEST_MYSQL_USER=entire ENTIRE_TEST_MYSQL_PASSWORD=... ENTIRE_TEST_MYSQL_DATABASE=entire
+export ENTIRE_TEST_MSSQL_HOST=127.0.0.1 ENTIRE_TEST_MSSQL_PORT=1433 \
+  ENTIRE_TEST_MSSQL_USER=sa ENTIRE_TEST_MSSQL_PASSWORD=...
 mise run test:backend
 ```
 
@@ -48,7 +52,7 @@ to `describeLayout` in `tests/layout.ts`.
 ## CI
 
 `.github/workflows/ci.yml`: frontend, backend (race + fuzz, SQL integration tests against
-PostgreSQL and MySQL service containers), security (pnpm audit, govulncheck,
+PostgreSQL, MySQL and SQL Server service containers), security (pnpm audit, govulncheck,
 gosec SARIF), build/package/validate, and e2e across supported Grafana versions. `codeql.yml` scans
 Go, TypeScript and workflows. `copilot-setup-steps.yml` prepares the Copilot coding agent.
 

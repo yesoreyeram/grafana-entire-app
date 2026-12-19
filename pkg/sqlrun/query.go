@@ -51,6 +51,8 @@ func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame
 
 // readOnly runs fn in a read-only transaction (SQL-NFR-01) and always rolls it
 // back, so even a statement that slips past the read-only mode changes nothing.
+// Databases without read-only transactions (SQL Server) get an ordinary
+// transaction, which the rollback undoes unless the statement commits it.
 //
 // Where the driver needs it, the session is made read-only first, on the same
 // connection and before every transaction, so a statement that switched it
@@ -66,7 +68,7 @@ func (d *DB) readOnly(ctx context.Context, fn func(*sql.Tx) error) error {
 			return fmt.Errorf("could not make the session read-only: %w", err)
 		}
 	}
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: !d.driver.rollbackOnly})
 	if err != nil {
 		return err
 	}

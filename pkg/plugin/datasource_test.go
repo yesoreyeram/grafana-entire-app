@@ -264,11 +264,11 @@ func TestQueryErrorsAreRedacted(t *testing.T) {
 }
 
 func TestRuntimeIsSelectedByKind(t *testing.T) {
-	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"mssql","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
+	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"clickhouse","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
 	ds := newDS(t, "", map[string]any{"host": "db.example.com", "database": "shop", "username": "reader"}, nil)
 	ds.source = staticSource{mustManifest(t, sqlManifest)}
 
-	want := "uses the mssql driver, which this version of Entire can't run yet: supported sql drivers are mysql, postgres"
+	want := "uses the clickhouse driver, which this version of Entire can't run yet: supported sql drivers are mssql, mysql, postgres"
 	if res := run(t, ds, `{"queryId":"q"}`); res.Error == nil || !strings.Contains(res.Error.Error(), want) {
 		t.Fatalf("query: error = %v, want %q", res.Error, want)
 	}

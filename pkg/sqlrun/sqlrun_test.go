@@ -19,7 +19,7 @@ func TestOpenRefusesUnsafeOptions(t *testing.T) {
 		opts   func(*Options)
 		want   string
 	}{
-		{"driver without a runtime", manifest.DriverMSSQL, func(*Options) {}, "the mssql driver isn't available in this version of Entire: supported sql drivers are mysql, postgres"},
+		{"driver without a runtime", manifest.DriverClickHouse, func(*Options) {}, "the clickhouse driver isn't available in this version of Entire: supported sql drivers are mssql, mysql, postgres"},
 		{"no policy dialer", manifest.DriverPostgres, func(o *Options) { o.Dial = nil }, "dialer that applies the host policy"},
 		{"no timeout", manifest.DriverPostgres, func(o *Options) { o.Limits.Timeout = 0 }, "positive statement timeout"},
 		{"no row limit", manifest.DriverPostgres, func(o *Options) { o.Limits.RowLimit = 0 }, "positive row limit"},
@@ -54,7 +54,7 @@ func TestOpenAppliesPoolLimits(t *testing.T) {
 }
 
 func TestSupported(t *testing.T) {
-	if !Supported(manifest.DriverPostgres) || !Supported(manifest.DriverMySQL) || Supported(manifest.DriverMSSQL) || Supported("sqlite") {
+	if !Supported(manifest.DriverPostgres) || !Supported(manifest.DriverMySQL) || !Supported(manifest.DriverMSSQL) || Supported(manifest.DriverClickHouse) || Supported("sqlite") {
 		t.Error("Supported disagrees with the drivers in this build")
 	}
 }
