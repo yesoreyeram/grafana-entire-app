@@ -6,7 +6,8 @@ test.describe('Manifests page', () => {
   test('lists the provisioned sample manifests', async ({ page }) => {
     await page.goto(`${APP}/manifests`);
     const main = page.getByRole('main');
-    for (const name of ['httpbin', 'jsonplaceholder', 'grafana-stack']) {
+    const sqlSamples = ['postgres-sample', 'mysql-sample', 'mssql-sample', 'clickhouse-sample'];
+    for (const name of ['httpbin', 'jsonplaceholder', 'grafana-stack', ...sqlSamples]) {
       await expect(main.getByRole('heading', { name, exact: true })).toBeVisible();
     }
   });
@@ -33,6 +34,9 @@ test.describe('Connections page', () => {
     await page.goto(`${APP}/connections`);
     await expect(page.getByRole('main').getByText('JSONPlaceholder', { exact: true })).toBeVisible();
     await expect(page.getByRole('main').getByText('httpbin (basic auth)')).toBeVisible();
+    for (const name of ['PostgreSQL (dev)', 'MySQL (dev)', 'SQL Server (dev)', 'ClickHouse (dev)']) {
+      await expect(page.getByRole('main').getByText(name, { exact: true })).toBeVisible();
+    }
   });
 });
 

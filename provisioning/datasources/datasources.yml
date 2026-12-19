@@ -50,3 +50,62 @@ datasources:
       manifest: "jsonplaceholder"
       authType: "none"
       config: {"pageSize":"10"}
+  - name: 'PostgreSQL (dev)'
+    uid: postgres-dev
+    type: 'yesoreyeram-entire-datasource'
+    access: proxy
+    orgId: 1
+    editable: true
+    jsonData:
+      manifest: "postgres-sample"
+      host: "postgres"
+      port: 5432
+      database: "entire"
+      username: "entire"
+      tlsMode: "disable"
+    secureJsonData:
+      "password": "entire-dev"
+  - name: 'MySQL (dev)'
+    uid: mysql-dev
+    type: 'yesoreyeram-entire-datasource'
+    access: proxy
+    orgId: 1
+    editable: true
+    jsonData:
+      manifest: "mysql-sample"
+      host: "mysql"
+      port: 3306
+      database: "entire"
+      username: "entire"
+      tlsMode: "disable"
+    secureJsonData:
+      "password": "entire-dev"
+  - name: 'SQL Server (dev)'
+    uid: mssql-dev
+    type: 'yesoreyeram-entire-datasource'
+    access: proxy
+    orgId: 1
+    editable: true
+    jsonData:
+      manifest: "mssql-sample"
+      host: "mssql"
+      port: 1433
+      username: "sa"
+      tlsMode: "disable"
+    secureJsonData:
+      "password": "Entire-dev1"
+  - name: 'ClickHouse (dev)'
+    uid: clickhouse-dev
+    type: 'yesoreyeram-entire-datasource'
+    access: proxy
+    orgId: 1
+    editable: true
+    jsonData:
+      manifest: "clickhouse-sample"
+      host: "clickhouse"
+      port: 9000
+      database: "entire"
+      username: "entire"
+      tlsMode: "disable"
+    secureJsonData:
+      "password": "entire-dev"

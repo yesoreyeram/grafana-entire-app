@@ -1,8 +1,9 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { hasPermission } from '@grafana/runtime';
 import { ACTIONS } from '../shared/permissions';
-import { Registry } from '../shared/registry';
+import { Connection, Registry } from '../shared/registry';
 import ManifestsPage from './ManifestsPage';
 import ConnectionsPage from './ConnectionsPage';
 
@@ -32,10 +33,25 @@ const registry: Registry = {
   },
 };
 const empty: Registry = { manifests: {} };
-let state: { registry: Registry };
+const withSql: Registry = {
+  manifests: {
+    ...registry.manifests,
+    shop: {
+      name: 'shop',
+      etag: 'e2',
+      history: [],
+      current: {
+        revision: 1,
+        manifest: { name: 'shop', kind: 'sql', driver: 'postgres', queries: [{ id: 'orders', sql: 'SELECT 1' }] },
+        publishedAt: '2026-01-01T00:00:00Z',
+      },
+    },
+  },
+};
+let state: { registry: Registry; connections?: Connection[] };
 
 jest.mock('../shared/useRegistry', () => ({
-  useRegistry: () => ({ ...state, connections: [], loading: false, reload: jest.fn() }),
+  useRegistry: () => ({ connections: [], ...state, loading: false, reload: jest.fn() }),
 }));
 
 const grant = (...actions: string[]) =>
@@ -63,6 +79,16 @@ describe('ManifestsPage (UI-FR-11)', () => {
     expect(screen.queryByRole('button', { name: /add samples/i })).not.toBeInTheDocument();
   });
 
+  it('shows the database of a sql manifest instead of URL mode and auth types (UI-FR-14)', () => {
+    state = { registry: withSql };
+    grant();
+    render(<ManifestsPage />);
+    const shop = screen.getByRole('heading', { name: 'shop' }).closest('a, div') as HTMLElement;
+    expect(within(shop.parentElement!).getByText('PostgreSQL')).toBeInTheDocument();
+    expect(screen.getAllByText('URL per connection')).toHaveLength(1);
+    expect(screen.getAllByText('none')).toHaveLength(1);
+  });
+
   it('still lists manifests for read-only users', () => {
     state = { registry };
     grant();
@@ -80,5 +106,32 @@ describe('ConnectionsPage (UI-FR-11)', () => {
     grant(...actions);
     render(<ConnectionsPage />);
     expect(screen.queryAllByRole('button', { name: /new connection/i })).toHaveLength(want);
+  });
+
+  it('shows the database and user of sql connections, the URL and auth of http ones (UI-FR-14)', () => {
+    state = {
+      registry: withSql,
+      connections: [
+        {
+          uid: 'a',
+          name: 'Orders DB',
+          manifest: 'shop',
+          sql: { host: 'db.internal', database: 'shop', username: 'reader' },
+        },
+        { uid: 'b', name: 'Items API', manifest: 'demo', url: 'https://api.example.com', authType: 'bearer' },
+      ],
+    };
+    grant();
+    render(
+      <MemoryRouter>
+        <ConnectionsPage />
+      </MemoryRouter>
+    );
+    const sqlRow = screen.getByRole('row', { name: /Orders DB/ });
+    expect(within(sqlRow).getByText('db.internal:5432/shop')).toBeInTheDocument();
+    expect(within(sqlRow).getByText('User reader')).toBeInTheDocument();
+    const httpRow = screen.getByRole('row', { name: /Items API/ });
+    expect(within(httpRow).getByText('https://api.example.com')).toBeInTheDocument();
+    expect(within(httpRow).getByText('Bearer token')).toBeInTheDocument();
   });
 });

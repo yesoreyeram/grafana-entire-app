@@ -6,7 +6,7 @@ import { SAMPLE_MANIFESTS } from '../shared/manifest';
 import { publish, RegistryConflictError } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
 import { READ_ONLY_MESSAGE, READ_ONLY_TITLE, usePermissions } from '../shared/permissions';
-import { StatusBadges, timeAgo, UrlBadge, usePageStyles } from '../components/shared';
+import { StatusBadges, TargetBadge, timeAgo, usePageStyles } from '../components/shared';
 
 /** All manifests in the registry, as a searchable grid. */
 function ManifestsPage() {
@@ -83,7 +83,8 @@ function ManifestsPage() {
               </LinkButton>
             }
           >
-            Describe an API, or add the httpbin, JSONPlaceholder and Grafana stack samples to explore.
+            Describe an API or a database, or add samples to explore: httpbin, JSONPlaceholder, a Grafana stack and one
+            per SQL database.
           </EmptyState>
         ) : (
           <EmptyState variant="not-found" message="No manifests yet">
@@ -119,9 +120,10 @@ function ManifestsPage() {
                   <p className={s.description}>{m?.description || 'No description'}</p>
                   <div className={s.row}>
                     <StatusBadges entry={e} />
-                    <UrlBadge manifest={m} />
+                    <TargetBadge manifest={m} />
                   </div>
-                  <TagList tags={m?.auth?.types ?? ['none']} />
+                  {/* A sql connection signs in with its database user; auth types belong to http manifests. */}
+                  {m?.kind !== 'sql' && <TagList tags={m?.auth?.types ?? ['none']} />}
                   <div className={s.stats}>
                     <div>
                       <div className={s.statValue}>{m?.queries.length ?? 0}</div>

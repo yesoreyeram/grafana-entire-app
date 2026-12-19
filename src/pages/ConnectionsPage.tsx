@@ -14,11 +14,27 @@ import {
   TextLink,
 } from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
-import { AUTH_LABELS, AuthType, resolveBaseUrl } from '../shared/manifest';
-import { connectionSettingsUrl, createConnection, exploreUrl } from '../shared/registry';
+import { AUTH_LABELS, AuthType, Manifest, resolveBaseUrl, resolveSqlTarget } from '../shared/manifest';
+import { Connection, connectionSettingsUrl, createConnection, exploreUrl } from '../shared/registry';
 import { useRegistry } from '../shared/useRegistry';
 import { NewConnectionModal, usePageStyles } from '../components/shared';
 import { usePermissions } from '../shared/permissions';
+
+/** What a connection calls: the database of a sql connection, the base URL of an http one. */
+export function connectionTarget(m: Manifest, c: Connection) {
+  if (m.kind === 'sql' && m.driver) {
+    return resolveSqlTarget(m.driver, c.sql);
+  }
+  return resolveBaseUrl(m, c.url, c.config);
+}
+
+/** How a connection signs in: the database user of a sql connection, the auth type of an http one. */
+export function connectionAuth(m: Manifest | undefined, c: Connection) {
+  if (m?.kind === 'sql') {
+    return c.sql?.username ? `User ${c.sql.username}` : '—';
+  }
+  return AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType;
+}
 
 /** Every connection (datasource) and the manifest it follows. */
 function ConnectionsPage() {
@@ -123,8 +139,8 @@ function ConnectionsPage() {
                           />
                         )}
                       </td>
-                      <td className={s.mono}>{m ? resolveBaseUrl(m, c.url, c.config) || '—' : '—'}</td>
-                      <td className={s.nowrap}>{AUTH_LABELS[(c.authType ?? 'none') as AuthType] ?? c.authType}</td>
+                      <td className={s.mono}>{(m && connectionTarget(m, c)) || '—'}</td>
+                      <td className={s.nowrap}>{connectionAuth(m, c)}</td>
                       <td>
                         <Stack gap={1} justifyContent="flex-end">
                           <LinkButton

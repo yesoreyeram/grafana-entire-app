@@ -10,7 +10,7 @@
 //   published definition; the datasource backend reads it from this registry.
 import { lastValueFrom } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
-import { Manifest } from './manifest';
+import { Manifest, SqlTarget } from './manifest';
 
 export const APP_ID = 'yesoreyeram-entire-app';
 export const DATASOURCE_TYPE = 'yesoreyeram-entire-datasource';
@@ -48,6 +48,8 @@ export interface Connection {
   manifest?: string;
   authType?: string;
   config?: Record<string, string>;
+  /** The database a sql connection reaches (SQL-FR-02); unset for http connections. */
+  sql?: SqlTarget & { username?: string };
 }
 
 interface AppSettings {
@@ -213,6 +215,14 @@ export async function listConnections(): Promise<Connection[]> {
       manifest: manifestNameOf(d.jsonData),
       authType: d.jsonData?.authType,
       config: d.jsonData?.config,
+      sql: d.jsonData?.host
+        ? {
+            host: d.jsonData.host,
+            port: d.jsonData.port,
+            database: d.jsonData.database,
+            username: d.jsonData.username,
+          }
+        : undefined,
     }));
 }
 

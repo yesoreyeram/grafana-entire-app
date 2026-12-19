@@ -3,6 +3,10 @@
 import httpbin from '../samples/httpbin.manifest.json';
 import jsonplaceholder from '../samples/jsonplaceholder.manifest.json';
 import grafanaStack from '../samples/grafana-stack.manifest.json';
+import postgresSample from '../samples/postgres-sample.manifest.json';
+import mysqlSample from '../samples/mysql-sample.manifest.json';
+import mssqlSample from '../samples/mssql-sample.manifest.json';
+import clickhouseSample from '../samples/clickhouse-sample.manifest.json';
 import { checkSchema, schemaError } from './manifestSchema';
 
 /** Quotes a value in a validation message the way quote in pkg/manifest/messages.go does (MAN-NFR-02). */
@@ -85,6 +89,43 @@ export type SqlResultFormat = 'table' | 'time_series';
 /** The database a sql manifest talks to (SQL-FR-01); mirrors drivers in pkg/manifest/kind_rules.go. */
 export type SqlDriver = 'postgres' | 'mysql' | 'mssql' | 'clickhouse';
 export const SQL_DRIVERS: SqlDriver[] = ['postgres', 'mysql', 'mssql', 'clickhouse'];
+
+/** Names of the databases each driver talks to, for display. */
+export const SQL_DRIVER_LABELS: Record<SqlDriver, string> = {
+  postgres: 'PostgreSQL',
+  mysql: 'MySQL',
+  mssql: 'SQL Server',
+  clickhouse: 'ClickHouse',
+};
+
+/** Each driver's standard port, as defaultPorts in pkg/sqlconn/endpoint.go. */
+export const SQL_DEFAULT_PORTS: Record<SqlDriver, number> = {
+  postgres: 5432,
+  mysql: 3306,
+  mssql: 1433,
+  clickhouse: 9000,
+};
+
+/** Where a sql connection points: its host, port and database settings (SQL-FR-02). */
+export interface SqlTarget {
+  host?: string;
+  port?: number | string;
+  database?: string;
+}
+
+/**
+ * The database a sql connection reaches, for display: host:port/database, with the driver's
+ * standard port when none is set and IPv6 hosts in brackets. Empty when the host isn't set.
+ */
+export function resolveSqlTarget(driver: SqlDriver, target: SqlTarget = {}) {
+  const host = target.host?.trim();
+  if (!host) {
+    return '';
+  }
+  const port = String(target.port ?? '').trim() || String(SQL_DEFAULT_PORTS[driver]);
+  const address = `${host.includes(':') ? `[${host}]` : host}:${port}`;
+  return target.database ? `${address}/${target.database}` : address;
+}
 
 export interface Manifest {
   /** Format version (MAN-FR-16); manifests without one are migrated to SCHEMA_VERSION. */
@@ -678,7 +719,16 @@ export function compareManifests(
   return { breaking, changes };
 }
 
-export const SAMPLE_MANIFESTS = [httpbin, jsonplaceholder, grafanaStack] as unknown as Manifest[];
+/** Samples offered by Add samples: http APIs, and one sql manifest per driver (SQL-FR-09). */
+export const SAMPLE_MANIFESTS = [
+  httpbin,
+  jsonplaceholder,
+  grafanaStack,
+  postgresSample,
+  mysqlSample,
+  mssqlSample,
+  clickhouseSample,
+] as unknown as Manifest[];
 
 export const BLANK_MANIFEST: Omit<Manifest, 'name'> = {
   schemaVersion: SCHEMA_VERSION,

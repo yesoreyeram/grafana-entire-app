@@ -80,9 +80,10 @@ mise run grafana                 # build and run Grafana on http://localhost:300
 mise run ci                      # all checks; see docs/development.md
 ```
 
-Provisioning (`npm run provisioning` regenerates it from `src/samples/`) seeds the registry with
-**httpbin** (static URL; none, basic, bearer and API-key auth), **jsonplaceholder** (input URL) and
-**grafana-stack** (template URL), and creates connections:
+Provisioning (`pnpm run provisioning` regenerates it from `src/samples/`) seeds the registry with
+**httpbin** (static URL; none, basic, bearer and API-key auth), **jsonplaceholder** (input URL),
+**grafana-stack** (template URL) and one sql sample per driver (**postgres-sample**,
+**mysql-sample**, **mssql-sample**, **clickhouse-sample**), and creates connections:
 
 | Connection               | Auth                             | Try the query                                  |
 | ------------------------ | -------------------------------- | ---------------------------------------------- |
@@ -90,6 +91,14 @@ Provisioning (`npm run provisioning` regenerates it from `src/samples/`) seeds t
 | `httpbin (bearer token)` | Bearer, `demo-token-123`         | **Check bearer token** → `authenticated: true` |
 | `httpbin (API key)`      | Header `X-API-Key: demo-api-key` | **Request headers**                            |
 | `JSONPlaceholder`        | None                             | **Users**, **Posts by user**, **Todos**        |
+
+The sql samples need no sample data: **Generated time series** builds three series over the
+dashboard's time range (bound parameters, `$__timeGroup`, `format: time_series`), **Tables** lists
+tables matching a `LIKE` pattern and **Sessions** counts the server's sessions. `mise run server`
+also starts PostgreSQL, MySQL, SQL Server and ClickHouse from `docker-compose.yaml`, and the
+connections `PostgreSQL (dev)`, `MySQL (dev)`, `SQL Server (dev)` and `ClickHouse (dev)` reach them
+(without TLS; for production use `verify-full` and a read-only database user). Without Docker,
+those four connections fail Save & test until their databases are reachable.
 
 These are test values only. Grafana re-applies app provisioning on every start, which resets
 registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep them.
@@ -306,7 +315,7 @@ secret (for example an echoed API key) is refused.
 | `src/shared/registry.ts`   | Registry reads (app settings), registry writes (app backend) and connections (datasource API)                           |
 | `src/shared/manifest.ts`   | Manifest types and helpers, shared by the app and the datasource                                                        |
 | `src/datasource/`          | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
-| `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests                                                              |
+| `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests; a sql sample per driver                                     |
 | `docs/`                    | Requirements, security notes (host policy) and screenshots                                                              |
 | `pkg/`                     | Go backend: `plugin` (datasource runtime), `app` + `registry` (registry writes), `router`, `manifest`, `netguard`       |
 | `scripts/provisioning.mjs` | Generates dev provisioning from the samples                                                                             |

@@ -6,7 +6,9 @@ import {
   Manifest,
   parseManifest,
   resolveBaseUrl,
+  resolveSqlTarget,
   SAMPLE_MANIFESTS,
+  SQL_DRIVERS,
   templateReferences,
   urlType,
 } from './manifest';
@@ -93,6 +95,33 @@ describe('parseManifest', () => {
     for (const sample of SAMPLE_MANIFESTS) {
       expect(parseManifest(JSON.stringify(sample)).error).toBeUndefined();
     }
+  });
+
+  it('bundles one sql sample per driver (SQL-FR-09)', () => {
+    const sql = SAMPLE_MANIFESTS.filter((m) => m.kind === 'sql');
+    expect(sql.map((m) => m.driver).sort()).toEqual([...SQL_DRIVERS].sort());
+    for (const m of sql) {
+      expect(m.name).toBe(`${m.driver}-sample`);
+      expect(m.queries.map((q) => q.id)).toEqual(['series', 'tables', 'sessions']);
+    }
+  });
+});
+
+describe('resolveSqlTarget (UI-FR-14)', () => {
+  it.each([
+    [
+      'host, port and database',
+      'postgres',
+      { host: 'db.internal', port: 6432, database: 'shop' },
+      'db.internal:6432/shop',
+    ],
+    ['the standard port when none is set', 'mysql', { host: 'db', database: 'shop' }, 'db:3306/shop'],
+    ['an empty port as unset', 'mssql', { host: 'db', port: '' }, 'db:1433'],
+    ['IPv6 hosts in brackets', 'clickhouse', { host: '::1', port: 9440 }, '[::1]:9440'],
+    ['nothing without a host', 'postgres', { database: 'shop' }, ''],
+    ['nothing for a blank host', 'postgres', { host: '  ' }, ''],
+  ] as const)('shows %s', (_label, driver, target, want) => {
+    expect(resolveSqlTarget(driver, target)).toBe(want);
   });
 });
 

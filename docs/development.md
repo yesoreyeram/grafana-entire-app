@@ -31,7 +31,10 @@ Set `PLAYWRIGHT_CHANNEL=chrome` to run e2e with an installed Google Chrome.
 
 SQL integration tests (`pkg/sqlrun`, `pkg/plugin`) run when a test database is configured, and are
 skipped otherwise. CI runs them against PostgreSQL, MySQL, SQL Server and ClickHouse service
-containers. Locally, start any PostgreSQL, MySQL (8.0 or later), SQL Server (2017 or later; for example
+containers; they include every sql sample manifest end to end (Save & test and each query with its
+default params). The quickest local setup is the dev databases of `docker-compose.yaml`
+(`docker compose up -d postgres mysql mssql clickhouse`, ports on 127.0.0.1, passwords in that file).
+Otherwise start any PostgreSQL, MySQL (8.0 or later), SQL Server (2017 or later; for example
 `docker run -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=... -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest`)
 or ClickHouse (for example
 `docker run -e CLICKHOUSE_USER=entire -e CLICKHOUSE_PASSWORD=... -p 9000:9000 clickhouse/clickhouse-server:25.8`,

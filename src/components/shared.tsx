@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { dateTimeFormatTimeAgo, GrafanaTheme2 } from '@grafana/data';
 import { Badge, Button, Field, Input, Modal, Select, useStyles2 } from '@grafana/ui';
-import { Manifest, urlType } from '../shared/manifest';
+import { Manifest, SQL_DRIVER_LABELS, urlType } from '../shared/manifest';
 import { RegistryEntry } from '../shared/registry';
 
 export const URL_TYPE_LABEL = { input: 'URL per connection', static: 'Fixed URL', template: 'URL template' } as const;
@@ -21,7 +21,11 @@ export function StatusBadges({ entry }: { entry?: RegistryEntry }) {
   );
 }
 
-export function UrlBadge({ manifest }: { manifest?: Manifest }) {
+/** Where a manifest's connections go: the database of a sql manifest, the URL mode of an http one. */
+export function TargetBadge({ manifest }: { manifest?: Manifest }) {
+  if (manifest?.kind === 'sql' && manifest.driver) {
+    return <Badge color="blue" icon="database" text={SQL_DRIVER_LABELS[manifest.driver] ?? manifest.driver} />;
+  }
   const t = urlType(manifest);
   return <Badge color="purple" icon="link" text={URL_TYPE_LABEL[t]} tooltip={manifest?.url?.value} />;
 }

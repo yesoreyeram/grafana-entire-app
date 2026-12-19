@@ -1,17 +1,9 @@
 import React from 'react';
 import { DataSourceSettings } from '@grafana/data';
 import { Alert, Field, FieldSet, Input, RadioButtonGroup, SecretInput, SecretTextArea } from '@grafana/ui';
-import { SqlDriver } from '../../shared/manifest';
+import { SQL_DEFAULT_PORTS, SqlDriver } from '../../shared/manifest';
 import { MyDataSourceOptions, MySecureJsonData, SqlTlsMode } from '../types';
 import { requiredProps, settingsUpdaters } from './settingsUpdaters';
-
-/** Each driver's standard port, as defaultPorts in pkg/sqlconn/endpoint.go. */
-export const SQL_DEFAULT_PORTS: Record<SqlDriver, number> = {
-  postgres: 5432,
-  mysql: 3306,
-  mssql: 1433,
-  clickhouse: 9000,
-};
 
 /** Drivers that need a database name; the others use the user's default database (pkg/sqlconn). */
 const DATABASE_REQUIRED: Record<SqlDriver, boolean> = {

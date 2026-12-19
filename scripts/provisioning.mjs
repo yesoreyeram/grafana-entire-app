@@ -1,7 +1,11 @@
 // Generates dev provisioning from src/samples/*.manifest.json:
 // - provisioning/plugins/app.yaml: enables the app and seeds the registry with the samples
 // - provisioning/datasources/datasources.yml: connections that follow those manifests
-// Run: npm run provisioning
+// Run: pnpm run provisioning
+//
+// The sql connections reach the databases of docker-compose.yaml by service name. To run Grafana
+// outside Docker against those databases' published ports, generate with ENTIRE_SQL_HOST=127.0.0.1
+// (and allow loopback for the datasource: GF_PLUGIN_ALLOWED_INTERNAL_NETWORKS=127.0.0.1/32).
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const load = (name) => JSON.parse(readFileSync(`src/samples/${name}.manifest.json`, 'utf8'));
@@ -9,6 +13,10 @@ const samples = {
   httpbin: load('httpbin'),
   jsonplaceholder: load('jsonplaceholder'),
   grafanaStack: load('grafana-stack'),
+  postgres: load('postgres-sample'),
+  mysql: load('mysql-sample'),
+  mssql: load('mssql-sample'),
+  clickhouse: load('clickhouse-sample'),
 };
 // Grafana expands $VAR and ${VAR} in provisioning files as environment variables.
 // Manifests use ${param} placeholders, so every literal $ is written as $$.
@@ -92,6 +100,60 @@ const datasources = [
     jsonData: { authType: 'none', config: { pageSize: '10' } },
   }),
 ];
+
+// Dev databases of docker-compose.yaml (SQL-FR-09). Local development only: TLS is off and the
+// passwords are throwaway values; production connections use verify-full and a read-only user.
+const sqlHost = (service) => process.env.ENTIRE_SQL_HOST || service;
+const sqlConnection = ({ name, uid, manifest, service, port, database, username, password }) =>
+  connection({
+    name,
+    uid,
+    manifest,
+    jsonData: { host: sqlHost(service), port, ...(database ? { database } : {}), username, tlsMode: 'disable' },
+    secure: { password },
+  });
+
+datasources.push(
+  sqlConnection({
+    name: 'PostgreSQL (dev)',
+    uid: 'postgres-dev',
+    manifest: samples.postgres,
+    service: 'postgres',
+    port: 5432,
+    database: 'entire',
+    username: 'entire',
+    password: 'entire-dev',
+  }),
+  sqlConnection({
+    name: 'MySQL (dev)',
+    uid: 'mysql-dev',
+    manifest: samples.mysql,
+    service: 'mysql',
+    port: 3306,
+    database: 'entire',
+    username: 'entire',
+    password: 'entire-dev',
+  }),
+  sqlConnection({
+    name: 'SQL Server (dev)',
+    uid: 'mssql-dev',
+    manifest: samples.mssql,
+    service: 'mssql',
+    port: 1433,
+    username: 'sa',
+    password: 'Entire-dev1',
+  }),
+  sqlConnection({
+    name: 'ClickHouse (dev)',
+    uid: 'clickhouse-dev',
+    manifest: samples.clickhouse,
+    service: 'clickhouse',
+    port: 9000,
+    database: 'entire',
+    username: 'entire',
+    password: 'entire-dev',
+  })
+);
 
 writeFileSync(
   'provisioning/datasources/datasources.yml',

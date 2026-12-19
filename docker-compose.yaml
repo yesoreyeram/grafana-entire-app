@@ -10,3 +10,66 @@ services:
       # Grafana creates for the datasource plugin (plugin.json "iam").
       GF_FEATURE_TOGGLES_ENABLE: externalServiceAccounts
       GF_AUTH_MANAGED_SERVICE_ACCOUNTS_ENABLED: 'true'
+
+  # Development databases for the sql sample manifests and their provisioned connections
+  # (SQL-FR-09). Grafana reaches them by service name on the compose network, a private range
+  # the host policy allows. Local development only: throwaway passwords and no TLS.
+  # Ports are published on 127.0.0.1 for the integration tests (docs/development.md).
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: entire
+      POSTGRES_PASSWORD: entire-dev
+      POSTGRES_DB: entire
+    ports:
+      - 127.0.0.1:5432:5432
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'entire']
+      interval: 5s
+      retries: 10
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_USER: entire
+      MYSQL_PASSWORD: entire-dev
+      MYSQL_DATABASE: entire
+      MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+    ports:
+      - 127.0.0.1:3306:3306
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', '127.0.0.1', '-u', 'entire', '-pentire-dev']
+      interval: 5s
+      retries: 20
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    # The image is published for amd64 only; other hosts run it emulated.
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: 'Y'
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: Entire-dev1
+    ports:
+      - 127.0.0.1:1433:1433
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Entire-dev1 -Q 'SELECT 1' -b
+      interval: 5s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: entire
+      CLICKHOUSE_PASSWORD: entire-dev
+      CLICKHOUSE_DB: entire
+    ports:
+      - 127.0.0.1:9000:9000
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ['CMD', 'clickhouse-client', '-u', 'entire', '--password', 'entire-dev', '-q', 'SELECT 1']
+      interval: 5s
+      retries: 20
