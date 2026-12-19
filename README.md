@@ -295,6 +295,9 @@ response size limit (default and maximum 20 MiB), set under **Limits** in its se
 values fail **Save & test** and every query. Requests use Grafana's HTTP client, so Grafana's proxy,
 TLS settings, tracing and metrics apply; Grafana's generic basic auth, custom headers and header
 forwarding are ignored, because credentials come only from the auth types the manifest allows.
+Each connection keeps one HTTP client and, for sql manifests, one database pool. Saving its settings
+replaces them, and the old ones are closed; when Grafana stops, every connection's pool and idle
+HTTP connections are closed before the plugin exits.
 
 **Time fields:** a `time` column accepts RFC 3339 text with any offset (also with a space instead of
 `T`, without an offset, read as UTC, or a bare date), and epoch seconds or milliseconds as numbers or

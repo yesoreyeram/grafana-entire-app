@@ -2,8 +2,10 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +25,13 @@ const sqlDialTimeout = 10 * time.Second
 
 // sqlPool holds a sql connection's pool (SQL-NFR-03). It is opened on first
 // use for the driver of the published manifest and reopened if a later
-// revision changes the driver; Dispose closes it when the settings change.
+// revision changes the driver; Dispose closes it for good when the settings
+// change or the plugin stops.
 type sqlPool struct {
 	mu     sync.Mutex
 	driver string
 	db     *sqlrun.DB
+	closed bool // set by Dispose; no pool is opened afterwards
 }
 
 // sqlOptions are the connection's limits (SQL-NFR-02) and its dialer, which
@@ -45,6 +49,9 @@ func sqlOptions(s *models.PluginSettings, timeout time.Duration, policy *netguar
 func (d *Datasource) sqlDB(m *manifest.Manifest) (*sqlrun.DB, error) {
 	d.sql.mu.Lock()
 	defer d.sql.mu.Unlock()
+	if d.sql.closed {
+		return nil, errConnectionClosed
+	}
 	if d.sql.db != nil && d.sql.driver == m.Driver {
 		return d.sql.db, nil
 	}
@@ -83,7 +90,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, m *manif
 	meta := sqlMeta(m.Name, draft, stmt.SQL)
 	db, err := d.sqlDB(m)
 	if err != nil {
-		return withMeta(backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error())), q.RefID, meta)
+		return withMeta(d.poolFailure(err), q.RefID, meta)
 	}
 	frame, err := db.Query(ctx, stmt)
 	if err != nil {
@@ -195,6 +202,15 @@ func (d *Datasource) databaseFailure(err error) backend.DataResponse {
 	default:
 		return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, msg)
 	}
+}
+
+// poolFailure words a pool that couldn't be had: a closed connection is
+// unavailable and worth retrying; anything else is invalid settings.
+func (d *Datasource) poolFailure(err error) backend.DataResponse {
+	if errors.Is(err, errConnectionClosed) {
+		return backend.ErrDataResponseWithSource(http.StatusServiceUnavailable, backend.ErrorSourcePlugin, err.Error())
+	}
+	return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 }
 
 // sqlHealth backs Save & test for a sql connection (SQL-FR-07): it validates

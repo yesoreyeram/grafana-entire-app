@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
@@ -45,8 +46,9 @@ var HostPolicy = netguard.Load(os.Getenv)
 // Invalid settings don't fail instance creation: the error is kept and
 // reported by Save & test and by every query, where users can see it.
 func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, uid: s.UID}
+	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, uid: s.UID, tracker: connections}
 	ds.err = ds.configure(ctx, s)
+	ds.tracker.add(ds)
 	return ds, nil
 }
 
@@ -61,6 +63,8 @@ type Datasource struct {
 	sqlOptions    sqlrun.Options
 	sql           sqlPool
 	err           error
+	tracker       *connectionSet // live connections of the process, for Shutdown
+	disposeOnce   sync.Once
 }
 
 // configure loads the settings and builds the connection's HTTP client with
@@ -136,12 +140,22 @@ func checkRuntime(m *manifest.Manifest) error {
 }
 
 // Dispose is called when settings change and a new instance replaces this
-// one: it closes idle HTTP connections and the SQL pool (SQL-NFR-03).
+// one, and by Shutdown when the plugin stops (REL-NFR-02): it closes idle
+// HTTP connections and the SQL pool (SQL-NFR-03). It is final and safe to call
+// more than once: a disposed connection never opens a pool again (SCL-FR-02).
 func (d *Datasource) Dispose() {
-	d.client.CloseIdleConnections()
-	d.sql.mu.Lock()
-	defer d.sql.mu.Unlock()
-	d.closeSQL()
+	d.disposeOnce.Do(func() {
+		if d.tracker != nil {
+			d.tracker.remove(d)
+		}
+		if d.client != nil {
+			d.client.CloseIdleConnections()
+		}
+		d.sql.mu.Lock()
+		defer d.sql.mu.Unlock()
+		d.sql.closed = true
+		d.closeSQL()
+	})
 }
 
 type queryModel struct {
