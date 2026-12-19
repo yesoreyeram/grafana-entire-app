@@ -56,6 +56,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_USER: entire
+          MYSQL_PASSWORD: entire-test
+          MYSQL_DATABASE: entire
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u entire -pentire-test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,6 +83,11 @@ jobs:
           ENTIRE_TEST_POSTGRES_USER: entire
           ENTIRE_TEST_POSTGRES_PASSWORD: entire-test
           ENTIRE_TEST_POSTGRES_DATABASE: entire
+          ENTIRE_TEST_MYSQL_HOST: 127.0.0.1
+          ENTIRE_TEST_MYSQL_PORT: '3306'
+          ENTIRE_TEST_MYSQL_USER: entire
+          ENTIRE_TEST_MYSQL_PASSWORD: entire-test
+          ENTIRE_TEST_MYSQL_DATABASE: entire
       - name: Fuzz parsers
         run: mise run test:fuzz
         env:

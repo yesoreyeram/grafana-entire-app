@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,6 +16,13 @@ import (
 // pgQueryCanceled is PostgreSQL's SQLSTATE for a statement stopped by
 // statement_timeout or a cancel request.
 const pgQueryCanceled = "57014"
+
+// MySQL's and MariaDB's error numbers for a statement stopped by their
+// max_execution_time and max_statement_time settings.
+const (
+	mysqlQueryTimeout   = 3024
+	mariadbQueryTimeout = 1969
+)
 
 // Query runs a statement in a read-only transaction and returns its rows as a
 // frame whose fields are typed from the column metadata (SQL-FR-06). Rows past
@@ -29,7 +37,7 @@ func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame
 			return err
 		}
 		defer func() { _ = rows.Close() }()
-		frame, err = sqlutil.FrameFromRows(rows, d.limits.RowLimit)
+		frame, err = sqlutil.FrameFromRows(rows, d.limits.RowLimit, d.driver.converters...)
 		if err != nil {
 			return fmt.Errorf("reading the results: %w", err)
 		}
@@ -43,8 +51,22 @@ func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame
 
 // readOnly runs fn in a read-only transaction (SQL-NFR-01) and always rolls it
 // back, so even a statement that slips past the read-only mode changes nothing.
+//
+// Where the driver needs it, the session is made read-only first, on the same
+// connection and before every transaction, so a statement that switched it
+// back in an earlier query doesn't carry over.
 func (d *DB) readOnly(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := d.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if d.driver.sessionReadOnly != "" {
+		if _, err := conn.ExecContext(ctx, d.driver.sessionReadOnly); err != nil {
+			return fmt.Errorf("could not make the session read-only: %w", err)
+		}
+	}
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -80,5 +102,9 @@ func IsTimeout(err error) bool {
 		return true
 	}
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == pgQueryCanceled
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == pgQueryCanceled
+	}
+	var myErr *mysql.MySQLError
+	return errors.As(err, &myErr) && (myErr.Number == mysqlQueryTimeout || myErr.Number == mariadbQueryTimeout)
 }

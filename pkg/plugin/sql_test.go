@@ -117,12 +117,18 @@ func TestSQLPoolLifecycle(t *testing.T) {
 // End to end against PostgreSQL (SQL-NFR-05); see pkg/sqlrun for the variables.
 func postgresDS(t *testing.T, extra map[string]any) *Datasource {
 	t.Helper()
-	host := os.Getenv("ENTIRE_TEST_POSTGRES_HOST")
+	return databaseDS(t, "ENTIRE_TEST_POSTGRES_", 5432, sqlTestManifest, extra)
+}
+
+// databaseDS is a datasource for the test database named by the environment
+// variables with the given prefix (HOST, PORT, DATABASE, USER, PASSWORD).
+func databaseDS(t *testing.T, env string, port int, manifestJSON string, extra map[string]any) *Datasource {
+	t.Helper()
+	host := os.Getenv(env + "HOST")
 	if host == "" {
-		t.Skip("ENTIRE_TEST_POSTGRES_HOST is not set")
+		t.Skip(env + "HOST is not set")
 	}
-	port := 5432
-	if p := os.Getenv("ENTIRE_TEST_POSTGRES_PORT"); p != "" {
+	if p := os.Getenv(env + "PORT"); p != "" {
 		_, _ = fmt.Sscanf(p, "%d", &port)
 	}
 	if ips, err := net.LookupIP(host); err != nil || len(ips) == 0 || !ips[0].IsLoopback() {
@@ -130,13 +136,13 @@ func postgresDS(t *testing.T, extra map[string]any) *Datasource {
 	}
 	jsonData := map[string]any{
 		"host": host, "port": port, "tlsMode": "disable",
-		"database": os.Getenv("ENTIRE_TEST_POSTGRES_DATABASE"), "username": os.Getenv("ENTIRE_TEST_POSTGRES_USER"),
+		"database": os.Getenv(env + "DATABASE"), "username": os.Getenv(env + "USER"),
 	}
 	for k, v := range extra {
 		jsonData[k] = v
 	}
-	ds := newDS(t, "", jsonData, map[string]string{"password": os.Getenv("ENTIRE_TEST_POSTGRES_PASSWORD")})
-	ds.source = staticSource{mustManifest(t, sqlTestManifest)}
+	ds := newDS(t, "", jsonData, map[string]string{"password": os.Getenv(env + "PASSWORD")})
+	ds.source = staticSource{mustManifest(t, manifestJSON)}
 	t.Cleanup(ds.Dispose)
 	return ds
 }
@@ -188,6 +194,56 @@ func TestPostgresQueryErrorsAreDownstream(t *testing.T) {
 	slow := run(t, ds, `{"queryId":"slow"}`)
 	if slow.Status != backend.StatusTimeout || !strings.Contains(slow.Error.Error(), "timeout of 1s") {
 		t.Errorf("slow query: status %v err %v, want a 1s timeout", slow.Status, slow.Error)
+	}
+}
+
+const mysqlTestManifest = `{"schemaVersion":1,"kind":"sql","driver":"mysql","name":"shop",
+	"connection":{"fields":[{"key":"region","default":"eu"}]},
+	"queries":[
+		{"id":"q","params":[{"key":"id"}],
+			"sql":"SELECT CAST(${id} AS CHAR) AS id, CAST(${config.region} AS CHAR) AS region FROM (SELECT NOW() - INTERVAL 1 MINUTE AS t) AS s WHERE $__timeFilter(t)"},
+		{"id":"series","format":"time_series",
+			"sql":"SELECT TIMESTAMP('2026-01-01 00:00:00') AS time, 'a' AS host, CAST(1.5 AS DECIMAL(4,1)) AS cpu UNION ALL SELECT TIMESTAMP('2026-01-01 00:00:00'), 'b', 2.5"},
+		{"id":"slow","sql":"SELECT SLEEP(3)"}]}`
+
+// End to end against MySQL (SQL-NFR-05); see pkg/sqlrun for the variables.
+func TestMySQLSaveAndQuery(t *testing.T) {
+	ds := databaseDS(t, "ENTIRE_TEST_MYSQL_", 3306, mysqlTestManifest, map[string]any{"timeout": 1})
+	health, err := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.Status != backend.HealthStatusOk || !strings.HasPrefix(health.Message, "Connected to mysql ") {
+		t.Fatalf("health = %+v, want connected with the server version", health)
+	}
+
+	res := run(t, ds, `{"queryId":"q","params":{"id":"x' OR '1'='1"}}`)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	frame := res.Frames[0]
+	if id, _ := frame.Fields[0].ConcreteAt(0); id != "x' OR '1'='1" {
+		t.Errorf("id = %v, want the param bound as text", id)
+	}
+	if region, _ := frame.Fields[1].ConcreteAt(0); region != "eu" {
+		t.Errorf("region = %v, want the connection field default", region)
+	}
+	want := "SELECT CAST(? AS CHAR) AS id, CAST(? AS CHAR) AS region FROM (SELECT NOW() - INTERVAL 1 MINUTE AS t) AS s WHERE t BETWEEN ? AND ?"
+	if got := frame.Meta.ExecutedQueryString; got != want {
+		t.Errorf("executed query = %q, want %q", got, want)
+	}
+
+	series := run(t, ds, `{"queryId":"series"}`)
+	if series.Error != nil {
+		t.Fatal(series.Error)
+	}
+	if got := len(series.Frames[0].Fields); got != 3 {
+		t.Errorf("time series has %d fields, want time and one cpu series per host", got)
+	}
+
+	slow := run(t, ds, `{"queryId":"slow"}`)
+	if slow.Status != backend.StatusTimeout || slow.ErrorSource != backend.ErrorSourceDownstream {
+		t.Errorf("slow query: status %v source %v, want a downstream timeout", slow.Status, slow.ErrorSource)
 	}
 }
 

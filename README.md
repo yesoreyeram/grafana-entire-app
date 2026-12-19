@@ -131,7 +131,7 @@ editor shows exactly what publishing would report:
   // Format version. Manifests without one are read as version 1 HTTP manifests; a newer
   // version than the plugin knows is refused (upgrade the plugin).
   "schemaVersion": 1,
-  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL today (see SQL manifests).
+  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL and MySQL today (see SQL manifests).
   "kind": "http",
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
@@ -193,7 +193,7 @@ editor shows exactly what publishing would report:
 }
 ```
 
-**SQL manifests** (`kind: sql`; PostgreSQL runs today, MySQL, SQL Server and ClickHouse follow) describe a database instead of an API. They
+**SQL manifests** (`kind: sql`; PostgreSQL and MySQL/MariaDB run today, SQL Server and ClickHouse follow) describe a database instead of an API. They
 declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
 `health` belong to http manifests and are refused, as are `driver`, `sql` and `format` in an http manifest.
 
@@ -231,8 +231,12 @@ the host policy, runs `SELECT 1` and reports the server version. **Limits** set 
 (default 30 s, up to 120 s) and the row limit (default 100 000, up to 1 000 000; extra rows are
 dropped with a warning).
 
-Every sql query runs in a read-only transaction that is always rolled back; PostgreSQL sessions
-also default to read-only and stop statements at the timeout server-side. Result columns become
+Every sql query runs in a read-only transaction that is always rolled back. PostgreSQL sessions
+also default to read-only and stop statements at the timeout server-side; MySQL sessions are set
+read-only before every query, because MySQL commits DDL implicitly, and a statement is stopped at
+the timeout by closing its connection. MySQL connections can't read files on the Grafana server
+(`LOAD DATA LOCAL INFILE`), never send the password in clear text and run one statement per query;
+`DECIMAL` columns become numbers. Result columns become
 frame fields typed from the database's column types. A query with `"format": "time_series"`
 (SQL-FR-06) needs a time column and at least one numeric column: rows are sorted by the first time
 column, and text and boolean columns become labels, so a long result (`time, host, cpu`) turns into

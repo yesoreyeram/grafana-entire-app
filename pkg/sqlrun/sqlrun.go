@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlconn"
@@ -61,10 +62,22 @@ type driver struct {
 	open func(*sqlconn.Endpoint, Options) (*sql.DB, error)
 	// versionQuery returns the server version as one text column.
 	versionQuery string
+	// sessionReadOnly, when set, runs on the connection before every
+	// transaction. Databases whose DDL commits implicitly (MySQL) need it:
+	// there a read-only transaction alone doesn't stop CREATE or DROP.
+	sessionReadOnly string
+	// converters type columns that sqlutil's defaults would leave as text.
+	converters []sqlutil.Converter
 }
 
 var drivers = map[string]driver{
 	manifest.DriverPostgres: {open: openPostgres, versionQuery: "SHOW server_version"},
+	manifest.DriverMySQL: {
+		open:            openMySQL,
+		versionQuery:    "SELECT VERSION()",
+		sessionReadOnly: "SET SESSION TRANSACTION READ ONLY",
+		converters:      mysqlConverters,
+	},
 }
 
 // Supported reports whether this build can run a driver.

@@ -67,7 +67,13 @@ func defaultLimits() Limits { return Limits{Timeout: 10 * time.Second, RowLimit:
 
 func compile(t *testing.T, tmpl string, params map[string]any, from, to time.Time) sqltemplate.Statement {
 	t.Helper()
-	d, err := sqltemplate.DialectFor(sqltemplate.Postgres)
+	return compileFor(t, sqltemplate.Postgres, tmpl, params, from, to)
+}
+
+// compileFor compiles a template for a driver's dialect, as a query would.
+func compileFor(t *testing.T, driver, tmpl string, params map[string]any, from, to time.Time) sqltemplate.Statement {
+	t.Helper()
+	d, err := sqltemplate.DialectFor(driver)
 	if err != nil {
 		t.Fatal(err)
 	}

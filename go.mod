@@ -3,6 +3,7 @@ module github.com/yesoreyeram/grafana-entire-app
 go 1.27.5
 
 require (
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/grafana/grafana-plugin-sdk-go v0.303.3
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
@@ -13,6 +14,7 @@ require (
 )
 
 require (
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/apache/arrow-go/v18 v18.9.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
