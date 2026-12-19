@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
@@ -19,7 +20,7 @@ func TestOpenRefusesUnsafeOptions(t *testing.T) {
 		opts   func(*Options)
 		want   string
 	}{
-		{"driver without a runtime", manifest.DriverClickHouse, func(*Options) {}, "the clickhouse driver isn't available in this version of Entire: supported sql drivers are mssql, mysql, postgres"},
+		{"driver without a runtime", "oracle", func(*Options) {}, "the oracle driver isn't available in this version of Entire: supported sql drivers are clickhouse, mssql, mysql, postgres"},
 		{"no policy dialer", manifest.DriverPostgres, func(o *Options) { o.Dial = nil }, "dialer that applies the host policy"},
 		{"no timeout", manifest.DriverPostgres, func(o *Options) { o.Limits.Timeout = 0 }, "positive statement timeout"},
 		{"no row limit", manifest.DriverPostgres, func(o *Options) { o.Limits.RowLimit = 0 }, "positive row limit"},
@@ -54,7 +55,7 @@ func TestOpenAppliesPoolLimits(t *testing.T) {
 }
 
 func TestSupported(t *testing.T) {
-	if !Supported(manifest.DriverPostgres) || !Supported(manifest.DriverMySQL) || !Supported(manifest.DriverMSSQL) || Supported(manifest.DriverClickHouse) || Supported("sqlite") {
+	if !Supported(manifest.DriverPostgres) || !Supported(manifest.DriverMySQL) || !Supported(manifest.DriverMSSQL) || !Supported(manifest.DriverClickHouse) || Supported("sqlite") {
 		t.Error("Supported disagrees with the drivers in this build")
 	}
 }
@@ -78,6 +79,8 @@ func TestIsTimeout(t *testing.T) {
 		{"server statement timeout", &pgconn.PgError{Code: pgQueryCanceled}, true},
 		{"wrapped timeout error", fmt.Errorf("x: %w", &TimeoutError{Limit: "1s", Err: errors.New("slow")}), true},
 		{"syntax error", &pgconn.PgError{Code: "42601"}, false},
+		{"clickhouse max_execution_time", fmt.Errorf("query: %w", &clickhouse.Exception{Code: clickhouseTimeoutExceeded}), true},
+		{"clickhouse readonly refusal", &clickhouse.Exception{Code: 164}, false},
 		{"canceled by the user", context.Canceled, false},
 		{"other error", errors.New("connection refused"), false},
 	}

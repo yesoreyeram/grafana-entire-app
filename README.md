@@ -131,7 +131,7 @@ editor shows exactly what publishing would report:
   // Format version. Manifests without one are read as version 1 HTTP manifests; a newer
   // version than the plugin knows is refused (upgrade the plugin).
   "schemaVersion": 1,
-  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL, MySQL and SQL Server today (see SQL manifests).
+  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL, MySQL, SQL Server and ClickHouse (see SQL manifests).
   "kind": "http",
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
@@ -193,7 +193,7 @@ editor shows exactly what publishing would report:
 }
 ```
 
-**SQL manifests** (`kind: sql`; PostgreSQL, MySQL/MariaDB and SQL Server/Azure SQL run today, ClickHouse follows) describe a database instead of an API. They
+**SQL manifests** (`kind: sql`; PostgreSQL, MySQL/MariaDB, SQL Server/Azure SQL and ClickHouse) describe a database instead of an API. They
 declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
 `health` belong to http manifests and are refused, as are `driver`, `sql` and `format` in an http manifest.
 
@@ -221,7 +221,7 @@ declare a `driver` and give each query a `sql` statement instead of a `request`;
 
 **SQL connections** (SQL-FR-02) set the database server instead of a URL and auth type: **Host**
 (a name or IP address, without scheme or port), **Port** (empty uses 5432, 3306, 1433 or 9000 for
-postgres, mysql, mssql and clickhouse), **Database** (required for postgres and mysql), **Username**
+postgres, mysql, mssql and clickhouse; ClickHouse's native protocol with TLS usually listens on 9440), **Database** (required for postgres and mysql), **Username**
 and **Password**. **TLS** verifies the server certificate and host name by default, against an
 optional custom CA, with an optional client certificate and key; all three PEM blocks are stored
 encrypted in `secureJsonData`. **Disable** sends everything, the password included, unencrypted and
@@ -243,7 +243,16 @@ the database unchanged. SQL Server connections use SQL Server authentication ove
 authentication as the Grafana service, no SQL Browser lookups); TLS verifies the certificate
 (there is no trust-server-certificate option), and a server the login redirects to (Azure SQL
 gateways, availability groups) is checked against the host policy and verified by its own name.
-`DECIMAL`, `MONEY` and `UNIQUEIDENTIFIER` columns become numbers and text. Result columns become
+`DECIMAL`, `MONEY` and `UNIQUEIDENTIFIER` columns become numbers and text. ClickHouse has no
+transactions: connections use the native protocol (never HTTP), and every statement is sent with
+`readonly=1`, which refuses writes, DDL, setting changes and table functions that reach other
+systems (`url`, `file`, `remote`, `s3`), and with `max_execution_time`, so the server stops it at the
+timeout. A ClickHouse user whose profile is already `readonly=1` gets neither setting (that profile
+refuses all changes) and is stopped at the timeout by closing the connection. A profile with
+`readonly=2` can't be raised to 1: its statements may change settings and use any table function
+the user is granted, so give such a user only `SELECT` grants and a `max_execution_time` constraint
+in its profile, or use a profile without `readonly`. `Decimal` columns become numbers, `Nullable`
+columns nullable fields, and types frames can't hold (`UUID`, `IPv4`, `Int128`, `Array`, `Map`) text. Result columns become
 frame fields typed from the database's column types. A query with `"format": "time_series"`
 (SQL-FR-06) needs a time column and at least one numeric column: rows are sorted by the first time
 column, and text and boolean columns become labels, so a long result (`time, host, cpu`) turns into

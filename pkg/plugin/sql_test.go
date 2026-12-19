@@ -297,6 +297,61 @@ func TestMSSQLSaveAndQuery(t *testing.T) {
 	}
 }
 
+const clickhouseTestManifest = `{"schemaVersion":1,"kind":"sql","driver":"clickhouse","name":"events",
+	"connection":{"fields":[{"key":"region","default":"eu"}]},
+	"queries":[
+		{"id":"q","params":[{"key":"id"}],
+			"sql":"SELECT toString(${id}) AS id, toString(${config.region}) AS region FROM (SELECT now() - 60 AS t) WHERE $__timeFilter(t)"},
+		{"id":"series","format":"time_series",
+			"sql":"SELECT toDateTime('2026-01-01 00:00:00', 'UTC') AS time, host, toDecimal32(cpu, 1) AS cpu FROM values('host String, cpu Float64', ('a', 1.5), ('b', 2.5))"},
+		{"id":"write","sql":"CREATE TABLE entire_must_not_exist (id Int32) ENGINE = Memory"},
+		{"id":"slow","sql":"SELECT count() FROM numbers_mt(1000000000000)"}]}`
+
+// End to end against ClickHouse (SQL-NFR-05); see pkg/sqlrun for the variables.
+func TestClickHouseSaveAndQuery(t *testing.T) {
+	ds := databaseDS(t, "ENTIRE_TEST_CLICKHOUSE_", 9000, clickhouseTestManifest, map[string]any{"timeout": 1})
+	health, err := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.Status != backend.HealthStatusOk || !strings.HasPrefix(health.Message, "Connected to clickhouse ") {
+		t.Fatalf("health = %+v, want connected with the server version", health)
+	}
+
+	res := run(t, ds, `{"queryId":"q","params":{"id":"x' OR '1'='1"}}`)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	frame := res.Frames[0]
+	if id, _ := frame.Fields[0].ConcreteAt(0); id != "x' OR '1'='1" {
+		t.Errorf("id = %v, want the param bound as text", id)
+	}
+	if region, _ := frame.Fields[1].ConcreteAt(0); region != "eu" {
+		t.Errorf("region = %v, want the connection field default", region)
+	}
+	want := "SELECT toString(?) AS id, toString(?) AS region FROM (SELECT now() - 60 AS t) WHERE t BETWEEN ? AND ?"
+	if got := frame.Meta.ExecutedQueryString; got != want {
+		t.Errorf("executed query = %q, want %q", got, want)
+	}
+
+	series := run(t, ds, `{"queryId":"series"}`)
+	if series.Error != nil {
+		t.Fatal(series.Error)
+	}
+	if got := len(series.Frames[0].Fields); got != 3 {
+		t.Errorf("time series has %d fields, want time and one cpu series per host", got)
+	}
+
+	if write := run(t, ds, `{"queryId":"write"}`); write.Error == nil || write.ErrorSource != backend.ErrorSourceDownstream {
+		t.Errorf("write: error %v source %v, want a downstream readonly refusal", write.Error, write.ErrorSource)
+	}
+
+	slow := run(t, ds, `{"queryId":"slow"}`)
+	if slow.Status != backend.StatusTimeout || slow.ErrorSource != backend.ErrorSourceDownstream {
+		t.Errorf("slow query: status %v source %v, want a downstream timeout", slow.Status, slow.ErrorSource)
+	}
+}
+
 func TestShapeResult(t *testing.T) {
 	long := func() *data.Frame {
 		return data.NewFrame("q",

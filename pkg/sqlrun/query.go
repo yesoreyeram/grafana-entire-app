@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
@@ -31,8 +32,8 @@ func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame
 	ctx, cancel := d.withTimeout(ctx)
 	defer cancel()
 	var frame *data.Frame
-	err := d.readOnly(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, stmt.SQL, stmt.Args...)
+	err := d.readOnly(ctx, func(ctx context.Context, q queryer) error {
+		rows, err := q.QueryContext(ctx, stmt.SQL, stmt.Args...)
 		if err != nil {
 			return err
 		}
@@ -49,31 +50,43 @@ func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame
 	return frame, nil
 }
 
+// queryer is what a statement runs on: a transaction, or the connection
+// itself on databases without transactions.
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // readOnly runs fn in a read-only transaction (SQL-NFR-01) and always rolls it
 // back, so even a statement that slips past the read-only mode changes nothing.
 // Databases without read-only transactions (SQL Server) get an ordinary
 // transaction, which the rollback undoes unless the statement commits it.
+// Databases without transactions (ClickHouse) run fn on the connection, made
+// read-only by the driver's session hook.
 //
-// Where the driver needs it, the session is made read-only first, on the same
-// connection and before every transaction, so a statement that switched it
-// back in an earlier query doesn't carry over.
-func (d *DB) readOnly(ctx context.Context, fn func(*sql.Tx) error) error {
+// The session hook runs on the same connection before every statement, so a
+// statement that switched the session back in an earlier query doesn't carry
+// over.
+func (d *DB) readOnly(ctx context.Context, fn func(context.Context, queryer) error) error {
 	conn, err := d.db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if d.driver.sessionReadOnly != "" {
-		if _, err := conn.ExecContext(ctx, d.driver.sessionReadOnly); err != nil {
+	if d.driver.prepareSession != nil {
+		if ctx, err = d.driver.prepareSession(ctx, conn, d.limits); err != nil {
 			return fmt.Errorf("could not make the session read-only: %w", err)
 		}
+	}
+	if d.driver.noTransactions {
+		return fn(ctx, conn)
 	}
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: !d.driver.rollbackOnly})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return fn(tx)
+	return fn(ctx, tx)
 }
 
 // describe words a failed statement; a timeout says so (SQL-NFR-02).
@@ -108,5 +121,9 @@ func IsTimeout(err error) bool {
 		return pgErr.Code == pgQueryCanceled
 	}
 	var myErr *mysql.MySQLError
-	return errors.As(err, &myErr) && (myErr.Number == mysqlQueryTimeout || myErr.Number == mariadbQueryTimeout)
+	if errors.As(err, &myErr) {
+		return myErr.Number == mysqlQueryTimeout || myErr.Number == mariadbQueryTimeout
+	}
+	var chErr *clickhouse.Exception
+	return errors.As(err, &chErr) && chErr.Code == clickhouseTimeoutExceeded
 }

@@ -62,15 +62,21 @@ type driver struct {
 	open func(*sqlconn.Endpoint, Options) (*sql.DB, error)
 	// versionQuery returns the server version as one text column.
 	versionQuery string
-	// sessionReadOnly, when set, runs on the connection before every
-	// transaction. Databases whose DDL commits implicitly (MySQL) need it:
-	// there a read-only transaction alone doesn't stop CREATE or DROP.
-	sessionReadOnly string
+	// prepareSession, when set, runs on the connection before every
+	// statement and returns the context the statement runs with. Databases
+	// whose DDL commits implicitly (MySQL) make the session read-only there,
+	// since a read-only transaction alone doesn't stop CREATE or DROP;
+	// ClickHouse returns a context carrying its read-only query settings.
+	prepareSession func(context.Context, *sql.Conn, Limits) (context.Context, error)
 	// rollbackOnly marks databases without read-only transactions (SQL
 	// Server): statements run in an ordinary transaction that is still always
 	// rolled back, and only a read-only database user stops a statement that
 	// commits it itself.
 	rollbackOnly bool
+	// noTransactions marks databases without transactions (ClickHouse):
+	// statements run on the connection itself, and prepareSession must make
+	// them read-only.
+	noTransactions bool
 	// converters type columns that sqlutil's defaults would leave as text.
 	converters []sqlutil.Converter
 }
@@ -78,16 +84,23 @@ type driver struct {
 var drivers = map[string]driver{
 	manifest.DriverPostgres: {open: openPostgres, versionQuery: "SHOW server_version"},
 	manifest.DriverMySQL: {
-		open:            openMySQL,
-		versionQuery:    "SELECT VERSION()",
-		sessionReadOnly: "SET SESSION TRANSACTION READ ONLY",
-		converters:      mysqlConverters,
+		open:           openMySQL,
+		versionQuery:   "SELECT VERSION()",
+		prepareSession: mysqlReadOnlySession,
+		converters:     mysqlConverters,
 	},
 	manifest.DriverMSSQL: {
 		open:         openMSSQL,
 		versionQuery: mssqlVersionQuery,
 		rollbackOnly: true,
 		converters:   mssqlConverters,
+	},
+	manifest.DriverClickHouse: {
+		open:           openClickHouse,
+		versionQuery:   "SELECT version()",
+		prepareSession: clickhouseReadOnlySession,
+		noTransactions: true,
+		converters:     clickhouseConverters,
 	},
 }
 

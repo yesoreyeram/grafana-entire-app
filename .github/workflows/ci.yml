@@ -83,6 +83,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 30
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_USER: entire
+          CLICKHOUSE_PASSWORD: entire-test
+          CLICKHOUSE_DB: entire
+        ports:
+          - 9000:9000
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client -u entire --password entire-test -q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -105,6 +119,11 @@ jobs:
           ENTIRE_TEST_MSSQL_PORT: '1433'
           ENTIRE_TEST_MSSQL_USER: sa
           ENTIRE_TEST_MSSQL_PASSWORD: Entire-test1
+          ENTIRE_TEST_CLICKHOUSE_HOST: 127.0.0.1
+          ENTIRE_TEST_CLICKHOUSE_PORT: '9000'
+          ENTIRE_TEST_CLICKHOUSE_USER: entire
+          ENTIRE_TEST_CLICKHOUSE_PASSWORD: entire-test
+          ENTIRE_TEST_CLICKHOUSE_DATABASE: entire
       - name: Fuzz parsers
         run: mise run test:fuzz
         env:

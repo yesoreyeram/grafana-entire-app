@@ -1,6 +1,7 @@
 package sqlrun
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net"
@@ -54,6 +55,16 @@ func mysqlConfig(ep *sqlconn.Endpoint, opts Options) *mysql.Config {
 	cfg.Params = map[string]string{}
 	cfg.ConnectionAttributes = "program_name:" + applicationName
 	return cfg
+}
+
+// mysqlReadOnlySession makes the session read-only before every statement:
+// MySQL commits DDL implicitly, so a read-only transaction alone doesn't stop
+// CREATE or DROP, and an earlier statement may have switched the mode back.
+func mysqlReadOnlySession(ctx context.Context, conn *sql.Conn, _ Limits) (context.Context, error) {
+	if _, err := conn.ExecContext(ctx, "SET SESSION TRANSACTION READ ONLY"); err != nil {
+		return nil, err
+	}
+	return ctx, nil
 }
 
 // mysqlLogger sends the driver's own messages (dropped connections, protocol
