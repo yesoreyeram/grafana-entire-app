@@ -49,7 +49,7 @@ func TestClickHouseOptionsFromEndpoint(t *testing.T) {
 	if opts.MaxOpenConns != MaxOpenConns || opts.MaxIdleConns != MaxIdleConns || opts.ConnMaxLifetime != ConnMaxLifetime {
 		t.Errorf("pool = %d open, %d idle, %v lifetime", opts.MaxOpenConns, opts.MaxIdleConns, opts.ConnMaxLifetime)
 	}
-	if opts.DialTimeout != maxConnectTimeout || opts.ReadTimeout != 30*time.Second {
+	if opts.DialTimeout != maxConnectTimeout || opts.ReadTimeout != 30*time.Second+clickhouseReadGrace {
 		t.Errorf("dial timeout %v, read timeout %v", opts.DialTimeout, opts.ReadTimeout)
 	}
 	if len(opts.Settings) != 0 || opts.HTTPProxyURL != nil || opts.GetJWT != nil || opts.Cluster.Secret != "" {

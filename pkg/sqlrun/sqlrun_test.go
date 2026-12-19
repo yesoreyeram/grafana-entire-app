@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -81,6 +83,8 @@ func TestIsTimeout(t *testing.T) {
 		{"syntax error", &pgconn.PgError{Code: "42601"}, false},
 		{"clickhouse max_execution_time", fmt.Errorf("query: %w", &clickhouse.Exception{Code: clickhouseTimeoutExceeded}), true},
 		{"clickhouse readonly refusal", &clickhouse.Exception{Code: 164}, false},
+		{"socket read deadline", fmt.Errorf("reading the results: %w", &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}), true},
+		{"connection reset", &net.OpError{Op: "read", Err: errors.New("connection reset by peer")}, false},
 		{"canceled by the user", context.Canceled, false},
 		{"other error", errors.New("connection refused"), false},
 	}

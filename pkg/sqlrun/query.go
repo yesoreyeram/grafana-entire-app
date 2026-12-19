@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-sql-driver/mysql"
@@ -110,10 +111,15 @@ func (e *TimeoutError) Error() string {
 func (e *TimeoutError) Unwrap() error { return e.Err }
 
 // IsTimeout reports whether err is a timeout: the context deadline, a network
-// timeout or a statement canceled by the database's own statement timeout.
+// timeout (a driver's socket read deadline) or a statement canceled by the
+// database's own statement timeout.
 func IsTimeout(err error) bool {
 	var te *TimeoutError
 	if errors.As(err, &te) || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
 	var pgErr *pgconn.PgError

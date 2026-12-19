@@ -19,6 +19,11 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlconn"
 )
 
+// clickhouseReadGrace is how much longer the driver waits for a server reply
+// than the statement timeout, so the server's max_execution_time and the
+// context deadline stop a slow query before the socket read deadline does.
+const clickhouseReadGrace = 5 * time.Second
+
 // clickhouseTimeoutExceeded is ClickHouse's TIMEOUT_EXCEEDED error code, for a
 // query stopped by max_execution_time.
 const clickhouseTimeoutExceeded = 159
@@ -62,7 +67,7 @@ func clickhouseOptions(ep *sqlconn.Endpoint, opts Options) *clickhouse.Options {
 		},
 		DialContext:     dialer.DialContext,
 		DialTimeout:     connectTimeout(opts.Limits),
-		ReadTimeout:     opts.Limits.Timeout,
+		ReadTimeout:     opts.Limits.Timeout + clickhouseReadGrace,
 		MaxOpenConns:    MaxOpenConns,
 		MaxIdleConns:    MaxIdleConns,
 		ConnMaxLifetime: ConnMaxLifetime,
