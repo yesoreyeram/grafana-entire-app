@@ -12,6 +12,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlrun"
@@ -187,5 +188,79 @@ func TestPostgresQueryErrorsAreDownstream(t *testing.T) {
 	slow := run(t, ds, `{"queryId":"slow"}`)
 	if slow.Status != backend.StatusTimeout || !strings.Contains(slow.Error.Error(), "timeout of 1s") {
 		t.Errorf("slow query: status %v err %v, want a 1s timeout", slow.Status, slow.Error)
+	}
+}
+
+func TestShapeResult(t *testing.T) {
+	long := func() *data.Frame {
+		return data.NewFrame("q",
+			data.NewField("time", nil, []time.Time{time.Unix(60, 0), time.Unix(0, 0)}),
+			data.NewField("host", nil, []string{"a", "b"}),
+			data.NewField("v", nil, []float64{1, 2}))
+	}
+	cases := []struct {
+		name       string
+		format     string
+		frame      *data.Frame
+		wantFields int
+		wantErr    error
+	}{
+		{"table is the default", "", long(), 3, nil},
+		{"table keeps long rows", "table", long(), 3, nil},
+		{"time_series widens long rows", "time_series", long(), 3, nil},
+		{"time_series without a time column", "time_series", data.NewFrame("q", data.NewField("v", nil, []float64{1})), 0, sqlrun.ErrNoTimeColumn},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := shapeResult(c.frame, &manifest.QueryType{ID: "q", Format: c.format})
+			if !errors.Is(err, c.wantErr) {
+				t.Fatalf("err = %v, want %v", err, c.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if len(got.Fields) != c.wantFields {
+				t.Errorf("%d fields, want %d", len(got.Fields), c.wantFields)
+			}
+			wide := got.Meta != nil && got.Meta.Type == data.FrameTypeTimeSeriesWide
+			if wide != (c.format == "time_series") {
+				t.Errorf("meta = %+v, want a wide time series only for time_series", got.Meta)
+			}
+		})
+	}
+}
+
+func TestMergeMetaKeepsTheFrameType(t *testing.T) {
+	frame := data.NewFrame("q")
+	frame.SetMeta(&data.FrameMeta{Type: data.FrameTypeTimeSeriesWide, TypeVersion: data.FrameTypeVersion{0, 1}})
+	mergeMeta(frame, sqlMeta("demo", false, "SELECT 1"))
+	if frame.Meta.Type != data.FrameTypeTimeSeriesWide || frame.Meta.TypeVersion != (data.FrameTypeVersion{0, 1}) {
+		t.Errorf("meta = %+v, want the wide time series type kept", frame.Meta)
+	}
+}
+
+func TestPostgresTimeSeriesFormat(t *testing.T) {
+	ds := postgresDS(t, nil)
+	ds.source = staticSource{mustManifest(t, `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo",
+		"queries":[
+			{"id":"series","format":"time_series","sql":"SELECT t, host, v FROM (VALUES (to_timestamp(60), 'a', 2.0), (to_timestamp(0), 'a', 1.0), (to_timestamp(0), 'b', 3.0)) AS s(t, host, v)"},
+			{"id":"notime","format":"time_series","sql":"SELECT 1 AS v"}]}`)}
+	res := run(t, ds, `{"queryId":"series"}`)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	frame := res.Frames[0]
+	if frame.RefID != "A" || frame.Meta.Type != data.FrameTypeTimeSeriesWide || len(frame.Fields) != 3 || frame.Rows() != 2 {
+		t.Fatalf("frame %s type %s with %d fields and %d rows, want a wide frame A with a and b over 2 times", frame.RefID, frame.Meta.Type, len(frame.Fields), frame.Rows())
+	}
+	if frame.Fields[2].Labels["host"] != "b" {
+		t.Errorf("labels = %v, want host b on the last field", frame.Fields[2].Labels)
+	}
+	if v, ok := frame.Fields[2].ConcreteAt(1); ok {
+		t.Errorf("b at the second time = %v, want null", v)
+	}
+	notime := run(t, ds, `{"queryId":"notime"}`)
+	if notime.Status != backend.StatusBadRequest || !strings.Contains(notime.Error.Error(), "needs a time column") {
+		t.Errorf("no time column: status %v err %v, want a bad request naming the time column", notime.Status, notime.Error)
 	}
 }

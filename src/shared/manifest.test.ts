@@ -173,6 +173,38 @@ describe('compareManifests', () => {
     });
   });
 
+  it.each([
+    [undefined, 'time_series', 'format changed from table to time_series'],
+    ['time_series', 'table', 'format changed from time_series to table'],
+  ] as const)('flags a format change from %s to %s as breaking (SQL-FR-06)', (from, to, message) => {
+    const sql = {
+      schemaVersion: 1,
+      kind: 'sql',
+      driver: 'postgres',
+      name: 'db',
+      queries: [{ id: 'q', sql: 'SELECT 1', format: from }],
+    } as Manifest;
+    const next = clone(sql);
+    next.queries[0].format = to;
+    expect(compareManifests(sql, next)).toEqual({
+      breaking: [`Query "q": ${message}: panels built on its columns may break`],
+      changes: [],
+    });
+  });
+
+  it('treats an explicit table format like no format', () => {
+    const sql = {
+      schemaVersion: 1,
+      kind: 'sql',
+      driver: 'postgres',
+      name: 'db',
+      queries: [{ id: 'q', sql: 'SELECT 1' }],
+    } as Manifest;
+    const next = clone(sql);
+    next.queries[0].format = 'table';
+    expect(compareManifests(sql, next)).toEqual({ breaking: [], changes: [] });
+  });
+
   it('treats a URL mode change as breaking', () => {
     const next = { ...clone(base), url: { type: 'static', value: 'https://x.io' } } as Manifest;
     expect(compareManifests(base, next).breaking[0]).toMatch(/^Base URL changed \(input → static/);

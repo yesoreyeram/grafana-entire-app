@@ -195,7 +195,7 @@ editor shows exactly what publishing would report:
 
 **SQL manifests** (`kind: sql`; PostgreSQL runs today, MySQL, SQL Server and ClickHouse follow) describe a database instead of an API. They
 declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
-`health` belong to http manifests and are refused, as are `driver` and `sql` in an http manifest.
+`health` belong to http manifests and are refused, as are `driver`, `sql` and `format` in an http manifest.
 
 ```jsonc
 {
@@ -208,6 +208,12 @@ declare a `driver` and give each query a `sql` statement instead of a `request`;
       "params": [{ "key": "host", "required": true }],
       // ${param}, ${config.key} and the time range become bound parameters ($1, ?, @p1), never SQL text.
       "sql": "SELECT time, value FROM cpu WHERE $__timeFilter(time) AND host = ${host}",
+    },
+    {
+      "id": "cpu_by_host",
+      // table (default) returns the rows; time_series sorts by time and makes one series per host.
+      "format": "time_series",
+      "sql": "SELECT $__timeGroup(time, 1m) AS time, host, avg(value) AS cpu FROM cpu WHERE $__timeFilter(time) GROUP BY 1, 2",
     },
   ],
 }
@@ -227,7 +233,12 @@ dropped with a warning).
 
 Every sql query runs in a read-only transaction that is always rolled back; PostgreSQL sessions
 also default to read-only and stop statements at the timeout server-side. Result columns become
-frame fields typed from the database's column types. The database address is checked against the
+frame fields typed from the database's column types. A query with `"format": "time_series"`
+(SQL-FR-06) needs a time column and at least one numeric column: rows are sorted by the first time
+column, and text and boolean columns become labels, so a long result (`time, host, cpu`) turns into
+one `cpu` series per host, with null where a host has no row at a time. Without text columns the
+fields stay as they are. A time series result is capped at 10 million cells. Changing a query's
+format is a breaking change, because panels read its columns. The database address is checked against the
 host policy like any URL, so a database on the Grafana host or a private network needs
 `allowed_internal_networks` (see Host policy).
 

@@ -2141,6 +2141,71 @@
       "error": "query \"a\": sql is only used by sql manifests: describe the call in request"
     },
     {
+      "name": "format in an http query",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "format": "time_series"
+          }
+        ]
+      },
+      "error": "query \"a\": format is only used by sql manifests: remove it and shape the result in frame"
+    },
+    {
+      "name": "time_series format in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "format": "time_series"
+          }
+        ]
+      }
+    },
+    {
+      "name": "table format in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "format": "table"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown format in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "format": "wide"
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/format: must be one of \"table\", \"time_series\""
+    },
+    {
       "name": "request in a sql query",
       "manifest": {
         "schemaVersion": 1,

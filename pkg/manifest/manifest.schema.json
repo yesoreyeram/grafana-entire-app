@@ -273,6 +273,11 @@
           "description": "The statement of a sql query. ${param}, ${config.key} and the time range become bound parameters; $__timeFilter(col), $__timeFrom(), $__timeTo() and $__timeGroup(col, 5m) expand per driver.",
           "examples": ["SELECT time, value FROM metrics WHERE $__timeFilter(time) AND host = ${host}"]
         },
+        "format": {
+          "type": "string",
+          "enum": ["table", "time_series"],
+          "description": "How a sql query's rows become frames: table (default) as returned; time_series sorts by the first time column and turns long rows into one series per combination of text and boolean columns."
+        },
         "frame": {
           "$ref": "#/definitions/frame"
         }

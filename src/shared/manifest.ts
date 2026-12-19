@@ -47,6 +47,8 @@ export interface ManifestQuery {
   request?: ManifestRequest;
   /** The statement template of a sql query (SQL-FR-01). */
   sql?: string;
+  /** How a sql query's rows become frames (SQL-FR-06); table when absent. */
+  format?: SqlResultFormat;
   frame?: { rows?: string; fields?: ManifestField[] };
 }
 
@@ -76,6 +78,9 @@ export interface ManifestURL {
 
 /** The runtime a manifest runs on (MAN-FR-15). */
 export type ManifestKind = 'http' | 'sql';
+
+/** Result formats of a sql query (SQL-FR-06); mirrors FormatTable and FormatTimeSeries in pkg/manifest/manifest.go. */
+export type SqlResultFormat = 'table' | 'time_series';
 
 /** The database a sql manifest talks to (SQL-FR-01); mirrors drivers in pkg/manifest/kind_rules.go. */
 export type SqlDriver = 'postgres' | 'mysql' | 'mssql' | 'clickhouse';
@@ -455,8 +460,15 @@ function validateHttpShape(manifest: Manifest): string | undefined {
   if (manifest.driver) {
     return 'driver is only used by sql manifests: remove it or set kind to sql';
   }
-  const q = manifest.queries.find((query) => query.sql);
-  return q ? `query ${quote(q.id)}: sql is only used by sql manifests: describe the call in request` : undefined;
+  for (const q of manifest.queries) {
+    if (q.sql) {
+      return `query ${quote(q.id)}: sql is only used by sql manifests: describe the call in request`;
+    }
+    if (q.format) {
+      return `query ${quote(q.id)}: format is only used by sql manifests: remove it and shape the result in frame`;
+    }
+  }
+  return undefined;
 }
 
 /** A sql manifest names a known driver and has no url, auth or health (an empty auth counts as absent). */
@@ -613,6 +625,13 @@ export function compareManifests(
     }
     if (pq.sql !== nq.sql) {
       changes.push(`Query "${id}": SQL changed`);
+    }
+    const prevFormat = pq.format ?? 'table';
+    const nextFormat = nq.format ?? 'table';
+    if (prevFormat !== nextFormat) {
+      breaking.push(
+        `Query "${id}": format changed from ${prevFormat} to ${nextFormat}: panels built on its columns may break`
+      );
     }
   }
   for (const id of nextQueries.keys()) {

@@ -95,7 +95,26 @@ type QueryType struct {
 	Params  []Input  `json:"params,omitempty"`
 	Request *Request `json:"request,omitempty"`
 	SQL     string   `json:"sql,omitempty"`
-	Frame   Frame    `json:"frame,omitempty"`
+	// Format shapes a sql query's result (SQL-FR-06): table (default) keeps
+	// the rows as they are; time_series turns long rows into one series per
+	// combination of text columns.
+	Format string `json:"format,omitempty"`
+	Frame  Frame  `json:"frame,omitempty"`
+}
+
+// Result formats of a sql query (SQL-FR-06), named as in Grafana's SQL
+// datasources.
+const (
+	FormatTable      = "table"
+	FormatTimeSeries = "time_series"
+)
+
+// ResultFormat returns the query's format: table unless it declares one.
+func (q *QueryType) ResultFormat() string {
+	if q.Format == "" {
+		return FormatTable
+	}
+	return q.Format
 }
 
 // HTTPRequest returns the query's request template. An http query without one

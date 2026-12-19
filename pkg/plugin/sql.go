@@ -89,10 +89,23 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, m *manif
 	if err != nil {
 		return withMeta(d.databaseFailure(err), q.RefID, meta)
 	}
+	frame, err = shapeResult(frame, qt)
+	if err != nil {
+		return withMeta(backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream, fmt.Sprintf("query %q: %v", qt.ID, err)), q.RefID, meta)
+	}
 	frame.Name = qt.ID
 	frame.RefID = q.RefID
 	mergeMeta(frame, meta)
 	return backend.DataResponse{Frames: data.Frames{frame}}
+}
+
+// shapeResult applies the query's format (SQL-FR-06): time_series sorts by
+// time and turns a long result into wide series; table keeps the rows.
+func shapeResult(frame *data.Frame, qt *manifest.QueryType) (*data.Frame, error) {
+	if qt.ResultFormat() != manifest.FormatTimeSeries {
+		return frame, nil
+	}
+	return sqlrun.ToTimeSeries(frame)
 }
 
 // compileSQL turns the query's template into a statement for the driver.
@@ -159,10 +172,12 @@ func sqlMeta(manifestName string, draft bool, sql string) *data.FrameMeta {
 }
 
 // mergeMeta adds the query's metadata to a frame, keeping its notices (the
-// row limit warning).
+// row limit warning) and its type (wide time series, SQL-FR-06).
 func mergeMeta(frame *data.Frame, meta *data.FrameMeta) {
 	if frame.Meta != nil {
 		meta.Notices = frame.Meta.Notices
+		meta.Type = frame.Meta.Type
+		meta.TypeVersion = frame.Meta.TypeVersion
 	}
 	frame.SetMeta(meta)
 }

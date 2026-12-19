@@ -33,8 +33,12 @@ func (m *Manifest) validateHTTPShape() error {
 		return errors.New("driver is only used by sql manifests: remove it or set kind to sql")
 	}
 	for i := range m.Queries {
-		if q := &m.Queries[i]; q.SQL != "" {
+		q := &m.Queries[i]
+		if q.SQL != "" {
 			return fmt.Errorf("query %s: sql is only used by sql manifests: describe the call in request", quote(q.ID))
+		}
+		if q.Format != "" {
+			return fmt.Errorf("query %s: format is only used by sql manifests: remove it and shape the result in frame", quote(q.ID))
 		}
 	}
 	return nil
