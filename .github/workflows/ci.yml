@@ -1,0 +1,280 @@
+name: CI
+
+on:
+  push:
+    branches: [main, mvp]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  frontend:
+    name: Frontend · typecheck, lint, unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - run: pnpm install --frozen-lockfile
+      - run: mise run typecheck
+      - run: mise run lint:frontend
+      - run: pnpm exec jest --coverage --maxWorkers 4
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: frontend-coverage
+          path: coverage/
+          retention-days: 7
+
+  backend:
+    name: Backend · vet, golangci-lint, race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # SQL integration tests (SQL-NFR-05) run against these databases.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: entire
+          POSTGRES_PASSWORD: entire-test
+          POSTGRES_DB: entire
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U entire"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_USER: entire
+          MYSQL_PASSWORD: entire-test
+          MYSQL_DATABASE: entire
+          MYSQL_RANDOM_ROOT_PASSWORD: 'yes'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -u entire -pentire-test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Entire-test1
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Entire-test1 -Q 'SELECT 1' -b"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_USER: entire
+          CLICKHOUSE_PASSWORD: entire-test
+          CLICKHOUSE_DB: entire
+        ports:
+          - 9000:9000
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client -u entire --password entire-test -q 'SELECT 1'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - run: mise run lint:backend
+      - run: mise run test:backend
+        env:
+          ENTIRE_TEST_POSTGRES_HOST: 127.0.0.1
+          ENTIRE_TEST_POSTGRES_PORT: '5432'
+          ENTIRE_TEST_POSTGRES_USER: entire
+          ENTIRE_TEST_POSTGRES_PASSWORD: entire-test
+          ENTIRE_TEST_POSTGRES_DATABASE: entire
+          ENTIRE_TEST_MYSQL_HOST: 127.0.0.1
+          ENTIRE_TEST_MYSQL_PORT: '3306'
+          ENTIRE_TEST_MYSQL_USER: entire
+          ENTIRE_TEST_MYSQL_PASSWORD: entire-test
+          ENTIRE_TEST_MYSQL_DATABASE: entire
+          ENTIRE_TEST_MSSQL_HOST: 127.0.0.1
+          ENTIRE_TEST_MSSQL_PORT: '1433'
+          ENTIRE_TEST_MSSQL_USER: sa
+          ENTIRE_TEST_MSSQL_PASSWORD: Entire-test1
+          ENTIRE_TEST_CLICKHOUSE_HOST: 127.0.0.1
+          ENTIRE_TEST_CLICKHOUSE_PORT: '9000'
+          ENTIRE_TEST_CLICKHOUSE_USER: entire
+          ENTIRE_TEST_CLICKHOUSE_PASSWORD: entire-test
+          ENTIRE_TEST_CLICKHOUSE_DATABASE: entire
+      - name: Fuzz parsers
+        run: mise run test:fuzz
+        env:
+          FUZZTIME: 20s
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: backend-coverage
+          path: coverage.out
+          retention-days: 7
+
+  security:
+    name: Security · pnpm audit, gosec, govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - run: pnpm install --frozen-lockfile
+      - run: mise run audit:frontend
+      - run: mise run govulncheck
+      - name: gosec
+        run: gosec -quiet -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('gosec.sarif') != ''
+        with:
+          sarif_file: gosec.sarif
+          category: gosec
+
+  build:
+    name: Build and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [frontend, backend]
+    outputs:
+      plugin-id: ${{ steps.metadata.outputs.plugin-id }}
+      plugin-version: ${{ steps.metadata.outputs.plugin-version }}
+    env:
+      GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - run: pnpm install --frozen-lockfile
+      - run: mise run build:frontend
+      - run: mise run build:all
+
+      - name: Sign plugin
+        if: ${{ env.GRAFANA_ACCESS_POLICY_TOKEN != '' }}
+        run: pnpm run sign
+
+      - name: Plugin metadata
+        id: metadata
+        run: |
+          id=$(jq -r .id dist/plugin.json)
+          version=$(jq -r .info.version dist/plugin.json)
+          {
+            echo "plugin-id=${id}"
+            echo "plugin-version=${version}"
+            echo "archive=${id}-${version}.zip"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Package
+        run: |
+          mv dist "${PLUGIN_ID}"
+          zip -qr "${ARCHIVE}" "${PLUGIN_ID}"
+        env:
+          PLUGIN_ID: ${{ steps.metadata.outputs.plugin-id }}
+          ARCHIVE: ${{ steps.metadata.outputs.archive }}
+
+      - name: Validate plugin
+        run: |
+          docker run --pull=always -v "$PWD/${ARCHIVE}:/archive.zip" \
+            grafana/plugin-validator-cli -analyzer=metadatavalid /archive.zip
+        env:
+          ARCHIVE: ${{ steps.metadata.outputs.archive }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.metadata.outputs.plugin-id }}-${{ steps.metadata.outputs.plugin-version }}
+          path: ${{ steps.metadata.outputs.plugin-id }}
+          retention-days: 5
+
+  resolve-versions:
+    name: Resolve e2e Grafana versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    needs: build
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: resolve
+        uses: grafana/plugin-actions/e2e-version@e2e-version/v4.0.1
+
+  e2e:
+    name: e2e ${{ matrix.GRAFANA_IMAGE.NAME }}@${{ matrix.GRAFANA_IMAGE.VERSION }}
+    needs: [resolve-versions, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        GRAFANA_IMAGE: ${{ fromJson(needs.resolve-versions.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          name: ${{ needs.build.outputs.plugin-id }}-${{ needs.build.outputs.plugin-version }}
+      - name: Make backend binaries executable
+        run: find dist -name 'gpx_*' -exec chmod +x {} +
+      - uses: jdx/mise-action@v3
+      - run: pnpm install --frozen-lockfile
+      - name: Start Grafana
+        run: |
+          docker compose pull
+          docker compose up -d
+        env:
+          ANONYMOUS_AUTH_ENABLED: 'false'
+          DEVELOPMENT: 'false'
+          GRAFANA_VERSION: ${{ matrix.GRAFANA_IMAGE.VERSION }}
+          GRAFANA_IMAGE: ${{ matrix.GRAFANA_IMAGE.NAME }}
+      - uses: grafana/plugin-actions/wait-for-grafana@wait-for-grafana/v1.0.5
+        with:
+          url: http://localhost:3000/login
+      - run: pnpm exec playwright install chromium --with-deps
+      - id: run-tests
+        run: mise run test:e2e
+        env:
+          GRAFANA_URL: http://localhost:3000
+      - name: Grafana logs
+        if: always() && steps.run-tests.outcome == 'failure'
+        run: docker compose logs grafana > grafana-server.log
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.run-tests.outcome == 'failure'
+        with:
+          name: e2e-${{ matrix.GRAFANA_IMAGE.NAME }}-${{ matrix.GRAFANA_IMAGE.VERSION }}
+          path: |
+            playwright-report/
+            grafana-server.log
+          retention-days: 5
+      - if: always()
+        run: docker compose down

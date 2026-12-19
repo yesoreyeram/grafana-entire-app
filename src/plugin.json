@@ -1,0 +1,63 @@
+{
+  "$schema": "https://raw.githubusercontent.com/grafana/grafana/main/docs/sources/developers/plugins/plugin.schema.json",
+  "type": "app",
+  "name": "Entire",
+  "id": "yesoreyeram-entire-app",
+  "autoEnabled": true,
+  "backend": true,
+  "executable": "gpx_entire",
+  "info": {
+    "keywords": ["app", "datasource", "manifest", "http", "api"],
+    "description": "Build datasources for any JSON HTTP API from shared manifests, without writing a plugin",
+    "author": {
+      "name": "Yesoreyeram"
+    },
+    "logos": {
+      "small": "img/logo.svg",
+      "large": "img/logo.svg"
+    },
+    "screenshots": [],
+    "version": "%VERSION%",
+    "updated": "%TODAY%"
+  },
+  "includes": [
+    {
+      "type": "page",
+      "name": "Manifests",
+      "path": "/a/%PLUGIN_ID%/manifests",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "page",
+      "name": "Connections",
+      "path": "/a/%PLUGIN_ID%/connections",
+      "addToNav": true,
+      "defaultNav": false
+    },
+    {
+      "type": "datasource",
+      "name": "Entire connection"
+    }
+  ],
+  "iam": {
+    "permissions": [
+      {
+        "action": "plugins.app:access",
+        "scope": "plugins:id:yesoreyeram-entire-app"
+      },
+      {
+        "action": "plugins:write",
+        "scope": "plugins:id:yesoreyeram-entire-app"
+      },
+      {
+        "action": "datasources:read",
+        "scope": "datasources:*"
+      }
+    ]
+  },
+  "dependencies": {
+    "grafanaDependency": ">=13.2.0",
+    "plugins": []
+  }
+}

@@ -1,0 +1,333 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/yesoreyeram/grafana-entire-app/schemas/manifest.schema.json",
+  "title": "Entire manifest",
+  "description": "Describes an API: how to reach it, which auth it accepts, which connection fields it needs and which queries it offers (MAN-FR-10).",
+  "type": "object",
+  "required": ["queries"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional link to this schema, for editors outside Grafana."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Format version. Manifests without one predate versioning and are migrated.",
+      "examples": [1]
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["http", "sql"],
+      "description": "The runtime that runs the queries. Required when schemaVersion is set."
+    },
+    "driver": {
+      "type": "string",
+      "enum": ["postgres", "mysql", "mssql", "clickhouse"],
+      "description": "The database a sql manifest talks to. Required when kind is sql; not used by http manifests."
+    },
+    "name": {
+      "type": "string",
+      "description": "Unique, immutable name: lowercase letters, digits and dashes, set when the manifest is created."
+    },
+    "description": {
+      "type": "string",
+      "description": "What this API provides; shown on the manifest card and in the connection picker."
+    },
+    "url": {
+      "$ref": "#/definitions/url"
+    },
+    "auth": {
+      "$ref": "#/definitions/auth"
+    },
+    "connection": {
+      "type": "object",
+      "description": "Extra settings each connection fills in.",
+      "additionalProperties": false,
+      "properties": {
+        "fields": {
+          "type": "array",
+          "description": "Connection fields, rendered in the connection's settings form. Use them as ${config.key}.",
+          "items": {
+            "$ref": "#/definitions/connectionField"
+          }
+        }
+      }
+    },
+    "health": {
+      "$ref": "#/definitions/request",
+      "description": "The request Save & test sends."
+    },
+    "queries": {
+      "type": "array",
+      "description": "The queries a connection offers in the query editor.",
+      "items": {
+        "$ref": "#/definitions/query"
+      }
+    }
+  },
+  "definitions": {
+    "url": {
+      "type": "object",
+      "description": "Where a connection's base URL comes from.",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["input", "static", "template"],
+          "description": "input: each connection enters a URL (default). static: always url.value. template: url.value with ${config.key} parts."
+        },
+        "value": {
+          "type": "string",
+          "description": "The URL for static, or the template for template.",
+          "examples": ["https://api.example.com", "https://${config.stack}.example.com"]
+        },
+        "placeholder": {
+          "type": "string",
+          "description": "Placeholder of the URL input (type input)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Help text shown under the URL."
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "description": "The auth types a connection may choose.",
+      "additionalProperties": false,
+      "properties": {
+        "types": {
+          "type": "array",
+          "description": "Allowed auth types; none is always allowed.",
+          "items": {
+            "type": "string",
+            "enum": ["none", "basic", "bearer", "apiKey"]
+          }
+        },
+        "apiKey": {
+          "type": "object",
+          "description": "Where an API key is sent.",
+          "additionalProperties": false,
+          "properties": {
+            "in": {
+              "type": "string",
+              "description": "header (default) or query.",
+              "examples": ["header", "query"]
+            },
+            "name": {
+              "type": "string",
+              "description": "Header or query parameter name.",
+              "examples": ["X-API-Key", "api_key"]
+            }
+          }
+        }
+      }
+    },
+    "connectionField": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Unique key; reference it in templates."
+        },
+        "label": {
+          "type": "string",
+          "description": "Label shown in the form."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "select", "secret"],
+          "description": "string (default), number, select or secret (stored encrypted)."
+        },
+        "options": {
+          "type": "array",
+          "description": "Choices of a select or multiselect.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "$ref": "#/definitions/inputDefault"
+        },
+        "placeholder": {
+          "type": "string",
+          "description": "Placeholder of the input."
+        },
+        "description": {
+          "type": "string",
+          "description": "Help text shown with the input."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "A value (or default) is needed before a query runs."
+        }
+      }
+    },
+    "queryParam": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "Unique key; reference it in templates."
+        },
+        "label": {
+          "type": "string",
+          "description": "Label shown in the form."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "select", "multiselect"],
+          "description": "string (default), number, select or multiselect."
+        },
+        "options": {
+          "type": "array",
+          "description": "Choices of a select or multiselect.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "$ref": "#/definitions/inputDefault"
+        },
+        "placeholder": {
+          "type": "string",
+          "description": "Placeholder of the input."
+        },
+        "description": {
+          "type": "string",
+          "description": "Help text shown with the input."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "A value (or default) is needed before a query runs."
+        }
+      }
+    },
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "request": {
+      "type": "object",
+      "description": "An HTTP request template. Strings may use ${param}, ${config.key}, ${__from}, ${__to}, ${__from:ms} and ${__to:ms}.",
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "type": "string",
+          "description": "GET (default) or POST.",
+          "examples": ["GET", "POST"]
+        },
+        "path": {
+          "type": "string",
+          "description": "Path under the base URL; starts with / and has no query string.",
+          "examples": ["/items", "/items/${id}"]
+        },
+        "query": {
+          "$ref": "#/definitions/stringMap",
+          "description": "Query parameters. A lone multi-value param becomes repeated parameters."
+        },
+        "headers": {
+          "$ref": "#/definitions/stringMap",
+          "description": "Request headers."
+        },
+        "body": {
+          "type": "string",
+          "description": "Request body (POST)."
+        }
+      }
+    },
+    "query": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique query id, saved in panels and alerts."
+        },
+        "label": {
+          "type": "string",
+          "description": "Name shown in the query editor."
+        },
+        "params": {
+          "type": "array",
+          "description": "Inputs of the query editor. Use them as ${key}.",
+          "items": {
+            "$ref": "#/definitions/queryParam"
+          }
+        },
+        "request": {
+          "$ref": "#/definitions/request",
+          "description": "The HTTP call of an http query."
+        },
+        "sql": {
+          "type": "string",
+          "description": "The statement of a sql query. ${param}, ${config.key} and the time range become bound parameters; $__timeFilter(col), $__timeFrom(), $__timeTo() and $__timeGroup(col, 5m) expand per driver.",
+          "examples": ["SELECT time, value FROM metrics WHERE $__timeFilter(time) AND host = ${host}"]
+        },
+        "format": {
+          "type": "string",
+          "enum": ["table", "time_series"],
+          "description": "How a sql query's rows become frames: table (default) as returned; time_series sorts by the first time column and turns long rows into one series per combination of text and boolean columns."
+        },
+        "frame": {
+          "$ref": "#/definitions/frame"
+        }
+      }
+    },
+    "frame": {
+      "type": "object",
+      "description": "Maps the JSON response to a table. Without fields, columns are inferred.",
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "type": "string",
+          "description": "JSONPath to the rows (default $).",
+          "examples": ["$", "$.items"]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/field"
+          }
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["name", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Column name."
+        },
+        "path": {
+          "type": "string",
+          "description": "JSONPath inside a row.",
+          "examples": ["$.id"]
+        },
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "boolean", "time"],
+          "description": "Column type; string by default."
+        }
+      }
+    },
+    "inputDefault": {
+      "description": "Value used when none is entered.",
+      "type": ["string", "number", "boolean", "array"],
+      "items": {
+        "type": ["string", "number", "boolean"]
+      }
+    }
+  }
+}

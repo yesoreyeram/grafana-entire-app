@@ -1,0 +1,341 @@
+package registry
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const validManifestJSON = `{"name":"ignored","url":{"type":"input"},"queries":[{"id":"items","request":{"path":"/items"}}]}`
+
+// memStore is an in-memory SettingsStore that counts saves.
+type memStore struct {
+	mu       sync.Mutex
+	settings Settings
+	saves    int
+	loadErr  error
+	saveErr  error
+}
+
+func newMemStore(t *testing.T, registry string) *memStore {
+	t.Helper()
+	return &memStore{settings: Settings{Enabled: true, JSONData: map[string]json.RawMessage{
+		"other":    json.RawMessage(`"kept"`),
+		"registry": json.RawMessage(registry),
+	}}}
+}
+
+func (m *memStore) LoadSettings(context.Context) (*Settings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loadErr != nil {
+		return nil, m.loadErr
+	}
+	copied := Settings{Enabled: m.settings.Enabled, JSONData: map[string]json.RawMessage{}}
+	for k, v := range m.settings.JSONData {
+		copied.JSONData[k] = v
+	}
+	return &copied, nil
+}
+
+func (m *memStore) SaveSettings(_ context.Context, s *Settings) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.saves++
+	m.settings = *s
+	return nil
+}
+
+func (m *memStore) registry(t *testing.T) *Registry {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, err := decode(m.settings.JSONData["registry"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+type fakeConnections struct {
+	used []Connection
+	err  error
+}
+
+func (f fakeConnections) ConnectionsUsing(context.Context, string) ([]Connection, error) {
+	return f.used, f.err
+}
+
+func newTestService(store *memStore, conns ConnectionLister) *Service {
+	s := NewService(store, conns)
+	s.now = func() time.Time { return time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC) }
+	n := 0
+	s.newEtag = func() string { n++; return fmt.Sprintf("tag%d", n) }
+	return s
+}
+
+func ptr(s string) *string { return &s }
+
+const publishedDemo = `{"manifests":{"demo":{"name":"demo","etag":"t1","current":{"revision":1,"manifest":` + validManifestJSON + `,"publishedAt":"2026-01-01T00:00:00Z"},"history":[]}}}`
+
+func TestServiceWrites(t *testing.T) {
+	ctx := context.Background()
+	raw := json.RawMessage(validManifestJSON)
+
+	t.Run("save draft keeps the published manifest, names it and attributes it", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		r, err := newTestService(store, fakeConnections{}).SaveDraft(ctx, "demo", raw, ptr("t1"), "alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := r.Manifests["demo"]
+		if e.Draft == nil || e.Draft.UpdatedBy != "alice" || e.Current.Revision != 1 || e.Etag != "tag1" {
+			t.Fatalf("unexpected entry: %+v", e)
+		}
+		var named struct{ Name string }
+		_ = json.Unmarshal(e.Draft.Manifest, &named)
+		if named.Name != "demo" {
+			t.Fatalf("draft is stored as %q, want the registry name", named.Name)
+		}
+		if string(store.settings.JSONData["other"]) != `"kept"` || !store.settings.Enabled {
+			t.Fatal("other settings were not kept")
+		}
+	})
+
+	t.Run("publish moves the current revision to history and clears the draft", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		svc := newTestService(store, fakeConnections{})
+		if _, err := svc.SaveDraft(ctx, "demo", raw, ptr("t1"), "alice"); err != nil {
+			t.Fatal(err)
+		}
+		r, err := svc.Publish(ctx, "demo", raw, ptr("tag1"), "bob")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := r.Manifests["demo"]
+		if e.Current.Revision != 2 || e.Current.PublishedBy != "bob" || e.Draft != nil || len(e.History) != 1 {
+			t.Fatalf("unexpected entry: %+v", e)
+		}
+		if e.Current.PublishedAt != "2026-12-18T10:00:00Z" {
+			t.Fatalf("publishedAt = %q", e.Current.PublishedAt)
+		}
+	})
+
+	t.Run("history keeps the last ten revisions", func(t *testing.T) {
+		store := newMemStore(t, `{}`)
+		svc := newTestService(store, fakeConnections{})
+		var etag *string
+		for range HistoryLimit + 3 {
+			r, err := svc.Publish(ctx, "demo", raw, etag, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			etag = ptr(r.Manifests["demo"].Etag)
+		}
+		e := store.registry(t).Manifests["demo"]
+		if e.Current.Revision != HistoryLimit+3 || len(e.History) != HistoryLimit || e.History[0].Revision != HistoryLimit+2 {
+			t.Fatalf("revision %d, history %d (first %d)", e.Current.Revision, len(e.History), e.History[0].Revision)
+		}
+	})
+
+	t.Run("discard draft", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		svc := newTestService(store, fakeConnections{})
+		if _, err := svc.SaveDraft(ctx, "demo", raw, ptr("t1"), ""); err != nil {
+			t.Fatal(err)
+		}
+		r, err := svc.DiscardDraft(ctx, "demo", ptr("tag1"))
+		if err != nil || r.Manifests["demo"].Draft != nil {
+			t.Fatalf("draft not discarded: %v", err)
+		}
+	})
+}
+
+func TestServiceRefusesInvalidManifests(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name, manifest, entry, want string
+	}{
+		{"not an object", `[]`, "demo", "must be a JSON object"},
+		{"null", `null`, "demo", "must be a JSON object"},
+		{"no queries", `{"url":{"type":"input"}}`, "demo", "no queries"},
+		{"bad new name", validManifestJSON, "Bad_Name", "lowercase letters"},
+		{"empty name", validManifestJSON, "", "1 to 100 characters"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newMemStore(t, publishedDemo)
+			svc := newTestService(store, fakeConnections{})
+			for _, write := range []func() (*Registry, error){
+				func() (*Registry, error) { return svc.SaveDraft(ctx, tt.entry, json.RawMessage(tt.manifest), nil, "") },
+				func() (*Registry, error) { return svc.Publish(ctx, tt.entry, json.RawMessage(tt.manifest), nil, "") },
+			} {
+				_, err := write()
+				var invalid *InvalidError
+				if !errors.As(err, &invalid) || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("err = %v, want InvalidError containing %q", err, tt.want)
+				}
+			}
+			if store.saves != 0 {
+				t.Fatal("an invalid manifest was saved")
+			}
+		})
+	}
+}
+
+func TestServiceEtagConflicts(t *testing.T) {
+	ctx := context.Background()
+	raw := json.RawMessage(validManifestJSON)
+	tests := []struct {
+		name       string
+		registry   string
+		entry      string
+		expected   *string
+		wantExists bool
+		wantOK     bool
+	}{
+		{"matching tag", publishedDemo, "demo", ptr("t1"), false, true},
+		{"create when absent", `{}`, "new-one", nil, false, true},
+		{"stale tag", publishedDemo, "demo", ptr("old"), true, false},
+		{"create when someone else created it", publishedDemo, "demo", nil, true, false},
+		{"edit after someone else deleted it", `{}`, "demo", ptr("t1"), false, false},
+		{"legacy entry without a tag", `{"manifests":{"demo":{"current":{"revision":1,"manifest":{}}}}}`, "demo", ptr(""), false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newMemStore(t, tt.registry)
+			_, err := newTestService(store, fakeConnections{}).SaveDraft(ctx, tt.entry, raw, tt.expected, "")
+			if tt.wantOK {
+				if err != nil || store.saves != 1 {
+					t.Fatalf("err = %v, saves = %d", err, store.saves)
+				}
+				return
+			}
+			var conflict *ConflictError
+			if !errors.As(err, &conflict) || conflict.Exists != tt.wantExists {
+				t.Fatalf("err = %v, want ConflictError{Exists: %v}", err, tt.wantExists)
+			}
+			if store.saves != 0 {
+				t.Fatal("a conflicting write was saved")
+			}
+		})
+	}
+}
+
+func TestServiceDelete(t *testing.T) {
+	ctx := context.Background()
+	used := fakeConnections{used: []Connection{{UID: "a", Name: "Prod API"}}}
+
+	t.Run("refused while connections use it", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		_, err := newTestService(store, used).Delete(ctx, "demo", ptr("t1"), false)
+		var inUse *InUseError
+		if !errors.As(err, &inUse) || inUse.Connections[0].Name != "Prod API" || !strings.Contains(err.Error(), "Prod API") {
+			t.Fatalf("err = %v", err)
+		}
+		if store.saves != 0 {
+			t.Fatal("deleted while in use")
+		}
+	})
+
+	t.Run("forced delete", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		if _, err := newTestService(store, used).Delete(ctx, "demo", ptr("t1"), true); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := store.registry(t).Manifests["demo"]; ok {
+			t.Fatal("manifest still stored")
+		}
+	})
+
+	t.Run("forced delete still checks the tag", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		_, err := newTestService(store, used).Delete(ctx, "demo", ptr("old"), true)
+		var conflict *ConflictError
+		if !errors.As(err, &conflict) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("connection lookup failure stops the delete", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		_, err := newTestService(store, fakeConnections{err: errors.New("down")}).Delete(ctx, "demo", ptr("t1"), false)
+		if err == nil || store.saves != 0 {
+			t.Fatalf("err = %v, saves = %d", err, store.saves)
+		}
+	})
+}
+
+func TestServiceStoreFailures(t *testing.T) {
+	ctx := context.Background()
+	raw := json.RawMessage(validManifestJSON)
+	store := newMemStore(t, publishedDemo)
+	store.loadErr = errors.New("unreachable")
+	if _, err := newTestService(store, fakeConnections{}).Publish(ctx, "demo", raw, ptr("t1"), ""); err == nil {
+		t.Fatal("expected the load failure")
+	}
+	store = newMemStore(t, publishedDemo)
+	store.saveErr = errors.New("refused")
+	if _, err := newTestService(store, fakeConnections{}).Publish(ctx, "demo", raw, ptr("t1"), ""); err == nil {
+		t.Fatal("expected the save failure")
+	}
+	store = newMemStore(t, `{"manifests":[]}`)
+	if _, err := newTestService(store, fakeConnections{}).Load(ctx); err == nil {
+		t.Fatal("expected a decode failure")
+	}
+}
+
+// Concurrent writers that read the same tag: exactly one wins (REG-FR-07).
+func TestServiceConcurrentWritersOneWins(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore(t, publishedDemo)
+	svc := NewService(store, fakeConnections{})
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins, conflicts := 0, 0
+	for range 8 {
+		wg.Go(func() {
+			_, err := svc.SaveDraft(ctx, "demo", json.RawMessage(validManifestJSON), ptr("t1"), "")
+			mu.Lock()
+			defer mu.Unlock()
+			var conflict *ConflictError
+			switch {
+			case err == nil:
+				wins++
+			case errors.As(err, &conflict):
+				conflicts++
+			default:
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if wins != 1 || conflicts != 7 {
+		t.Fatalf("wins = %d, conflicts = %d", wins, conflicts)
+	}
+}
+
+func TestDecodeUpgradesVersionedEntries(t *testing.T) {
+	r, err := decode(json.RawMessage(`{"manifests":{"old":{"versions":[
+		{"version":1,"manifest":{"v":1},"publishedAt":"a"},
+		{"version":2,"manifest":{"v":2},"publishedAt":"b","publishedBy":"x"}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := r.Manifests["old"]
+	if e.Name != "old" || e.Current.Revision != 2 || e.Current.PublishedBy != "x" || len(e.History) != 1 || e.History[0].Revision != 1 {
+		t.Fatalf("unexpected entry: %+v", e)
+	}
+	empty, err := decode(nil)
+	if err != nil || len(empty.Manifests) != 0 {
+		t.Fatalf("empty registry: %+v, %v", empty, err)
+	}
+}

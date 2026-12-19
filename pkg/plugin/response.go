@@ -1,0 +1,134 @@
+package plugin
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
+)
+
+// maxResponseBytes caps how much of a registry response is read; connections
+// use their own, possibly lower, limit (HTTP-NFR-02).
+const maxResponseBytes int64 = models.MaxResponseLimitMiB << 20
+
+// maxErrorBodyChars is how much of a failed response's body an error message quotes (HTTP-FR-05).
+const maxErrorBodyChars = 200
+
+// errResponseTooLarge marks a response that exceeds maxResponseBytes.
+var errResponseTooLarge = errors.New("response is too large")
+
+// upstreamResponse is what doJSON read: the decoded body, the status code (0
+// when no response arrived) and the body size in bytes.
+type upstreamResponse struct {
+	body   any
+	status int
+	bytes  int
+}
+
+// doJSON sends the request and decodes a JSON response of at most limit bytes.
+// An empty body decodes to nil. The status and size are set whenever a
+// response arrived, also when it is an error.
+func doJSON(client *http.Client, req *http.Request, limit int64) (upstreamResponse, error) {
+	resp, err := client.Do(req)
+	if err != nil {
+		return upstreamResponse{}, err
+	}
+	defer resp.Body.Close()
+	out := upstreamResponse{status: resp.StatusCode}
+	b, err := readBody(resp.Body, limit)
+	if err != nil {
+		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
+	}
+	out.bytes = len(b)
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b))
+	}
+	if out.body, err = decodeJSON(b, resp.Header.Get("Content-Type")); err != nil {
+		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
+	}
+	return out, nil
+}
+
+// readBody reads at most limit bytes. A longer body is an error rather than a
+// silently truncated document that would later fail as invalid JSON.
+func readBody(r io.Reader, limit int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("could not read the response: %w", err)
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%w: the limit is %s", errResponseTooLarge, formatBytes(limit))
+	}
+	return b, nil
+}
+
+// decodeJSON parses a response body (HTTP-FR-04). Bodies are parsed whatever
+// their declared content type, since many APIs label JSON as text/plain; only
+// when parsing fails does the error say what the upstream sent instead.
+func decodeJSON(b []byte, contentType string) (any, error) {
+	b = bytes.TrimPrefix(b, []byte("\uFEFF"))
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil, nil
+	}
+	var out any
+	err := json.Unmarshal(b, &out)
+	if err == nil {
+		return out, nil
+	}
+	mediaType := mediaTypeOf(contentType)
+	if !isJSONMediaType(mediaType) {
+		return nil, fmt.Errorf("expected a JSON response but got content type %s: %s", describeMediaType(mediaType), errorSnippet(b))
+	}
+	return nil, fmt.Errorf("the %s response is not valid JSON: %w", mediaType, err)
+}
+
+// mediaTypeOf returns the lower-case media type of a Content-Type header without parameters.
+func mediaTypeOf(contentType string) string {
+	if mt, _, err := mime.ParseMediaType(contentType); err == nil {
+		return mt
+	}
+	mt, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(mt))
+}
+
+// isJSONMediaType reports whether a media type declares JSON: application/json,
+// text/json or a +json suffix such as application/problem+json.
+func isJSONMediaType(mt string) bool {
+	return mt == "application/json" || mt == "text/json" || strings.HasSuffix(mt, "+json")
+}
+
+func describeMediaType(mt string) string {
+	if mt == "" {
+		return "(none)"
+	}
+	return fmt.Sprintf("%q", mt)
+}
+
+// errorSnippet quotes the start of a response body for an error message. Callers
+// redact secrets from the final message.
+func errorSnippet(b []byte) string {
+	msg := strings.ToValidUTF8(strings.TrimSpace(string(b)), "")
+	if r := []rune(msg); len(r) > maxErrorBodyChars {
+		msg = string(r[:maxErrorBodyChars]) + "…"
+	}
+	if msg == "" {
+		return "(empty body)"
+	}
+	return msg
+}
+
+func formatBytes(n int64) string {
+	if n >= 1<<20 && n%(1<<20) == 0 {
+		return fmt.Sprintf("%d MiB", n>>20)
+	}
+	if n >= 1<<10 && n%(1<<10) == 0 {
+		return fmt.Sprintf("%d KiB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}

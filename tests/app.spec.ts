@@ -1,0 +1,168 @@
+import { test, expect } from '@grafana/plugin-e2e';
+
+const APP = '/a/yesoreyeram-entire-app';
+
+test.describe('Manifests page', () => {
+  test('lists the provisioned sample manifests', async ({ page }) => {
+    await page.goto(`${APP}/manifests`);
+    const main = page.getByRole('main');
+    const sqlSamples = ['postgres-sample', 'mysql-sample', 'mssql-sample', 'clickhouse-sample'];
+    for (const name of ['httpbin', 'jsonplaceholder', 'grafana-stack', ...sqlSamples]) {
+      await expect(main.getByRole('heading', { name, exact: true })).toBeVisible();
+    }
+  });
+
+  test('filters manifests by search', async ({ page }) => {
+    await page.goto(`${APP}/manifests`);
+    const main = page.getByRole('main');
+    await main.getByPlaceholder(/search/i).fill('json');
+    await expect(main.getByRole('heading', { name: 'jsonplaceholder', exact: true })).toBeVisible();
+    await expect(main.getByRole('heading', { name: 'httpbin', exact: true })).toHaveCount(0);
+  });
+
+  test('opens the manifest editor with all tabs', async ({ page }) => {
+    await page.goto(`${APP}/manifests/jsonplaceholder`);
+    for (const tab of ['Definition', 'Preview', 'Test', 'Connections', 'History']) {
+      await expect(page.getByRole('tab', { name: new RegExp(tab) })).toBeVisible();
+    }
+    await expect(page.getByText('Valid manifest')).toBeVisible();
+  });
+});
+
+test.describe('Connections page', () => {
+  test('lists the provisioned connections', async ({ page }) => {
+    await page.goto(`${APP}/connections`);
+    await expect(page.getByRole('main').getByText('JSONPlaceholder', { exact: true })).toBeVisible();
+    await expect(page.getByRole('main').getByText('httpbin (basic auth)')).toBeVisible();
+    for (const name of ['PostgreSQL (dev)', 'MySQL (dev)', 'SQL Server (dev)', 'ClickHouse (dev)']) {
+      await expect(page.getByRole('main').getByText(name, { exact: true })).toBeVisible();
+    }
+  });
+});
+
+test.describe('Manifest editor unsaved changes (UI-FR-10)', () => {
+  test('asks before leaving with unsaved changes', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await page.getByRole('textbox', { name: /Name/ }).fill('unsaved-demo');
+
+    await page.getByRole('link', { name: 'Manifests', exact: true }).last().click();
+    const dialog = page.getByRole('dialog', { name: 'Unsaved changes' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Save draft and leave' })).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(/\/manifests\/new/);
+    await expect(page.getByRole('textbox', { name: /Name/ })).toHaveValue('unsaved-demo');
+
+    await page.getByRole('link', { name: 'Manifests', exact: true }).last().click();
+    await dialog.getByRole('button', { name: 'Discard changes' }).click();
+    await expect(page).toHaveURL(/\/manifests$/);
+  });
+
+  test('leaves without asking when nothing changed', async ({ page }) => {
+    await page.goto(`${APP}/manifests/jsonplaceholder`);
+    await expect(page.getByText('Valid manifest')).toBeVisible();
+    await page.getByRole('link', { name: 'Manifests', exact: true }).last().click();
+    await expect(page).toHaveURL(/\/manifests$/);
+    await expect(page.getByRole('dialog', { name: 'Unsaved changes' })).toHaveCount(0);
+  });
+});
+
+test.describe('Manifest schema in the editor (MAN-FR-10)', () => {
+  const editor = (page: import('@playwright/test').Page) => page.locator('.monaco-editor').first();
+
+  async function replaceDefinition(page: import('@playwright/test').Page, text: string) {
+    await editor(page).click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Delete');
+    await page.keyboard.insertText(text);
+  }
+
+  test('suggests manifest properties', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await replaceDefinition(page, '{\n  \n}');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('End');
+    await page.keyboard.press('Control+Space');
+    const suggestions = editor(page).locator('.suggest-widget');
+    await expect(suggestions.getByText('schemaVersion', { exact: true })).toBeVisible();
+    await expect(suggestions.getByText('queries', { exact: true })).toBeVisible();
+  });
+
+  test('marks properties the schema does not know', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await replaceDefinition(page, '{"queries": [{"id": "a", "reqest": {"path": "/a"}}]}');
+    await expect(editor(page).locator('.squiggly-warning, .squiggly-error').first()).toBeVisible();
+    await page.getByRole('textbox', { name: /Name/ }).click();
+    await expect(page.getByText('/queries/0: unknown property "reqest"')).toBeVisible();
+  });
+});
+
+test.describe('Deleting a manifest in use (REG-FR-06)', () => {
+  test('lists the connections and asks for the name before deleting', async ({ page }) => {
+    await page.goto(`${APP}/manifests/httpbin`);
+    await page.getByRole('tab', { name: /History/ }).click();
+    await page.getByRole('button', { name: 'Delete manifest' }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'Delete httpbin?' });
+    await expect(dialog.getByTestId('delete-manifest-connections')).toContainText('httpbin (basic auth)');
+    const confirm = dialog.getByRole('button', { name: 'Delete anyway' });
+    await expect(confirm).toBeDisabled();
+    await dialog.getByPlaceholder('Type "httpbin" to confirm').fill('httpbin');
+    await expect(confirm).toBeEnabled();
+
+    // Leave the shared fixture intact.
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+  });
+});
+
+test.describe('Test tab request view (UI-FR-06)', () => {
+  test('shows the redacted request whether or not the upstream answers', async ({ page }) => {
+    await page.goto(`${APP}/manifests/httpbin`);
+    await page.getByRole('tab', { name: /Test/ }).click();
+    // The Connection picker is the first combobox on the tab.
+    await page.getByRole('main').getByRole('combobox').first().click();
+    await page.getByRole('option', { name: 'httpbin (basic auth)' }).click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+
+    const request = page.getByTestId('test-request');
+    await expect(request).toContainText('GET https://httpbin.org/basic-auth/user/***');
+    await expect(request).toContainText(/Upstream .* ms/);
+
+    await request.getByText('Request details').click();
+    const headers = request.getByRole('table', { name: 'Request headers' });
+    await expect(headers.getByRole('row', { name: /Authorization/ })).toContainText('***');
+    await expect(page.getByRole('main')).not.toContainText('passwd');
+  });
+});
+
+test.describe('Registry writes through the app backend (REG-FR-08)', () => {
+  const name = `e2e-draft-${Date.now()}`;
+  const writes = `/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}`;
+
+  test('saves a draft from the editor, refuses a stale write and deletes', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await page.getByRole('textbox', { name: /Name/ }).fill(name);
+    const saved = page.waitForResponse((r) => r.url().endsWith(`${writes}/draft`) && r.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    expect((await saved).status()).toBe(200);
+    await expect(page.getByText(/Draft saved\. Connections keep/)).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/manifests/${name}$`));
+
+    // A write with a tag nobody read is refused, and nothing changes.
+    const stale = await page.request.post(`${writes}/discard-draft`, { data: { etag: 'not-the-current-tag' } });
+    expect(stale.status()).toBe(409);
+    expect((await stale.json()).code).toBe('conflict');
+
+    await page.getByRole('tab', { name: /History/ }).click();
+    await page.getByRole('button', { name: 'Delete manifest' }).click();
+    await page
+      .getByRole('dialog', { name: `Delete ${name}?` })
+      .getByRole('button', { name: 'Delete' })
+      .click();
+    await expect(page).toHaveURL(/\/manifests$/);
+    await expect(page.getByRole('main').getByRole('heading', { name, exact: true })).toHaveCount(0);
+  });
+});

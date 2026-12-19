@@ -1,0 +1,2645 @@
+{
+  "description": "Shared validation fixtures (MAN-NFR-02): Parse in pkg/manifest and parseManifest in src/shared/manifest.ts must give every case the same result. A case is a manifest (sent as compact JSON) or raw text. `error` is the exact message; `errorPrefix` is used only where the JSON parser's own detail differs between Go and JavaScript; a case with neither is valid.",
+  "cases": [
+    {
+      "name": "GET is the default method",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "POST is allowed",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "post",
+              "path": "/a",
+              "body": "{}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "DELETE is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "DELETE",
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": method \"DELETE\" is not allowed: queries can only use GET or POST"
+    },
+    {
+      "name": "PUT in health is rejected",
+      "manifest": {
+        "name": "m",
+        "health": {
+          "method": "PUT",
+          "path": "/"
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "health: method \"PUT\" is not allowed: queries can only use GET or POST"
+    },
+    {
+      "name": "path without leading slash",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": path \"a\" must start with /"
+    },
+    {
+      "name": "query string in path",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a?b=1"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": path \"/a?b=1\" can't contain ? or #: put query parameters in request.query"
+    },
+    {
+      "name": "dot-dot segment",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/../b"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": path \"/a/../b\" can't contain . or .. segments"
+    },
+    {
+      "name": "backslash in path",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a\\b"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": path \"/a\\\\b\" can't contain a backslash"
+    },
+    {
+      "name": "templated path",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "id"
+              }
+            ],
+            "request": {
+              "path": "/items/${id}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Host header",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "host": "x"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \"host\" can't be set by a manifest"
+    },
+    {
+      "name": "Cookie header",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Cookie": "x"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \"Cookie\" can't be set by a manifest"
+    },
+    {
+      "name": "Grafana identity header",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Grafana-User": "admin"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \"X-Grafana-User\" can't be set by a manifest"
+    },
+    {
+      "name": "hop-by-hop header",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Transfer-Encoding": "chunked"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \"Transfer-Encoding\" can't be set by a manifest"
+    },
+    {
+      "name": "custom header",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Tenant": "${config.tenant}"
+              }
+            }
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "every supported auth type",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["none", "basic", "bearer", "apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "key"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unsupported auth type",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["basic", "digest"]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "auth.types: \"digest\" is not supported: use none, basic, bearer or apiKey"
+    },
+    {
+      "name": "API key location",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "cookie"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "auth.apiKey.in must be header or query, not \"cookie\""
+    },
+    {
+      "name": "API key in a reserved header",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "Cookie"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "auth.apiKey.name: header \"Cookie\" can't be set by a manifest"
+    },
+    {
+      "name": "API key query parameter may use any name",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "cookie"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "required inputs of every type",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "t",
+              "type": "string",
+              "required": true
+            },
+            {
+              "key": "n",
+              "type": "number",
+              "required": true
+            },
+            {
+              "key": "s",
+              "type": "select",
+              "options": ["a", "b"],
+              "default": "a",
+              "required": true
+            },
+            {
+              "key": "k",
+              "type": "secret",
+              "required": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "required": true
+              },
+              {
+                "key": "m",
+                "type": "multiselect",
+                "options": ["x", "y"],
+                "default": ["x", "y"]
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "select without options accepts any default",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "default": "free text"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "input without key",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "label": "Nameless"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: every input needs a key"
+    },
+    {
+      "name": "duplicate param key",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              },
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: key \"p\" is used twice"
+    },
+    {
+      "name": "duplicate connection field key",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f"
+            },
+            {
+              "key": "f",
+              "type": "number"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: key \"f\" is used twice"
+    },
+    {
+      "name": "unknown param type",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "date"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": type \"date\" is not supported: use string, number, select, multiselect"
+    },
+    {
+      "name": "secret query param",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "secret"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": type \"secret\" is not supported: use string, number, select, multiselect"
+    },
+    {
+      "name": "multiselect connection field",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "multiselect"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"f\": type \"multiselect\" is not supported: use string, number, select, secret"
+    },
+    {
+      "name": "secret field with a default",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "secret",
+              "default": "hunter2"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"f\": a secret can't have a default"
+    },
+    {
+      "name": "select default outside options",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["a", "b"],
+                "default": "c"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"c\" is not one of the options"
+    },
+    {
+      "name": "multiselect default outside options",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p",
+                "type": "multiselect",
+                "options": ["a", "b"],
+                "default": ["a", "z"]
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"z\" is not one of the options"
+    },
+    {
+      "name": "numeric select default matches text option",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "select",
+              "options": ["10", "20"],
+              "default": 10
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unversioned manifest is migrated to http",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "schemaVersion 1 with kind http",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "schemaVersion 1 with kind sql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unversioned manifest may declare its kind",
+      "manifest": {
+        "kind": "sql",
+        "driver": "mysql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "schemaVersion 1 requires kind",
+      "manifest": {
+        "schemaVersion": 1,
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "kind must be http or sql: every manifest with a schemaVersion declares its kind"
+    },
+    {
+      "name": "unknown kind is rejected",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "grpc",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "kind must be http or sql, not \"grpc\""
+    },
+    {
+      "name": "kind must be a string",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": 3,
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /kind: must be string"
+    },
+    {
+      "name": "newer schemaVersion is refused",
+      "manifest": {
+        "schemaVersion": 2,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "schemaVersion 2 is newer than this plugin supports (1): upgrade the Entire plugin"
+    },
+    {
+      "name": "schemaVersion 0 is rejected",
+      "manifest": {
+        "schemaVersion": 0,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "schemaVersion must be a whole number of at least 1, not 0"
+    },
+    {
+      "name": "fractional schemaVersion is rejected",
+      "manifest": {
+        "schemaVersion": 1.5,
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /schemaVersion: must be integer"
+    },
+    {
+      "name": "string schemaVersion is rejected",
+      "manifest": {
+        "schemaVersion": "1",
+        "kind": "http",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /schemaVersion: must be integer"
+    },
+    {
+      "name": "references to declared params, fields and the time range (MAN-FR-12)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/items/${id}",
+              "query": {
+                "from": "${__from}",
+                "to": "${__to:ms}",
+                "r": "${config.region}"
+              },
+              "headers": {
+                "X-Since": "${__from:ms}"
+              },
+              "body": "{\"to\":\"${__to}\"}",
+              "method": "POST"
+            },
+            "params": [
+              {
+                "key": "id"
+              }
+            ]
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": "region"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "undeclared param in the path",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/items/${id}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.path: unknown reference ${id}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "undeclared connection field in a query value",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "r": "${config.region}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.query.r: unknown reference ${config.region}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "undeclared param in a header value",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Id": "${id}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.headers.X-Id: unknown reference ${id}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "undeclared param in the body",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "method": "POST",
+              "body": "{\"id\":\"${id}\"}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.body: unknown reference ${id}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "unknown built-in",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/${__now}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.path: unknown reference ${__now}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "query values are checked in key order",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "b": "${b}",
+                "a": "${a}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.query.a: unknown reference ${a}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "health can't use query params",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/${id}"
+            },
+            "params": [
+              {
+                "key": "id"
+              }
+            ]
+          }
+        ],
+        "health": {
+          "path": "/h/${id}"
+        }
+      },
+      "error": "health.path: unknown reference ${id}: use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "health can use fields and the time range",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "health": {
+          "path": "/h",
+          "query": {
+            "r": "${config.region}",
+            "t": "${__to}"
+          }
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "region"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "template URL with an undeclared field",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "template",
+          "value": "https://${config.stack}.example.com"
+        }
+      },
+      "error": "url.value: unknown reference ${config.stack}: only ${config.<key>} of a declared connection field can be used here"
+    },
+    {
+      "name": "template URL can't use the time range",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "template",
+          "value": "https://x.example.com/${__from}"
+        }
+      },
+      "error": "url.value: unknown reference ${__from}: only ${config.<key>} of a declared connection field can be used here"
+    },
+    {
+      "name": "static URL can't have references",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "static",
+          "value": "https://${config.stack}.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "stack"
+            }
+          ]
+        }
+      },
+      "error": "url.value: ${config.stack} is only filled in when url.type is template"
+    },
+    {
+      "name": "unknown top-level property (schema)",
+      "manifest": {
+        "name": "m",
+        "querys": [],
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /: unknown property \"querys\""
+    },
+    {
+      "name": "misspelled request (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "reqest": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0: unknown property \"reqest\""
+    },
+    {
+      "name": "unknown frame field type (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "date"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/frame/fields/0/type: must be one of \"string\", \"number\", \"boolean\", \"time\""
+    },
+    {
+      "name": "frame field without path (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/frame/fields/0: missing property \"path\""
+    },
+    {
+      "name": "$schema link is allowed",
+      "manifest": {
+        "$schema": "./manifest.schema.json",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown connection field property (schema)",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "label": "K",
+              "hint": "x"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /connection/fields/0: unknown property \"hint\""
+    },
+    {
+      "name": "empty text",
+      "text": "",
+      "error": "manifest is empty"
+    },
+    {
+      "name": "whitespace-only text",
+      "text": " \n\t\r ",
+      "error": "manifest is empty"
+    },
+    {
+      "name": "invalid JSON",
+      "text": "{",
+      "errorPrefix": "manifest is not valid JSON: "
+    },
+    {
+      "name": "a non-breaking space is not JSON whitespace",
+      "text": " ",
+      "errorPrefix": "manifest is not valid JSON: "
+    },
+    {
+      "name": "manifest must be an object",
+      "manifest": [],
+      "error": "manifest does not match the schema: /: must be object"
+    },
+    {
+      "name": "null manifest",
+      "manifest": null,
+      "error": "manifest does not match the schema: /: must be object"
+    },
+    {
+      "name": "queries must be a list",
+      "manifest": {
+        "name": "m",
+        "queries": {
+          "a": 1
+        }
+      },
+      "error": "manifest does not match the schema: /queries: must be array"
+    },
+    {
+      "name": "a query must be an object",
+      "manifest": {
+        "name": "m",
+        "queries": [null]
+      },
+      "error": "manifest does not match the schema: /queries/0: must be object"
+    },
+    {
+      "name": "query id must be a string",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": 1,
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/id: must be string"
+    },
+    {
+      "name": "param list must be a list",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": "x"
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/params: must be array"
+    },
+    {
+      "name": "a param must be an object",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [null]
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/params/0: must be object"
+    },
+    {
+      "name": "auth.types must be a list",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "auth": {
+          "types": "basic"
+        }
+      },
+      "error": "manifest does not match the schema: /auth/types: must be array"
+    },
+    {
+      "name": "path must be a string",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": 1
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/request/path: must be string"
+    },
+    {
+      "name": "query values must be strings",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "x": 1
+              }
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/request/query/x: must be string"
+    },
+    {
+      "name": "body must be a string",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "method": "POST",
+              "body": {}
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/request/body: must be string"
+    },
+    {
+      "name": "method must be a string",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "method": 1
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/request/method: must be string"
+    },
+    {
+      "name": "url.type must be a string",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": 1
+        }
+      },
+      "error": "manifest does not match the schema: /url/type: must be string"
+    },
+    {
+      "name": "connection.fields must be a list",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "connection": {
+          "fields": "x"
+        }
+      },
+      "error": "manifest does not match the schema: /connection/fields: must be array"
+    },
+    {
+      "name": "kind null is a wrong type",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "kind": null
+      },
+      "error": "manifest does not match the schema: /kind: must be string"
+    },
+    {
+      "name": "schemaVersion null is a wrong type",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "schemaVersion": null
+      },
+      "error": "manifest does not match the schema: /schemaVersion: must be integer"
+    },
+    {
+      "name": "every shape error, sorted",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "label": 2,
+            "params": "p"
+          }
+        ],
+        "description": 1
+      },
+      "error": "manifest does not match the schema: /description: must be string; /queries/0/label: must be string; /queries/0/params: must be array"
+    },
+    {
+      "name": "a shape error wins over a rule error",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "ftp"
+        },
+        "extra": 1
+      },
+      "error": "manifest does not match the schema: /: unknown property \"extra\""
+    },
+    {
+      "name": "property names are case-sensitive",
+      "manifest": {
+        "name": "m",
+        "Queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /: unknown property \"Queries\""
+    },
+    {
+      "name": "no queries",
+      "manifest": {
+        "name": "m",
+        "queries": []
+      },
+      "error": "manifest has no queries: add at least one to queries"
+    },
+    {
+      "name": "queries missing",
+      "manifest": {
+        "name": "m"
+      },
+      "error": "manifest has no queries: add at least one to queries"
+    },
+    {
+      "name": "empty object",
+      "manifest": {},
+      "error": "manifest has no queries: add at least one to queries"
+    },
+    {
+      "name": "a query without an id",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "every query needs an id"
+    },
+    {
+      "name": "duplicate query id",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          },
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query id \"a\" is used twice"
+    },
+    {
+      "name": "query ids are checked before the URL",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          },
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "ftp"
+        }
+      },
+      "error": "query id \"a\" is used twice"
+    },
+    {
+      "name": "unknown url type",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "ftp"
+        }
+      },
+      "error": "url.type must be input, static or template"
+    },
+    {
+      "name": "static URL without a value",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "static"
+        }
+      },
+      "error": "url.value is required when url.type is \"static\""
+    },
+    {
+      "name": "template URL without a value",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "url": {
+          "type": "template"
+        }
+      },
+      "error": "url.value is required when url.type is \"template\""
+    },
+    {
+      "name": "schemaVersion 1.0 is version 1",
+      "text": "{\"schemaVersion\":1.0,\"kind\":\"http\",\"name\":\"m\",\"queries\":[{\"id\":\"a\",\"request\":{\"path\":\"/a\"}}]}"
+    },
+    {
+      "name": "a huge schemaVersion is printed as JavaScript prints it",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "schemaVersion": 1e21,
+        "kind": "http"
+      },
+      "error": "schemaVersion 1e+21 is newer than this plugin supports (1): upgrade the Entire plugin"
+    },
+    {
+      "name": "a large schemaVersion is printed without an exponent",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "schemaVersion": 100000000000000000000,
+        "kind": "http"
+      },
+      "error": "schemaVersion 100000000000000000000 is newer than this plugin supports (1): upgrade the Entire plugin"
+    },
+    {
+      "name": "rule errors come before other schema errors",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "n"
+                }
+              ]
+            }
+          }
+        ],
+        "url": {
+          "type": "ftp"
+        }
+      },
+      "error": "url.type must be input, static or template"
+    },
+    {
+      "name": "quotes and backslashes are escaped as in JSON",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a\"b\\c",
+            "request": {
+              "path": "/a"
+            }
+          },
+          {
+            "id": "a\"b\\c",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query id \"a\\\"b\\\\c\" is used twice"
+    },
+    {
+      "name": "control characters are escaped as in JSON",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "x\u0001\n"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": path \"x\\u0001\\n\" must start with /"
+    },
+    {
+      "name": "unicode is printed as is",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "GÉT",
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": method \"GÉT\" is not allowed: queries can only use GET or POST"
+    },
+    {
+      "name": "unknown property names are quoted as in JSON",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "we\"ird": 1
+      },
+      "error": "manifest does not match the schema: /: unknown property \"we\\\"ird\""
+    },
+    {
+      "name": "a header name must be an HTTP token",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X Id": "1"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \"X Id\" is not a valid header name: use letters, digits and !#$%&'*+-.^_`|~"
+    },
+    {
+      "name": "a header name can't have surrounding spaces",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                " Host": "x"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \" Host\" is not a valid header name: use letters, digits and !#$%&'*+-.^_`|~"
+    },
+    {
+      "name": "a header name can't have unicode spaces",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Host": "x"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header \"Host\" is not a valid header name: use letters, digits and !#$%&'*+-.^_`|~"
+    },
+    {
+      "name": "an empty header name",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "": "x"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": header names can't be empty"
+    },
+    {
+      "name": "header names with token punctuation are allowed",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Id_2.v~1": "x"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an API key header must be an HTTP token",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "X:Key"
+          }
+        }
+      },
+      "error": "auth.apiKey.name: header \"X:Key\" is not a valid header name: use letters, digits and !#$%&'*+-.^_`|~"
+    },
+    {
+      "name": "a key of only spaces is blank",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": " \t"
+            }
+          ]
+        }
+      },
+      "error": "connection.fields: every input needs a key"
+    },
+    {
+      "name": "a key of a unicode space is not blank",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": " "
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "numeric defaults are printed as JavaScript prints them",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["a"],
+                "default": 1e21
+              }
+            ]
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"1e+21\" is not one of the options"
+    },
+    {
+      "name": "small numeric defaults are printed as JavaScript prints them",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["a"],
+                "default": 1.5e-7
+              }
+            ]
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"1.5e-7\" is not one of the options"
+    },
+    {
+      "name": "decimal defaults are printed as JavaScript prints them",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["a"],
+                "default": 0.1
+              }
+            ]
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"0.1\" is not one of the options"
+    },
+    {
+      "name": "boolean defaults are printed as text",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["a"],
+                "default": true
+              }
+            ]
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"true\" is not one of the options"
+    },
+    {
+      "name": "a list default reports its first value outside the options",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [
+              {
+                "key": "p",
+                "type": "multiselect",
+                "options": ["a"],
+                "default": ["a", 2.5]
+              }
+            ]
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"p\": default \"2.5\" is not one of the options"
+    },
+    {
+      "name": "an integral numeric default matches its text option",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "params": [
+              {
+                "key": "p",
+                "type": "select",
+                "options": ["1"],
+                "default": 1.0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "every driver is accepted: clickhouse",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "clickhouse",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "every driver is accepted: mssql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "mssql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "sql manifest without driver",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "driver is required when kind is sql: use postgres, mysql, mssql or clickhouse"
+    },
+    {
+      "name": "sql manifest with unknown driver",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "sqlite",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "driver must be postgres, mysql, mssql or clickhouse, not \"sqlite\""
+    },
+    {
+      "name": "driver in an http manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "driver is only used by sql manifests: remove it or set kind to sql"
+    },
+    {
+      "name": "sql in an http query",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "query \"a\": sql is only used by sql manifests: describe the call in request"
+    },
+    {
+      "name": "format in an http query",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "format": "time_series"
+          }
+        ]
+      },
+      "error": "query \"a\": format is only used by sql manifests: remove it and shape the result in frame"
+    },
+    {
+      "name": "time_series format in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "format": "time_series"
+          }
+        ]
+      }
+    },
+    {
+      "name": "table format in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "format": "table"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown format in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "format": "wide"
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/format: must be one of \"table\", \"time_series\""
+    },
+    {
+      "name": "request in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request is only used by http manifests: write the statement in sql"
+    },
+    {
+      "name": "sql query without sql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a"
+          }
+        ]
+      },
+      "error": "query \"a\" needs sql: the statement it runs"
+    },
+    {
+      "name": "sql query with blank sql",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": " \n\t"
+          }
+        ]
+      },
+      "error": "query \"a\" needs sql: the statement it runs"
+    },
+    {
+      "name": "url in a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "url": {
+          "type": "static",
+          "value": "https://x"
+        }
+      },
+      "error": "url is only used by http manifests: remove it from this sql manifest"
+    },
+    {
+      "name": "auth in a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "auth": {
+          "types": ["basic"]
+        }
+      },
+      "error": "auth is only used by http manifests: remove it from this sql manifest"
+    },
+    {
+      "name": "empty auth in a sql manifest is ignored",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "auth": {}
+      }
+    },
+    {
+      "name": "health in a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ],
+        "health": {
+          "path": "/"
+        }
+      },
+      "error": "health is only used by http manifests: remove it from this sql manifest"
+    },
+    {
+      "name": "sql references params, fields and the time range",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT * FROM t WHERE $__timeFilter(ts) AND host = ${host} AND s = ${config.schema} AND ts > ${__from:ms}",
+            "params": [
+              {
+                "key": "host"
+              }
+            ]
+          }
+        ],
+        "connection": {
+          "fields": [
+            {
+              "key": "schema"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sql with an unknown reference",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT * FROM t WHERE host = ${host}"
+          }
+        ]
+      },
+      "error": "query \"a\": sql: unknown reference ${host}: declare it as a param of this query, or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}"
+    },
+    {
+      "name": "sql must be a string",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": 1
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/sql: must be string"
+    },
+    {
+      "name": "driver must be a string",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": 1,
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /driver: must be string"
+    },
+    {
+      "name": "frame paths of the supported subset are valid",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.data.items[*]",
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "$.id"
+                },
+                {
+                  "name": "f1",
+                  "path": "$['weird key']"
+                },
+                {
+                  "name": "f2",
+                  "path": "$.tags[0]"
+                },
+                {
+                  "name": "f3",
+                  "path": "$.tags[-1]"
+                },
+                {
+                  "name": "f4",
+                  "path": ""
+                },
+                {
+                  "name": "f5",
+                  "path": "$"
+                },
+                {
+                  "name": "f6",
+                  "path": "$.*"
+                },
+                {
+                  "name": "f7",
+                  "path": " $.a "
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame.rows must start with $",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "data.items"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"data.items\" must start with $"
+    },
+    {
+      "name": "frame.rows with an unclosed bracket",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items[0"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$.items[0\" has an unclosed ["
+    },
+    {
+      "name": "frame.rows with recursive descent",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$..items"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$..items\" has an empty name after . (.. is not supported)"
+    },
+    {
+      "name": "frame.rows with a trailing dot",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items."
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$.items.\" has an empty name after . (.. is not supported)"
+    },
+    {
+      "name": "frame.rows with empty brackets",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items[ '' ]"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$.items[ '' ]\" has an empty []"
+    },
+    {
+      "name": "frame field path with text after a bracket",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "$.a"
+                },
+                {
+                  "name": "f1",
+                  "path": "$[0]x"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[1].path: path \"$[0]x\": expected . or [ at \"x\""
+    },
+    {
+      "name": "bracket text that is not a number or * is a key",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "$[?(@.a==\"b\")]"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame field path quoted like JSON.stringify",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "a\"\\bé"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].path: path \"a\\\"\\\\bé\" must start with $"
+    },
+    {
+      "name": "frame field path without $ after valid rows",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items",
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "id"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].path: path \"id\" must start with $"
+    }
+  ]
+}

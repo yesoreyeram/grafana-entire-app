@@ -1,0 +1,376 @@
+package plugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
+	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlrun"
+)
+
+var (
+	_ backend.QueryDataHandler      = (*Datasource)(nil)
+	_ backend.CheckHealthHandler    = (*Datasource)(nil)
+	_ backend.CallResourceHandler   = (*Datasource)(nil)
+	_ instancemgmt.InstanceDisposer = (*Datasource)(nil)
+)
+
+// Registry is where connections resolve their manifest. One per plugin process;
+// it caches resolved versions, which never change.
+var Registry ManifestSource = newGrafanaRegistry()
+
+// HostPolicy decides which hosts connections may call (SEC-FR-01). Server
+// admins set it in grafana.ini under [plugin.yesoreyeram-entire-datasource];
+// Grafana passes those keys to this process as GF_PLUGIN_* variables, so org
+// admins and editors can't change it. Read once per plugin process.
+var HostPolicy = netguard.Load(os.Getenv)
+
+// NewDatasource creates one connection: its own settings plus the name of a
+// manifest in the app's registry. The manifest itself is not stored here; the
+// published definition is resolved from the registry when needed.
+//
+// Invalid settings don't fail instance creation: the error is kept and
+// reported by Save & test and by every query, where users can see it.
+func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
+	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, uid: s.UID, tracker: connections}
+	ds.err = ds.configure(ctx, s)
+	ds.tracker.add(ds)
+	return ds, nil
+}
+
+// Datasource is one connection.
+type Datasource struct {
+	uid           string
+	logger        errorLogger
+	settings      *models.PluginSettings
+	source        ManifestSource
+	client        *http.Client
+	responseLimit int64
+	sqlOptions    sqlrun.Options
+	sql           sqlPool
+	err           error
+	tracker       *connectionSet // live connections of the process, for Shutdown
+	disposeOnce   sync.Once
+}
+
+// configure loads the settings and builds the connection's HTTP client with
+// its timeout (HTTP-NFR-01) and response limit (HTTP-NFR-02).
+func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstanceSettings) error {
+	settings, err := models.LoadPluginSettings(s)
+	if err != nil {
+		return err
+	}
+	d.settings = settings
+	timeout, err := settings.RequestTimeout()
+	if err != nil {
+		return err
+	}
+	if d.responseLimit, err = settings.ResponseLimit(); err != nil {
+		return err
+	}
+	if err := HostPolicy.Err(); err != nil {
+		return err
+	}
+	if d.sqlOptions, err = sqlOptions(settings, timeout, HostPolicy); err != nil {
+		return err
+	}
+	client, err := newHTTPClient(ctx, s, clientConfig{
+		timeout:       timeout,
+		checkRedirect: redirectPolicy(d.secrets),
+		policy:        HostPolicy,
+		resolver:      net.DefaultResolver,
+		redact:        d.redact,
+	})
+	if err != nil {
+		return err
+	}
+	d.client = client
+	return nil
+}
+
+// manifest resolves this connection's manifest: the published definition, or the
+// draft when the manifest editor tests unpublished changes.
+func (d *Datasource) manifest(ctx context.Context, draft bool) (*manifest.Manifest, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.source.Resolve(ctx, d.settings.Manifest, draft)
+}
+
+// runnable resolves the manifest and checks that this build has a runtime for
+// its kind and, for sql manifests, its driver (MAN-FR-15).
+func (d *Datasource) runnable(ctx context.Context, draft bool) (*manifest.Manifest, error) {
+	m, err := d.manifest(ctx, draft)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRuntime(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// checkRuntime refuses a manifest whose kind or sql driver has no runtime in
+// this build.
+func checkRuntime(m *manifest.Manifest) error {
+	switch {
+	case m.Kind == manifest.KindHTTP:
+		return nil
+	case m.Kind == manifest.KindSQL && sqlrun.Supported(m.Driver):
+		return nil
+	case m.Kind == manifest.KindSQL:
+		return fmt.Errorf("manifest %s uses the %s driver, which this version of Entire can't run yet: supported sql drivers are %s", m.Name, m.Driver, sqlrun.SupportedDrivers())
+	default:
+		return fmt.Errorf("manifest %s is of kind %q, which this version of Entire can't run: use http or sql", m.Name, m.Kind)
+	}
+}
+
+// Dispose is called when settings change and a new instance replaces this
+// one, and by Shutdown when the plugin stops (REL-NFR-02): it closes idle
+// HTTP connections and the SQL pool (SQL-NFR-03). It is final and safe to call
+// more than once: a disposed connection never opens a pool again (SCL-FR-02).
+func (d *Datasource) Dispose() {
+	d.disposeOnce.Do(func() {
+		if d.tracker != nil {
+			d.tracker.remove(d)
+		}
+		if d.client != nil {
+			d.client.CloseIdleConnections()
+		}
+		d.sql.mu.Lock()
+		defer d.sql.mu.Unlock()
+		d.sql.closed = true
+		d.closeSQL()
+	})
+}
+
+type queryModel struct {
+	QueryID string         `json:"queryId"`
+	Params  map[string]any `json:"params"`
+	// Draft runs the manifest's unpublished draft (used by the manifest editor's Test tab).
+	Draft bool `json:"draft"`
+}
+
+// QueryData runs every query. Panels, alert rules and recorded queries all
+// arrive here, so they all go through the same backend path.
+func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
+	response := backend.NewQueryDataResponse()
+	for _, q := range req.Queries {
+		response.Responses[q.RefID] = d.safeQuery(ctx, q)
+	}
+	return response, nil
+}
+
+// safeQuery runs one query and turns a panic into an error for that query
+// only, so the other queries of the request keep their results (REL-NFR-01).
+func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res backend.DataResponse) {
+	defer func() {
+		if r := recover(); r != nil {
+			d.logPanic("QueryData", r, "refId", q.RefID)
+			res = panicResponse()
+		}
+	}()
+	return d.query(ctx, q)
+}
+
+func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.DataResponse {
+	var qm queryModel
+	if err := json.Unmarshal(q.JSON, &qm); err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, "query JSON: "+err.Error())
+	}
+	m, err := d.runnable(ctx, qm.Draft)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+	}
+	qt, ok := m.Query(qm.QueryID)
+	if !ok {
+		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
+	}
+	params := map[string]any{}
+	for _, p := range qt.Params {
+		if p.Default != nil {
+			params[p.Key] = p.Default
+		}
+	}
+	for k, v := range qm.Params {
+		params[k] = v
+	}
+	if err := checkRequiredParams(qt, params); err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+	}
+	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
+	if m.Kind == manifest.KindSQL {
+		return d.sqlQuery(ctx, q, m, qt, v, qm.Draft)
+	}
+
+	req, err := buildRequest(ctx, m, qt.HTTPRequest(), v)
+	if err != nil {
+		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
+	}
+	ex := exchange{request: summarizeRequest(req, credentialsOf(m), d.redact)}
+	started := time.Now()
+	res, err := doJSON(d.client, req, d.responseLimit)
+	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
+	meta := ex.meta(m.Name, qm.Draft)
+	if netguard.IsBlocked(err) {
+		return withMeta(backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
+	}
+	if err != nil {
+		return withMeta(d.upstreamFailure(err), q.RefID, meta)
+	}
+	frame, err := toFrame(qt.ID, qt.Frame, res.body)
+	if err != nil {
+		return withMeta(backend.ErrDataResponse(backend.StatusBadRequest, err.Error()), q.RefID, meta)
+	}
+	frame.RefID = q.RefID
+	frame.SetMeta(meta)
+	return backend.DataResponse{Frames: data.Frames{frame}}
+}
+
+// withMeta adds an empty frame carrying the request summary to a failed
+// response, so the Test tab and the query inspector show what was sent.
+func withMeta(res backend.DataResponse, refID string, meta *data.FrameMeta) backend.DataResponse {
+	frame := data.NewFrame("")
+	frame.RefID = refID
+	frame.SetMeta(meta)
+	res.Frames = data.Frames{frame}
+	return res
+}
+
+// secrets lists this connection's credential values: API key, token, password,
+// TLS client key and secret connection fields.
+func (d *Datasource) secrets() []string {
+	if d.settings == nil {
+		return nil
+	}
+	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password, d.settings.TLSClientKey}
+	for _, v := range d.settings.SecretConfig {
+		out = append(out, v)
+	}
+	return out
+}
+
+// redact hides secrets from the query inspector and from error messages, which
+// can echo the request URL or the upstream's response (AUTH-NFR-01).
+func (d *Datasource) redact(s string) string {
+	for _, v := range d.secrets() {
+		if len(v) >= 3 {
+			s = strings.ReplaceAll(s, url.QueryEscape(v), "***")
+			s = strings.ReplaceAll(s, url.PathEscape(v), "***")
+			s = strings.ReplaceAll(s, v, "***")
+		}
+	}
+	return s
+}
+
+// CheckHealth backs "Save & test"; a panic fails the check instead of the
+// call (REL-NFR-01).
+func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (res *backend.CheckHealthResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			d.logPanic("CheckHealth", r)
+			res, err = panicHealthResult(), nil
+		}
+	}()
+	return d.checkHealth(ctx)
+}
+
+// checkHealth parses the manifest and, if the manifest declares a health
+// request, sends it; sql connections run SELECT 1.
+func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResult, error) {
+	m, err := d.manifest(ctx, false)
+	if err != nil {
+		return d.unhealthy(err)
+	}
+	if m.Kind == manifest.KindSQL {
+		return d.sqlHealth(ctx, m)
+	}
+	if err := checkRuntime(m); err != nil {
+		return d.unhealthy(err)
+	}
+	if m.Health == nil {
+		return &backend.CheckHealthResult{
+			Status:  backend.HealthStatusOk,
+			Message: fmt.Sprintf("Manifest %s loaded with %d queries (no health request declared).", m.Name, len(m.Queries)),
+		}, nil
+	}
+	now := time.Now()
+	req, err := buildRequest(ctx, m, m.Health, vars{params: map[string]any{}, settings: d.settings, from: now.Add(-time.Hour), to: now})
+	if err != nil {
+		return d.unhealthy(err)
+	}
+	if _, err := doJSON(d.client, req, d.responseLimit); err != nil {
+		return d.unhealthy(err)
+	}
+	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil
+}
+
+// unhealthy reports a failed health check. Grafana expects health failures in the
+// result, not as an error; the message is redacted because it can echo upstream responses.
+func (d *Datasource) unhealthy(err error) (*backend.CheckHealthResult, error) {
+	return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: d.redact(err.Error())}, nil
+}
+
+// CallResource serves the datasource's resources; a panic answers 500 with a
+// generic message (REL-NFR-01).
+func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			d.logPanic("CallResource", r, "path", req.Path)
+			err = sender.Send(panicResourceResponse())
+		}
+	}()
+	return d.callResource(ctx, req, sender)
+}
+
+// callResource serves GET /manifest: the resolved manifest for the query
+// editor, so the browser reads the same version the backend runs.
+func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+	if req.Path != "manifest" {
+		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound})
+	}
+	m, err := d.manifest(ctx, req.URL == "manifest?draft=true")
+	if err != nil {
+		body, _ := json.Marshal(map[string]string{"message": err.Error()})
+		return sender.Send(&backend.CallResourceResponse{Status: http.StatusBadRequest, Body: body})
+	}
+	body, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return sender.Send(&backend.CallResourceResponse{
+		Status:  http.StatusOK,
+		Headers: map[string][]string{"Content-Type": {"application/json"}},
+		Body:    body,
+	})
+}
+
+// upstreamFailure words a failed upstream request. A timeout says so and gets
+// a gateway-timeout status, whichever timer fired first: the HTTP client's or
+// the request context's (HTTP-NFR-01).
+func (d *Datasource) upstreamFailure(err error) backend.DataResponse {
+	msg := d.redact(err.Error())
+	if isTimeout(err) {
+		return backend.ErrDataResponseWithSource(backend.StatusTimeout, backend.ErrorSourceDownstream, "upstream request timeout: "+msg)
+	}
+	return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, msg)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
+}
