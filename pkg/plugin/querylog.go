@@ -44,6 +44,14 @@ func (d *Datasource) log(ctx context.Context) runtimeLogger {
 	}
 }
 
+// observer returns the connection's metrics, or a no-op when it has none.
+func (d *Datasource) observer() queryObserver {
+	if d.metrics == nil {
+		return nopMetrics{}
+	}
+	return d.metrics
+}
+
 // clock is the time queries are measured with.
 func (d *Datasource) clock() time.Time {
 	if d.now != nil {
@@ -57,13 +65,14 @@ func (d *Datasource) clock() time.Time {
 // what was known. It holds identifiers and sizes only: never parameter values,
 // URLs, bodies or error text that could quote a response.
 type queryRecord struct {
-	refID    string
-	queryID  string
-	manifest string
-	revision int
-	kind     string
-	draft    bool
-	upstream *responseSummary // the HTTP exchange, when a request was sent
+	refID      string
+	queryID    string
+	knownQuery bool // the manifest declares queryID, so it may label metrics
+	manifest   string
+	revision   int
+	kind       string
+	draft      bool
+	upstream   *responseSummary // the HTTP exchange, when a request was sent
 }
 
 // logQuery writes one structured line per query at the level its outcome

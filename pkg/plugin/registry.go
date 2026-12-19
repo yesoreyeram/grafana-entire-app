@@ -103,6 +103,7 @@ type cached struct {
 type grafanaRegistry struct {
 	client  *http.Client
 	logger  warnLogger
+	metrics cacheObserver
 	mu      sync.Mutex
 	cache   map[string]cached
 	flights singleflight.Group
@@ -111,10 +112,11 @@ type grafanaRegistry struct {
 
 func newGrafanaRegistry() *grafanaRegistry {
 	return &grafanaRegistry{
-		client: &http.Client{Timeout: 10 * time.Second},
-		logger: log.DefaultLogger,
-		cache:  map[string]cached{},
-		now:    time.Now,
+		client:  &http.Client{Timeout: 10 * time.Second},
+		logger:  log.DefaultLogger,
+		metrics: Metrics,
+		cache:   map[string]cached{},
+		now:     time.Now,
 	}
 }
 
@@ -127,9 +129,15 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) 
 		return r.resolveFresh(ctx, name, true)
 	}
 	if m, ok := r.cachedCopy(name); ok {
+		r.metrics.cacheHit()
 		return m, nil
 	}
-	return r.refresh(ctx, name)
+	r.metrics.cacheMiss()
+	m, err := r.refresh(ctx, name)
+	if err != nil {
+		r.metrics.cacheError()
+	}
+	return m, err
 }
 
 // cachedCopy returns the cached manifest while it is fresh, or while a stale

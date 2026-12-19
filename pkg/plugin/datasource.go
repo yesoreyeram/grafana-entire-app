@@ -46,7 +46,7 @@ var HostPolicy = netguard.Load(os.Getenv)
 // Invalid settings don't fail instance creation: the error is kept and
 // reported by Save & test and by every query, where users can see it.
 func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, uid: s.UID, tracker: connections}
+	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, metrics: Metrics, uid: s.UID, tracker: connections}
 	ds.err = ds.configure(ctx, s)
 	ds.tracker.add(ds)
 	ds.logConfigured(ctx)
@@ -57,6 +57,7 @@ func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (i
 type Datasource struct {
 	uid           string
 	logger        runtimeLogger
+	metrics       queryObserver    // nil means no metrics
 	now           func() time.Time // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
@@ -180,7 +181,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 
 // safeQuery runs one query, turns a panic into an error for that query only,
 // so the other queries of the request keep their results (REL-NFR-01), and
-// logs the outcome (OBS-FR-01).
+// logs (OBS-FR-01) and counts (OBS-FR-02) the outcome.
 func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res backend.DataResponse) {
 	rec := &queryRecord{refID: q.RefID}
 	started := d.clock()
@@ -189,7 +190,9 @@ func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res ba
 			d.logPanic(ctx, "QueryData", r, "refId", q.RefID)
 			res = panicResponse()
 		}
-		d.logQuery(ctx, rec, res, d.clock().Sub(started))
+		elapsed := d.clock().Sub(started)
+		d.logQuery(ctx, rec, res, elapsed)
+		d.observer().observeQuery(rec, res, elapsed)
 	}()
 	return d.query(ctx, q, rec)
 }
@@ -212,6 +215,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	if !ok {
 		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
 	}
+	rec.knownQuery = true
 	params := map[string]any{}
 	for _, p := range qt.Params {
 		if p.Default != nil {
