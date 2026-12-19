@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/grafana/grafana-plugin-sdk-go/config"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
 // recordingLogger captures registry warnings.
@@ -190,4 +192,134 @@ func TestRegistryConcurrentStaleReads(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// gatedGrafana serves the registry only once release is closed, so tests can
+// pile up concurrent cache misses behind one in-flight read.
+func gatedGrafana(t *testing.T, healthy bool) (*atomic.Int32, chan struct{}, chan struct{}, context.Context) {
+	t.Helper()
+	var calls atomic.Int32
+	started := make(chan struct{}, 100)
+	release := make(chan struct{})
+	body := `{"jsonData":{"registry":{"manifests":{"demo":{"current":{"revision":1,"manifest":` + testManifest + `}}}}}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		started <- struct{}{}
+		<-release
+		if !healthy {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	ctx := config.WithGrafanaConfig(context.Background(), config.NewGrafanaCfg(map[string]string{
+		config.AppURL:          srv.URL,
+		config.AppClientSecret: "sa-token",
+	}))
+	return &calls, started, release, ctx
+}
+
+// resolveConcurrently starts n published resolves of "demo" and returns their errors.
+func resolveConcurrently(ctx context.Context, reg *grafanaRegistry, n int) <-chan error {
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			m, err := reg.Resolve(ctx, "demo", false)
+			if err == nil && (m == nil || m.Queries[0].ID != "users") {
+				err = fmt.Errorf("unexpected manifest %+v", m)
+			}
+			errs <- err
+		}()
+	}
+	return errs
+}
+
+// waitForFlight gives the other goroutines time to join the in-flight read.
+func waitForFlight(t *testing.T, started <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no registry read started")
+	}
+	time.Sleep(50 * time.Millisecond)
+}
+
+// SCL-FR-01, REG-NFR-05: concurrent misses for one manifest share one registry read.
+func TestRegistryConcurrentMissesShareOneRead(t *testing.T) {
+	const callers = 20
+	cases := map[string]struct {
+		warm    bool // a good copy is cached and has gone stale
+		healthy bool
+		wantErr bool
+	}{
+		"cold cache, registry healthy":          {healthy: true},
+		"cold cache, registry down":             {healthy: false, wantErr: true},
+		"stale copy, registry down serves copy": {warm: true, healthy: false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			calls, started, release, ctx := gatedGrafana(t, tc.healthy)
+			reg, now, _ := newTestRegistry(time.Now())
+			if tc.warm {
+				reg.store("demo", cached{m: mustParse(t, testManifest), fetched: *now})
+				*now = now.Add(cacheTTL + time.Second)
+			}
+			errs := resolveConcurrently(ctx, reg, callers)
+			waitForFlight(t, started)
+			close(release)
+			for range callers {
+				err := <-errs
+				if tc.wantErr != (err != nil) {
+					t.Fatalf("wantErr=%v, got %v", tc.wantErr, err)
+				}
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("expected 1 registry read for %d concurrent misses, got %d", callers, got)
+			}
+		})
+	}
+}
+
+// A caller that goes away returns at once; the shared read carries on for the others.
+func TestRegistryCancelledCallerDoesNotFailOthers(t *testing.T) {
+	calls, started, release, ctx := gatedGrafana(t, true)
+	reg, _, _ := newTestRegistry(time.Now())
+
+	first, cancel := context.WithCancel(ctx)
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := reg.Resolve(first, "demo", false)
+		firstErr <- err
+	}()
+	waitForFlight(t, started)
+	others := resolveConcurrently(ctx, reg, 3)
+	time.Sleep(50 * time.Millisecond)
+
+	cancel()
+	if err := <-firstErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled caller: expected context.Canceled, got %v", err)
+	}
+	close(release)
+	for range 3 {
+		if err := <-others; err != nil {
+			t.Fatalf("other caller: %v", err)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected 1 registry read, got %d", got)
+	}
+	if _, err := reg.Resolve(ctx, "demo", false); err != nil || calls.Load() != 1 {
+		t.Fatalf("expected the shared read to be cached: err=%v reads=%d", err, calls.Load())
+	}
+}
+
+func mustParse(t *testing.T, raw string) *manifest.Manifest {
+	t.Helper()
+	m, err := manifest.Parse(raw)
+	if err != nil {
+		t.Fatalf("parse manifest: %v", err)
+	}
+	return m
 }

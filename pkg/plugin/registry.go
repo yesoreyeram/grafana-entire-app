@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/config"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/registry"
+	"golang.org/x/sync/singleflight"
 )
 
 // AppID is the plugin whose settings hold the manifest registry.
@@ -87,12 +88,17 @@ type cached struct {
 
 // grafanaRegistry reads the registry from the app's settings through the Grafana
 // API, using the service account Grafana creates for this plugin (plugin.json "iam").
+//
+// Concurrent cache misses for the same manifest share one registry read
+// (SCL-FR-01, REG-NFR-05), so a cold cache or an outage doesn't multiply load
+// on the Grafana API.
 type grafanaRegistry struct {
-	client *http.Client
-	logger warnLogger
-	mu     sync.Mutex
-	cache  map[string]cached
-	now    func() time.Time
+	client  *http.Client
+	logger  warnLogger
+	mu      sync.Mutex
+	cache   map[string]cached
+	flights singleflight.Group
+	now     func() time.Time
 }
 
 func newGrafanaRegistry() *grafanaRegistry {
@@ -112,13 +118,56 @@ func (r *grafanaRegistry) Resolve(ctx context.Context, name string, draft bool) 
 	if draft {
 		return r.resolveFresh(ctx, name, true)
 	}
+	if m, ok := r.cachedCopy(name); ok {
+		return m, nil
+	}
+	return r.refresh(ctx, name)
+}
+
+// cachedCopy returns the cached manifest while it is fresh, or while a stale
+// copy is served and the next registry read is not due yet.
+func (r *grafanaRegistry) cachedCopy(name string) (*manifest.Manifest, bool) {
 	r.mu.Lock()
 	c, ok := r.cache[name]
 	r.mu.Unlock()
 	now := r.now()
 	if ok && (now.Sub(c.fetched) < cacheTTL || (now.Before(c.retryAt) && now.Sub(c.fetched) < staleTTL)) {
-		return c.m, nil
+		return c.m, true
 	}
+	return nil, false
+}
+
+// refresh reads the registry for a cache miss, sharing one read between all
+// callers that miss the same manifest at once. The shared read doesn't stop
+// when the caller that started it goes away (its context is detached from
+// cancellation; the registry client's timeout bounds it), and each caller
+// still returns as soon as its own context is done.
+func (r *grafanaRegistry) refresh(ctx context.Context, name string) (*manifest.Manifest, error) {
+	shared := context.WithoutCancel(ctx)
+	flight := r.flights.DoChan(name, func() (any, error) {
+		return r.refreshNow(shared, name)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-flight:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*manifest.Manifest), nil
+	}
+}
+
+// refreshNow reads the registry and caches the result. When the registry
+// can't be read it serves the last good copy for up to staleTTL (REG-NFR-03).
+func (r *grafanaRegistry) refreshNow(ctx context.Context, name string) (*manifest.Manifest, error) {
+	if m, ok := r.cachedCopy(name); ok {
+		return m, nil // a flight that ended just before this one started refreshed it
+	}
+	r.mu.Lock()
+	c, ok := r.cache[name]
+	r.mu.Unlock()
+	now := r.now()
 	m, err := r.resolveFresh(ctx, name, false)
 	if err == nil {
 		r.store(name, cached{m: m, fetched: now})
