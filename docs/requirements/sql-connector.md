@@ -23,7 +23,7 @@ excluded: it reads files on the Grafana server.
 | ID        | Requirement                                                                                                                                                                                                             | Priority | Status                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------- |
 | SQL-FR-01 | Manifest `kind: sql` with `driver` (`postgres`, `mysql`, `mssql`, `clickhouse`).                                                                                                                                        | P0       | Done (#37)                                                                             |
-| SQL-FR-02 | Connection fields: host, port, database, username, password (secret), TLS mode, CA/client cert (secret).                                                                                                                | P0       | Todo                                                                                   |
+| SQL-FR-02 | Connection fields: host, port, database, username, password (secret), TLS mode, CA/client cert (secret).                                                                                                                | P0       | Done (`pkg/sqlconn`, validated on Save & test; editor section, #38)                    |
 | SQL-FR-03 | Query templates use **bound parameters** only (`${param}` becomes a driver placeholder); no string interpolation of values.                                                                                             | P0       | Partial (compiler in `pkg/sqltemplate`, #36; runs once the SQL runtime lands)          |
 | SQL-FR-04 | Identifiers (table, column) can only come from a param of type `identifier` validated against an allow-list or the live schema.                                                                                         | P1       | Todo                                                                                   |
 | SQL-FR-05 | Time macros: `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, interval)` per dialect.                                                                                                           | P0       | Partial (all four dialects in `pkg/sqltemplate`, #36; runs once the SQL runtime lands) |
@@ -57,12 +57,30 @@ A query's SQL is a template compiled per dialect by `pkg/sqltemplate` (SQL-FR-03
   of whole seconds (`ms`, `s`, `m`, `h`, `d`, `w`, or `$__interval`). A macro's column must be a
   plain or quoted, optionally qualified, column name.
 
+## Connection settings
+
+A sql connection (SQL-FR-02) stores `host`, `port`, `database`, `username` and `tlsMode` in
+`jsonData`, and `password`, `tlsCACert`, `tlsClientCert` and `tlsClientKey` in `secureJsonData`.
+`pkg/sqlconn` validates them for the manifest's driver and returns an `Endpoint` that drivers build
+their configuration from, never from a DSN string a user typed:
+
+- Host: a DNS name, IPv4 address or IPv6 address without brackets. URLs, `host:port`, host lists,
+  credentials and whitespace are refused, so a value can't smuggle driver options.
+- Port: 1–65535; empty uses the driver's standard port (5432, 3306, 1433, 9000).
+- Database: required for postgres and mysql; mssql and clickhouse fall back to the user's default.
+  Database and user names are at most 128 characters without control characters.
+- TLS: `verify-full` (default) checks the certificate chain against the custom CA or the system
+  roots and the host name, TLS 1.2 or later, with an optional client certificate and key (both or
+  neither). `disable` is for local databases and refuses stored certificates. There is no
+  encrypt-without-verify mode.
+
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                                              | Priority | Status |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------ | -------- | ------ |
-| SQL-NFR-01 | Read-only: queries run in read-only transactions where supported; the docs tell admins to use a read-only database user. | P0       | Todo   |
-| SQL-NFR-02 | Statement timeout (default 30 s) and row limit (default 100 000), configurable per connection.                           | P0       | Todo   |
-| SQL-NFR-03 | Connection pools per connection with max open/idle and lifetime limits; pools close when settings change.                | P0       | Todo   |
-| SQL-NFR-04 | Implementation uses `github.com/grafana/sqlds` where it fits, to match Grafana's SQL datasources.                        | P1       | Todo   |
-| SQL-NFR-05 | Integration tests against each database in CI with containers.                                                           | P0       | Todo   |
+| ID         | Requirement                                                                                                                                                | Priority | Status |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------ |
+| SQL-NFR-01 | Read-only: queries run in read-only transactions where supported; the docs tell admins to use a read-only database user.                                   | P0       | Todo   |
+| SQL-NFR-02 | Statement timeout (default 30 s) and row limit (default 100 000), configurable per connection.                                                             | P0       | Todo   |
+| SQL-NFR-03 | Connection pools per connection with max open/idle and lifetime limits; pools close when settings change.                                                  | P0       | Todo   |
+| SQL-NFR-04 | Implementation uses `github.com/grafana/sqlds` where it fits, to match Grafana's SQL datasources.                                                          | P1       | Todo   |
+| SQL-NFR-05 | Integration tests against each database in CI with containers.                                                                                             | P0       | Todo   |
+| SQL-NFR-06 | SQL connections dial through the host policy (SEC-FR-01): the resolved database address is checked against the allow-list and deny-list before connecting. | P0       | Todo   |

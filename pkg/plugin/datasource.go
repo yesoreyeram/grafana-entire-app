@@ -18,6 +18,7 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlconn"
 )
 
 var (
@@ -107,10 +108,18 @@ func (d *Datasource) runnable(ctx context.Context, draft bool) (*manifest.Manife
 	if err != nil {
 		return nil, err
 	}
-	if m.Kind != manifest.KindHTTP {
-		return nil, fmt.Errorf("manifest %s is of kind %q, which this version of Entire can't run: only http connections are supported", m.Name, m.Kind)
+	if err := checkRuntime(m); err != nil {
+		return nil, err
 	}
 	return m, nil
+}
+
+// checkRuntime refuses a manifest whose kind has no runtime in this build.
+func checkRuntime(m *manifest.Manifest) error {
+	if m.Kind != manifest.KindHTTP {
+		return fmt.Errorf("manifest %s is of kind %q, which this version of Entire can't run: only http connections are supported", m.Name, m.Kind)
+	}
+	return nil
 }
 
 // Dispose is called when settings change and a new instance replaces this one.
@@ -194,13 +203,13 @@ func withMeta(res backend.DataResponse, refID string, meta *data.FrameMeta) back
 	return res
 }
 
-// secrets lists this connection's credential values: API key, token, password
-// and secret connection fields.
+// secrets lists this connection's credential values: API key, token, password,
+// TLS client key and secret connection fields.
 func (d *Datasource) secrets() []string {
 	if d.settings == nil {
 		return nil
 	}
-	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password}
+	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password, d.settings.TLSClientKey}
 	for _, v := range d.settings.SecretConfig {
 		out = append(out, v)
 	}
@@ -223,8 +232,14 @@ func (d *Datasource) redact(s string) string {
 // CheckHealth backs "Save & test": it parses the manifest and, if the manifest
 // declares a health request, sends it.
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
-	m, err := d.runnable(ctx, false)
+	m, err := d.manifest(ctx, false)
 	if err != nil {
+		return d.unhealthy(err)
+	}
+	if m.Kind == manifest.KindSQL {
+		return d.sqlHealth(m)
+	}
+	if err := checkRuntime(m); err != nil {
 		return d.unhealthy(err)
 	}
 	if m.Health == nil {
@@ -242,6 +257,17 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil
+}
+
+// sqlHealth validates a sql connection's settings against the manifest's
+// driver on the server (SQL-FR-02), so Save & test points at a wrong host,
+// port or certificate before the SQL runtime connects.
+func (d *Datasource) sqlHealth(m *manifest.Manifest) (*backend.CheckHealthResult, error) {
+	endpoint, err := sqlconn.FromSettings(m.Driver, d.settings)
+	if err != nil {
+		return d.unhealthy(fmt.Errorf("invalid connection settings: %w", err))
+	}
+	return d.unhealthy(fmt.Errorf("connection settings for %s at %s are valid, but %w", m.Driver, endpoint.Address(), checkRuntime(m)))
 }
 
 // unhealthy reports a failed health check. Grafana expects health failures in the

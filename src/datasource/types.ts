@@ -21,12 +21,25 @@ export interface MyDataSourceOptions extends DataSourceJsonData {
   timeout?: number;
   /** Response size limit in MiB, 1–20; unset means 20 (HTTP-NFR-02). */
   responseLimitMiB?: number;
+  /** sql connections (SQL-FR-02): the database server, validated by pkg/sqlconn. */
+  host?: string;
+  /** Unset means the driver's default port. */
+  port?: number;
+  database?: string;
+  tlsMode?: SqlTlsMode;
 }
+
+/** verify-full (the default) checks the server certificate and host name; disable sends plain text. */
+export type SqlTlsMode = 'verify-full' | 'disable';
 
 /** Only sent to the backend. Secret connection fields use `config.<key>`. */
 export interface MySecureJsonData {
   password?: string;
   token?: string;
   apiKey?: string;
+  /** PEM blocks for a sql connection's TLS (SQL-FR-02). */
+  tlsCACert?: string;
+  tlsClientCert?: string;
+  tlsClientKey?: string;
   [configKey: string]: string | undefined;
 }

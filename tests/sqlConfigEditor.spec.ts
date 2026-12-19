@@ -1,0 +1,57 @@
+import { test, expect } from '@grafana/plugin-e2e';
+
+const APP_RESOURCES = '/api/plugins/yesoreyeram-entire-app/resources';
+const name = `e2e-sql-${Date.now()}`;
+const writes = `${APP_RESOURCES}/manifests/${name}`;
+
+const sqlManifest = {
+  schemaVersion: 1,
+  kind: 'sql',
+  driver: 'postgres',
+  name,
+  description: 'Temporary sql manifest for the connection editor test',
+  queries: [{ id: 'one', sql: 'SELECT 1' }],
+};
+
+test.describe('sql connection settings (SQL-FR-02)', () => {
+  test.beforeAll(async ({ request }) => {
+    const res = await request.post(`${writes}/publish`, { data: { etag: null, manifest: sqlManifest } });
+    expect(res.status()).toBe(200);
+  });
+
+  test.afterAll(async ({ request }) => {
+    const registry = await (await request.get('/api/plugins/yesoreyeram-entire-app/settings')).json();
+    const etag = registry.jsonData?.registry?.manifests?.[name]?.etag ?? null;
+    await request.post(`${writes}/delete`, { data: { etag, force: true } });
+  });
+
+  test('shows the database fields and validates them on Save & test', async ({
+    createDataSourceConfigPage,
+    page,
+    selectors,
+  }) => {
+    const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
+    await page.getByRole('combobox', { name: 'Follows manifest' }).click();
+    await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText(name, { exact: true }).click();
+
+    // HTTP sections give way to the database server, credentials and TLS.
+    await expect(page.getByText('Database server', { exact: true })).toBeVisible();
+    await expect(page.getByText('Auth type')).toBeHidden();
+    await expect(page.getByText('Host is required')).toBeVisible();
+    await expect(page.getByTestId('entire-sql-port')).toHaveAttribute('placeholder', '5432');
+
+    // The server refuses settings the driver can't use.
+    await page.getByTestId('entire-sql-host').fill('db.internal:5432');
+    await page.getByTestId('entire-sql-database').fill('shop');
+    await page.getByTestId('entire-sql-username').fill('reader');
+    await expect(configPage.saveAndTest()).not.toBeOK();
+    await expect(page.getByText(/host must not include a port/)).toBeVisible();
+
+    // Valid settings pass validation; the SQL runtime isn't in this build yet.
+    await page.getByTestId('entire-sql-host').fill('db.internal');
+    await page.getByRole('radio', { name: 'Disable' }).check({ force: true });
+    await expect(page.getByText('TLS is off')).toBeVisible();
+    await expect(configPage.saveAndTest()).not.toBeOK();
+    await expect(page.getByText(/connection settings for postgres at db\.internal:5432 are valid/)).toBeVisible();
+  });
+});

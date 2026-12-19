@@ -5,6 +5,7 @@ Writes PNGs to docs/screenshots/. Expects the dev provisioning (npm run provisio
 """
 
 import base64
+import contextlib
 import json
 import os
 import shutil
@@ -54,6 +55,25 @@ def delete_datasource(uid):
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
+
+
+@contextlib.contextmanager
+def sql_manifest(name):
+    """Publishes a sql manifest through the app's registry API for the duration of a screenshot."""
+    writes = f"/api/plugins/yesoreyeram-entire-app/resources/manifests/{name}"
+    manifest = {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": name,
+        "description": "Orders in the shop database",
+        "queries": [{"id": "daily", "sql": "SELECT $__timeGroup(created_at, 1d) AS time, count(*) FROM orders WHERE $__timeFilter(created_at) GROUP BY 1"}],
+    }
+    registry = api("POST", f"{writes}/publish", {"etag": None, "manifest": manifest})
+    try:
+        yield name
+    finally:
+        api("POST", f"{writes}/delete", {"etag": registry["manifests"][name]["etag"], "force": True})
 
 
 VIEWER = {"login": "screenshot-viewer", "password": "screenshot-viewer-pw"}
@@ -221,6 +241,14 @@ def main():
         settle(page, "Stack slug is required")
         shot(page, "15-connection-required-field")
         delete_datasource("required-demo")
+
+        # A sql connection: database server, credentials and TLS (SQL-FR-02)
+        with sql_manifest("orders-db") as manifest_name:
+            ensure_datasource("orders-db", "Orders database", {"manifest": manifest_name, "host": "db.internal", "database": "orders", "username": "grafana_reader"})
+            page.goto(f"{BASE}/connections/datasources/edit/orders-db")
+            settle(page, "Database server")
+            shot(page, "27-connection-sql")
+            delete_datasource("orders-db")
 
         # Query builder in Explore
         page.goto(f"{BASE}/explore?schemaVersion=1&orgId=1")

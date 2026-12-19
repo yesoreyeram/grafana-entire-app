@@ -271,8 +271,44 @@ func TestRuntimeIsSelectedByKind(t *testing.T) {
 	if res := run(t, ds, `{"queryId":"q"}`); res.Error == nil || !strings.Contains(res.Error.Error(), `kind "sql"`) {
 		t.Fatalf("query: expected an unsupported kind error, got %v", res.Error)
 	}
-	res, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
-	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, `kind "sql"`) {
-		t.Fatalf("health: expected an unsupported kind error, got %+v", res)
+}
+
+// Save & test validates a sql connection's settings for the manifest's driver
+// on the server (SQL-FR-02), then reports that the runtime isn't available.
+func TestSQLHealthValidatesConnectionSettings(t *testing.T) {
+	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
+	tests := []struct {
+		name     string
+		jsonData map[string]any
+		want     []string
+	}{
+		{"missing host", map[string]any{}, []string{"invalid connection settings: host is required"}},
+		{"bad port", map[string]any{"host": "db", "port": 70000, "database": "shop", "username": "r"}, []string{"port must be"}},
+		{
+			"valid settings",
+			map[string]any{"host": "db.internal", "database": "shop", "username": "reader", "tlsMode": "disable"},
+			[]string{"postgres at db.internal:5432 are valid", `kind "sql"`},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ds := newDS(t, "", tt.jsonData, map[string]string{"password": "pw-secret"})
+			ds.source = staticSource{mustManifest(t, sqlManifest)}
+			res, err := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Status != backend.HealthStatusError {
+				t.Fatalf("status = %v, want error", res.Status)
+			}
+			for _, w := range tt.want {
+				if !strings.Contains(res.Message, w) {
+					t.Errorf("message %q does not contain %q", res.Message, w)
+				}
+			}
+			if strings.Contains(res.Message, "pw-secret") {
+				t.Errorf("message leaks the password: %q", res.Message)
+			}
+		})
 	}
 }

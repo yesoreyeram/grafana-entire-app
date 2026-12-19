@@ -16,6 +16,8 @@ import { AUTH_LABELS, AuthType, isEmptyValue, ManifestInput, resolveBaseUrl, url
 import { APP_ID, loadRegistry, manifestNameOf, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
 import { RequestLimits } from './RequestLimits';
+import { requiredProps, settingsUpdaters } from './settingsUpdaters';
+import { SqlConnection } from './SqlConnection';
 
 interface Props extends DataSourcePluginOptionsEditorProps<MyDataSourceOptions, MySecureJsonData> {}
 
@@ -36,6 +38,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
  *  2. Connection: the URL (only when the manifest asks for one) and the manifest's connection fields.
  *  3. Authentication: the auth types the manifest allows.
  *  4. Limits: request timeout and response size limit.
+ * A sql manifest's connection has a database server, credentials and TLS instead (SQL-FR-02).
  */
 export function ConfigEditor({ options, onOptionsChange }: Props) {
   const styles = useStyles2(getStyles);
@@ -58,16 +61,8 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         ? 'Pick the manifest this connection follows.'
         : undefined;
 
-  const setJsonData = (patch: Partial<MyDataSourceOptions>) =>
-    onOptionsChange({ ...options, jsonData: { ...jsonData, ...patch } });
-  const setSecret = (key: string, value: string) =>
-    onOptionsChange({ ...options, secureJsonData: { ...secureJsonData, [key]: value } });
-  const resetSecret = (key: string) =>
-    onOptionsChange({
-      ...options,
-      secureJsonFields: { ...secureJsonFields, [key]: false },
-      secureJsonData: { ...secureJsonData, [key]: '' },
-    });
+  const { setJsonData, setSecret, resetSecret } = settingsUpdaters(options, onOptionsChange);
+  const sqlDriver = manifest?.kind === 'sql' ? manifest.driver : undefined;
 
   const t = urlType(manifest);
   const authTypes: AuthType[] = Array.from(new Set<AuthType>(['none', ...(manifest?.auth?.types ?? [])]));
@@ -77,11 +72,6 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
 
   // Required connection fields are marked and flagged while empty; the backend refuses
   // queries and Save & test until they are set (MAN-FR-03).
-  const requiredProps = (label: string, required: boolean | undefined, empty: boolean) => {
-    const missing = !!required && empty;
-    return { required, invalid: missing, error: missing ? `${label} is required` : undefined };
-  };
-
   const secretField = (key: string, label: string, description?: string, required?: boolean) => (
     <Field
       key={key}
@@ -163,7 +153,16 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         {error && <Alert severity="warning" title={error} />}
       </FieldSet>
 
-      {manifest && (
+      {manifest && sqlDriver && (
+        <>
+          <SqlConnection driver={sqlDriver} options={options} onOptionsChange={onOptionsChange} />
+          {(manifest.connection?.fields ?? []).length > 0 && (
+            <FieldSet label="Connection fields">{manifest.connection?.fields?.map(connectionField)}</FieldSet>
+          )}
+        </>
+      )}
+
+      {manifest && !sqlDriver && (
         <FieldSet label="Connection">
           {t === 'input' && (
             <Field
@@ -194,7 +193,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         </FieldSet>
       )}
 
-      {manifest && (
+      {manifest && !sqlDriver && (
         <FieldSet label="Authentication">
           <Field label="Auth type">
             <RadioButtonGroup<AuthType>
@@ -225,7 +224,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         </FieldSet>
       )}
 
-      {manifest && <RequestLimits jsonData={jsonData} onChange={setJsonData} />}
+      {manifest && !sqlDriver && <RequestLimits jsonData={jsonData} onChange={setJsonData} />}
     </>
   );
 }

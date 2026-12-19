@@ -213,6 +213,16 @@ declare a `driver` and give each query a `sql` statement instead of a `request`;
 }
 ```
 
+**SQL connections** (SQL-FR-02) set the database server instead of a URL and auth type: **Host**
+(a name or IP address, without scheme or port), **Port** (empty uses 5432, 3306, 1433 or 9000 for
+postgres, mysql, mssql and clickhouse), **Database** (required for postgres and mysql), **Username**
+and **Password**. **TLS** verifies the server certificate and host name by default, against an
+optional custom CA, with an optional client certificate and key; all three PEM blocks are stored
+encrypted in `secureJsonData`. **Disable** sends everything, the password included, unencrypted and
+is meant for local databases; there is no mode that encrypts without verifying. Use a database
+user that can only read. **Save & test** validates these settings on the server; queries run once
+the SQL runtime lands.
+
 **Limits:** a manifest is at most 256 KiB (UTF-8) and has at most 200 queries.
 
 **References:** a query's path, query values, header values and body may use `${param}` for that

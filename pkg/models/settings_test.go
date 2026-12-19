@@ -42,3 +42,24 @@ func TestLoadPluginSettingsInvalidJSON(t *testing.T) {
 		t.Fatal("expected an error for invalid JSON")
 	}
 }
+
+func TestLoadPluginSettingsSQLFields(t *testing.T) {
+	s, err := LoadPluginSettings(backend.DataSourceInstanceSettings{
+		JSONData: []byte(`{"host":"db.internal","port":5433,"database":"shop","username":"reader","tlsMode":"disable"}`),
+		DecryptedSecureJSONData: map[string]string{
+			"password":      "p",
+			"tlsCACert":     "ca",
+			"tlsClientCert": "cert",
+			"tlsClientKey":  "key",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Host != "db.internal" || s.Port != 5433 || s.Database != "shop" || s.TLSMode != "disable" {
+		t.Errorf("unexpected sql fields: %+v", s)
+	}
+	if s.TLSCACert != "ca" || s.TLSClientCert != "cert" || s.TLSClientKey != "key" {
+		t.Error("TLS PEM blocks not read from secure JSON data")
+	}
+}

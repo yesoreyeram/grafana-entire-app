@@ -10,8 +10,14 @@ import (
 
 // PluginSettings are one datasource instance's settings.
 //
-// jsonData:       { manifest, authType, username, config: {key: value}, timeout, responseLimitMiB }
-// secureJsonData: { password, token, apiKey, "config.<key>" for secret fields }
+// jsonData: manifest, authType, username, config ({key: value}), timeout,
+// responseLimitMiB, host, port, database, tlsMode.
+//
+// secureJsonData: password, token, apiKey, "config.<key>" for secret fields,
+// tlsCACert, tlsClientCert, tlsClientKey.
+//
+// host, port, database and the TLS settings are used by sql connections only
+// (SQL-FR-02); pkg/sqlconn validates them against the manifest's driver.
 //
 // manifest is the name of a manifest in the Entire app's registry. Connections
 // always run its published definition; the manifest itself is not stored here.
@@ -27,10 +33,20 @@ type PluginSettings struct {
 	// ResponseLimitMiB caps response bodies below the 20 MiB default (HTTP-NFR-02).
 	ResponseLimitMiB float64 `json:"responseLimitMiB"`
 
+	// Host, Port, Database and TLSMode locate a sql connection's database (SQL-FR-02).
+	Host     string  `json:"host"`
+	Port     float64 `json:"port"`
+	Database string  `json:"database"`
+	TLSMode  string  `json:"tlsMode"`
+
 	Password     string            `json:"-"`
 	Token        string            `json:"-"`
 	APIKey       string            `json:"-"`
 	SecretConfig map[string]string `json:"-"`
+	// PEM blocks for a sql connection's TLS (SQL-FR-02); the key is a secret.
+	TLSCACert     string `json:"-"`
+	TLSClientCert string `json:"-"`
+	TLSClientKey  string `json:"-"`
 }
 
 // LoadPluginSettings reads the settings Grafana sends with each request.
@@ -45,6 +61,9 @@ func LoadPluginSettings(source backend.DataSourceInstanceSettings) (*PluginSetti
 	s.Password = source.DecryptedSecureJSONData["password"]
 	s.Token = source.DecryptedSecureJSONData["token"]
 	s.APIKey = source.DecryptedSecureJSONData["apiKey"]
+	s.TLSCACert = source.DecryptedSecureJSONData["tlsCACert"]
+	s.TLSClientCert = source.DecryptedSecureJSONData["tlsClientCert"]
+	s.TLSClientKey = source.DecryptedSecureJSONData["tlsClientKey"]
 	s.SecretConfig = map[string]string{}
 	for k, v := range source.DecryptedSecureJSONData {
 		if key, ok := strings.CutPrefix(k, "config."); ok {
