@@ -95,7 +95,7 @@ func TestRegistryServesLastGoodCopy(t *testing.T) {
 
 			m, err := reg.Resolve(ctx, "demo", false)
 			if tc.wantStale {
-				if err != nil || m == nil || m.Queries[0].ID != "users" {
+				if err != nil || m.Manifest == nil || m.Manifest.Queries[0].ID != "users" {
 					t.Fatalf("expected the last good copy, got %v %+v", err, m)
 				}
 				return
@@ -226,7 +226,7 @@ func resolveConcurrently(ctx context.Context, reg *grafanaRegistry, n int) <-cha
 	for range n {
 		go func() {
 			m, err := reg.Resolve(ctx, "demo", false)
-			if err == nil && (m == nil || m.Queries[0].ID != "users") {
+			if err == nil && (m.Manifest == nil || m.Manifest.Queries[0].ID != "users") {
 				err = fmt.Errorf("unexpected manifest %+v", m)
 			}
 			errs <- err
@@ -263,7 +263,7 @@ func TestRegistryConcurrentMissesShareOneRead(t *testing.T) {
 			calls, started, release, ctx := gatedGrafana(t, tc.healthy)
 			reg, now, _ := newTestRegistry(time.Now())
 			if tc.warm {
-				reg.store("demo", cached{m: mustParse(t, testManifest), fetched: *now})
+				reg.store("demo", cached{m: Resolved{Manifest: mustParse(t, testManifest)}, fetched: *now})
 				*now = now.Add(cacheTTL + time.Second)
 			}
 			errs := resolveConcurrently(ctx, reg, callers)

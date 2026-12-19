@@ -48,6 +48,16 @@ connections using a manifest before deleting it, and logs each write. It saves w
 managed service account (`iam` in `src/plugin.json`: `plugins:write` on this app, `datasources:read`).
 Both plugins run the same executable, `gpx_entire`.
 
+Every query result carries the manifest name and the published revision it ran
+(`meta.custom.manifest` and `meta.custom.revision`; drafts have no revision), and the backend logs
+one structured line per query through Grafana's plugin logger: `datasourceUid`, `refId`,
+`manifest`, `revision`, `queryId`, `kind`, `draft`, `status`, `durationMs`, the upstream status,
+size and time, and on failure `errorSource`. Successful queries log at `debug`, failures caused by
+the upstream, the query or the settings at `warn`, and runtime failures at `error`; connection
+creation and shutdown log at `info`. Lines never include parameter values, URLs, bodies,
+credentials or upstream error text. Set `[log] filters = plugin.yesoreyeram-entire-datasource:debug`
+in `grafana.ini` to see successful queries.
+
 Both service accounts need the `externalServiceAccounts` feature toggle and
 `auth.managed_service_accounts_enabled = true` (single-org only). `docker-compose.yaml` sets both.
 

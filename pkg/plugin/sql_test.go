@@ -90,7 +90,7 @@ func TestDatabaseFailureStatus(t *testing.T) {
 func TestMergeMetaKeepsNotices(t *testing.T) {
 	frame := data.NewFrame("q")
 	frame.SetMeta(&data.FrameMeta{Notices: []data.Notice{{Severity: data.NoticeSeverityWarning, Text: "limited"}}})
-	mergeMeta(frame, sqlMeta("demo", false, "SELECT $1"))
+	mergeMeta(frame, sqlMeta(origin{manifest: "demo"}, "SELECT $1"))
 	if frame.Meta.ExecutedQueryString != "SELECT $1" || len(frame.Meta.Notices) != 1 {
 		t.Errorf("meta = %+v, want the statement and the row limit notice", frame.Meta)
 	}
@@ -394,7 +394,7 @@ func TestShapeResult(t *testing.T) {
 func TestMergeMetaKeepsTheFrameType(t *testing.T) {
 	frame := data.NewFrame("q")
 	frame.SetMeta(&data.FrameMeta{Type: data.FrameTypeTimeSeriesWide, TypeVersion: data.FrameTypeVersion{0, 1}})
-	mergeMeta(frame, sqlMeta("demo", false, "SELECT 1"))
+	mergeMeta(frame, sqlMeta(origin{manifest: "demo"}, "SELECT 1"))
 	if frame.Meta.Type != data.FrameTypeTimeSeriesWide || frame.Meta.TypeVersion != (data.FrameTypeVersion{0, 1}) {
 		t.Errorf("meta = %+v, want the wide time series type kept", frame.Meta)
 	}

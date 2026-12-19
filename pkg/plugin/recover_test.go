@@ -18,11 +18,11 @@ import (
 // otherwise, so one query of a request can panic while the others run.
 type panickySource struct{ m *manifest.Manifest }
 
-func (s panickySource) Resolve(_ context.Context, _ string, draft bool) (*manifest.Manifest, error) {
+func (s panickySource) Resolve(_ context.Context, _ string, draft bool) (Resolved, error) {
 	if draft {
 		panic("resolver bug near key k1-secret-value")
 	}
-	return s.m, nil
+	return Resolved{Manifest: s.m}, nil
 }
 
 // Error records panic lines alongside registry warnings.
@@ -31,6 +31,11 @@ func (l *recordingLogger) Error(msg string, args ...any) {
 	defer l.mu.Unlock()
 	l.msgs = append(l.msgs, fmt.Sprint(append([]any{msg}, args...)...))
 }
+
+// Debug and Info discard query and lifecycle lines: these tests look at
+// panics and registry warnings only.
+func (l *recordingLogger) Debug(string, ...any) {}
+func (l *recordingLogger) Info(string, ...any)  {}
 
 func (l *recordingLogger) all() string {
 	l.mu.Lock()
@@ -145,7 +150,7 @@ func TestPanicInHandlersIsReportedNotRaised(t *testing.T) {
 // alwaysPanics panics on every resolution.
 type alwaysPanics struct{}
 
-func (alwaysPanics) Resolve(context.Context, string, bool) (*manifest.Manifest, error) {
+func (alwaysPanics) Resolve(context.Context, string, bool) (Resolved, error) {
 	panic("resolver bug near key k1-secret-value")
 }
 

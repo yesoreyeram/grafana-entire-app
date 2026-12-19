@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,23 +14,17 @@ import (
 // can hold request data, so they go to the server log only (REL-NFR-01).
 const internalErrorMessage = "internal error in the Entire datasource; the Grafana server log has the details"
 
-// errorLogger is the part of the SDK logger the panic handlers need, so tests
-// can record what is logged.
-type errorLogger interface {
-	Error(msg string, args ...any)
-}
-
 // logPanic writes one error line for a recovered panic: where it happened,
 // the connection, the panic value with the connection's secrets redacted, and
 // the stack. Stack frames hold code locations, not argument values.
-func (d *Datasource) logPanic(where string, recovered any, args ...any) {
+func (d *Datasource) logPanic(ctx context.Context, where string, recovered any, args ...any) {
 	fields := append([]any{
 		"handler", where,
 		"datasourceUid", d.uid,
 		"panic", d.redact(fmt.Sprint(recovered)),
 		"stack", string(debug.Stack()),
 	}, args...)
-	d.logger.Error("Recovered from panic", fields...)
+	d.log(ctx).Error("Recovered from panic", fields...)
 }
 
 // panicResponse is the error a query gets when it panicked: a plugin error,

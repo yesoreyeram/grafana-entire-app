@@ -17,11 +17,11 @@ import (
 // staticSource stands in for the registry in tests.
 type staticSource struct{ m *manifest.Manifest }
 
-func (s staticSource) Resolve(_ context.Context, name string, _ bool) (*manifest.Manifest, error) {
+func (s staticSource) Resolve(_ context.Context, name string, _ bool) (Resolved, error) {
 	if _, err := NameFromSettings(name); err != nil {
-		return nil, err
+		return Resolved{}, err
 	}
-	return s.m, nil
+	return Resolved{Manifest: s.m}, nil
 }
 
 const testManifest = `{
@@ -124,6 +124,7 @@ func TestRegistryResolvesLiveManifestAndDraft(t *testing.T) {
 			"demo":{"name":"demo",
 				"current":{"revision":3,"manifest":` + testManifest + `},
 				"draft":{"manifest":{"name":"demo","queries":[{"id":"draftonly","request":{"path":"/x"}}]}}},
+			"legacy":{"versions":[{"version":1,"manifest":{"name":"legacy","queries":[{"id":"q","request":{"path":"/"}}]}},{"version":2,"manifest":{"name":"legacy","queries":[{"id":"q2","request":{"path":"/"}}]}}]},
 			"unpublished":{"name":"unpublished","draft":{"manifest":{"name":"unpublished","queries":[{"id":"q","request":{"path":"/"}}]}}}
 		}}}}`))
 	}))
@@ -137,7 +138,7 @@ func TestRegistryResolvesLiveManifestAndDraft(t *testing.T) {
 	reg.now = func() time.Time { return now }
 
 	m, err := reg.Resolve(ctx, "demo", false)
-	if err != nil || m.Queries[0].ID != "users" {
+	if err != nil || m.Manifest.Queries[0].ID != "users" || m.Revision != 3 {
 		t.Fatalf("resolve current: %v %+v", err, m)
 	}
 	if _, err := reg.Resolve(ctx, "demo@7", false); err != nil || calls != 1 {
@@ -148,8 +149,12 @@ func TestRegistryResolvesLiveManifestAndDraft(t *testing.T) {
 		t.Fatalf("expected a refetch after the TTL, calls=%d err=%v", calls, err)
 	}
 	d, err := reg.Resolve(ctx, "demo", true)
-	if err != nil || d.Queries[0].ID != "draftonly" {
+	if err != nil || d.Manifest.Queries[0].ID != "draftonly" || d.Revision != 0 {
 		t.Fatalf("resolve draft: %v %+v", err, d)
+	}
+	legacy, err := reg.Resolve(ctx, "legacy", false)
+	if err != nil || legacy.Manifest.Queries[0].ID != "q2" || legacy.Revision != 2 {
+		t.Fatalf("resolve legacy versions: %v %+v", err, legacy)
 	}
 	if _, err := reg.Resolve(ctx, "unpublished", false); err == nil || !strings.Contains(err.Error(), "not been published") {
 		t.Fatalf("expected an unpublished error, got %v", err)

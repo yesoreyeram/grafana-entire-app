@@ -49,13 +49,15 @@ func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (i
 	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, uid: s.UID, tracker: connections}
 	ds.err = ds.configure(ctx, s)
 	ds.tracker.add(ds)
+	ds.logConfigured(ctx)
 	return ds, nil
 }
 
 // Datasource is one connection.
 type Datasource struct {
 	uid           string
-	logger        errorLogger
+	logger        runtimeLogger
+	now           func() time.Time // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
 	client        *http.Client
@@ -104,24 +106,24 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 
 // manifest resolves this connection's manifest: the published definition, or the
 // draft when the manifest editor tests unpublished changes.
-func (d *Datasource) manifest(ctx context.Context, draft bool) (*manifest.Manifest, error) {
+func (d *Datasource) manifest(ctx context.Context, draft bool) (Resolved, error) {
 	if d.err != nil {
-		return nil, d.err
+		return Resolved{}, d.err
 	}
 	return d.source.Resolve(ctx, d.settings.Manifest, draft)
 }
 
 // runnable resolves the manifest and checks that this build has a runtime for
 // its kind and, for sql manifests, its driver (MAN-FR-15).
-func (d *Datasource) runnable(ctx context.Context, draft bool) (*manifest.Manifest, error) {
-	m, err := d.manifest(ctx, draft)
+func (d *Datasource) runnable(ctx context.Context, draft bool) (Resolved, error) {
+	r, err := d.manifest(ctx, draft)
 	if err != nil {
-		return nil, err
+		return Resolved{}, err
 	}
-	if err := checkRuntime(m); err != nil {
-		return nil, err
+	if err := checkRuntime(r.Manifest); err != nil {
+		return Resolved{}, err
 	}
-	return m, nil
+	return r, nil
 }
 
 // checkRuntime refuses a manifest whose kind or sql driver has no runtime in
@@ -155,6 +157,7 @@ func (d *Datasource) Dispose() {
 		defer d.sql.mu.Unlock()
 		d.sql.closed = true
 		d.closeSQL()
+		d.log(context.Background()).Info("Connection closed", "datasourceUid", d.uid)
 	})
 }
 
@@ -175,27 +178,36 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 	return response, nil
 }
 
-// safeQuery runs one query and turns a panic into an error for that query
-// only, so the other queries of the request keep their results (REL-NFR-01).
+// safeQuery runs one query, turns a panic into an error for that query only,
+// so the other queries of the request keep their results (REL-NFR-01), and
+// logs the outcome (OBS-FR-01).
 func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res backend.DataResponse) {
+	rec := &queryRecord{refID: q.RefID}
+	started := d.clock()
 	defer func() {
 		if r := recover(); r != nil {
-			d.logPanic("QueryData", r, "refId", q.RefID)
+			d.logPanic(ctx, "QueryData", r, "refId", q.RefID)
 			res = panicResponse()
 		}
+		d.logQuery(ctx, rec, res, d.clock().Sub(started))
 	}()
-	return d.query(ctx, q)
+	return d.query(ctx, q, rec)
 }
 
-func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.DataResponse {
+// query runs one query, noting in rec what the log line reports as it
+// learns it.
+func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord) backend.DataResponse {
 	var qm queryModel
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
-	m, err := d.runnable(ctx, qm.Draft)
+	rec.queryID, rec.draft = qm.QueryID, qm.Draft
+	r, err := d.runnable(ctx, qm.Draft)
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
+	m := r.Manifest
+	rec.manifest, rec.revision, rec.kind = m.Name, r.Revision, m.Kind
 	qt, ok := m.Query(qm.QueryID)
 	if !ok {
 		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
@@ -214,7 +226,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	}
 	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
 	if m.Kind == manifest.KindSQL {
-		return d.sqlQuery(ctx, q, m, qt, v, qm.Draft)
+		return d.sqlQuery(ctx, q, r, qt, v, qm.Draft)
 	}
 
 	req, err := buildRequest(ctx, m, qt.HTTPRequest(), v)
@@ -225,7 +237,8 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 	started := time.Now()
 	res, err := doJSON(d.client, req, d.responseLimit)
 	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
-	meta := ex.meta(m.Name, qm.Draft)
+	rec.upstream = &ex.response
+	meta := ex.meta(origin{manifest: m.Name, revision: r.Revision, draft: qm.Draft})
 	if netguard.IsBlocked(err) {
 		return withMeta(backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
 	}
@@ -282,7 +295,7 @@ func (d *Datasource) redact(s string) string {
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (res *backend.CheckHealthResult, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			d.logPanic("CheckHealth", r)
+			d.logPanic(ctx, "CheckHealth", r)
 			res, err = panicHealthResult(), nil
 		}
 	}()
@@ -292,10 +305,11 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 // checkHealth parses the manifest and, if the manifest declares a health
 // request, sends it; sql connections run SELECT 1.
 func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResult, error) {
-	m, err := d.manifest(ctx, false)
+	r, err := d.manifest(ctx, false)
 	if err != nil {
 		return d.unhealthy(err)
 	}
+	m := r.Manifest
 	if m.Kind == manifest.KindSQL {
 		return d.sqlHealth(ctx, m)
 	}
@@ -330,7 +344,7 @@ func (d *Datasource) unhealthy(err error) (*backend.CheckHealthResult, error) {
 func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			d.logPanic("CallResource", r, "path", req.Path)
+			d.logPanic(ctx, "CallResource", r, "path", req.Path)
 			err = sender.Send(panicResourceResponse())
 		}
 	}()
@@ -343,12 +357,12 @@ func (d *Datasource) callResource(ctx context.Context, req *backend.CallResource
 	if req.Path != "manifest" {
 		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound})
 	}
-	m, err := d.manifest(ctx, req.URL == "manifest?draft=true")
+	r, err := d.manifest(ctx, req.URL == "manifest?draft=true")
 	if err != nil {
 		body, _ := json.Marshal(map[string]string{"message": err.Error()})
 		return sender.Send(&backend.CallResourceResponse{Status: http.StatusBadRequest, Body: body})
 	}
-	body, err := json.Marshal(m)
+	body, err := json.Marshal(r.Manifest)
 	if err != nil {
 		return err
 	}

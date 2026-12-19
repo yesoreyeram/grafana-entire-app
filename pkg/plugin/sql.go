@@ -78,7 +78,8 @@ func (d *Datasource) closeSQL() {
 
 // sqlQuery compiles a sql query's statement for the driver with bound
 // parameters and time macros (SQL-FR-03, SQL-FR-05) and runs it (SQL-FR-06).
-func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, m *manifest.Manifest, qt *manifest.QueryType, v vars, draft bool) backend.DataResponse {
+func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolved, qt *manifest.QueryType, v vars, draft bool) backend.DataResponse {
+	m := r.Manifest
 	v.manifest = m
 	if err := checkRequiredFields(m, v); err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
@@ -87,7 +88,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, m *manif
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
-	meta := sqlMeta(m.Name, draft, stmt.SQL)
+	meta := sqlMeta(origin{manifest: m.Name, revision: r.Revision, draft: draft}, stmt.SQL)
 	db, err := d.sqlDB(m)
 	if err != nil {
 		return withMeta(d.poolFailure(err), q.RefID, meta)
@@ -171,11 +172,8 @@ func (v vars) configValue(key string) any {
 
 // sqlMeta shows the compiled statement, with its placeholders, in the query
 // inspector; bound values are not part of it.
-func sqlMeta(manifestName string, draft bool, sql string) *data.FrameMeta {
-	return &data.FrameMeta{
-		ExecutedQueryString: sql,
-		Custom:              map[string]any{"manifest": manifestName, "draft": draft},
-	}
+func sqlMeta(o origin, sql string) *data.FrameMeta {
+	return &data.FrameMeta{ExecutedQueryString: sql, Custom: o.custom()}
 }
 
 // mergeMeta adds the query's metadata to a frame, keeping its notices (the

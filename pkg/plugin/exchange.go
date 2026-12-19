@@ -139,16 +139,34 @@ func durationMs(d time.Duration) float64 {
 	return float64(d.Microseconds()) / 1000
 }
 
+// origin is the definition a query ran: the manifest name, its published
+// revision (0 for a draft) and whether the draft ran.
+type origin struct {
+	manifest string
+	revision int
+	draft    bool
+}
+
+// custom is the frame's custom metadata that traces a result back to the
+// definition that produced it (AUD-FR-06). The revision is left out for a
+// draft, which has none.
+func (o origin) custom() map[string]any {
+	c := map[string]any{"manifest": o.manifest, "draft": o.draft}
+	if !o.draft && o.revision > 0 {
+		c["revision"] = o.revision
+	}
+	return c
+}
+
 // meta is the frame metadata of a query: the redacted request for the query
-// inspector and, under custom, the request and response summaries for the Test tab.
-func (e exchange) meta(manifestName string, draft bool) *data.FrameMeta {
+// inspector and, under custom, its origin and the request and response
+// summaries for the Test tab.
+func (e exchange) meta(o origin) *data.FrameMeta {
+	custom := o.custom()
+	custom["request"] = e.request
+	custom["response"] = e.response
 	return &data.FrameMeta{
 		ExecutedQueryString: e.request.Method + " " + e.request.URL,
-		Custom: map[string]any{
-			"manifest": manifestName,
-			"draft":    draft,
-			"request":  e.request,
-			"response": e.response,
-		},
+		Custom:              custom,
 	}
 }
