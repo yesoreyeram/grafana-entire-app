@@ -12,8 +12,8 @@
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                  | Priority | Status |
-| ---------- | ---------------------------------------------------------------------------- | -------- | ------ |
-| REL-NFR-01 | No panics escape; a panic in one query returns an error for that query only. | P0       | Todo   |
-| REL-NFR-02 | Graceful shutdown closes HTTP clients and SQL pools.                         | P0       | Todo   |
-| REL-NFR-03 | Backend works with multiple Grafana replicas (stateless apart from caches).  | P0       | Done   |
+| ID         | Requirement                                                                  | Priority | Status     |
+| ---------- | ---------------------------------------------------------------------------- | -------- | ---------- |
+| REL-NFR-01 | No panics escape; a panic in one query returns an error for that query only. | P0       | Done (#48) |
+| REL-NFR-02 | Graceful shutdown closes HTTP clients and SQL pools.                         | P0       | Todo       |
+| REL-NFR-03 | Backend works with multiple Grafana replicas (stateless apart from caches).  | P0       | Done       |

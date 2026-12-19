@@ -45,13 +45,15 @@ var HostPolicy = netguard.Load(os.Getenv)
 // Invalid settings don't fail instance creation: the error is kept and
 // reported by Save & test and by every query, where users can see it.
 func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{source: Registry, client: &http.Client{}}
+	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, uid: s.UID}
 	ds.err = ds.configure(ctx, s)
 	return ds, nil
 }
 
 // Datasource is one connection.
 type Datasource struct {
+	uid           string
+	logger        errorLogger
 	settings      *models.PluginSettings
 	source        ManifestSource
 	client        *http.Client
@@ -154,9 +156,21 @@ type queryModel struct {
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	response := backend.NewQueryDataResponse()
 	for _, q := range req.Queries {
-		response.Responses[q.RefID] = d.query(ctx, q)
+		response.Responses[q.RefID] = d.safeQuery(ctx, q)
 	}
 	return response, nil
+}
+
+// safeQuery runs one query and turns a panic into an error for that query
+// only, so the other queries of the request keep their results (REL-NFR-01).
+func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res backend.DataResponse) {
+	defer func() {
+		if r := recover(); r != nil {
+			d.logPanic("QueryData", r, "refId", q.RefID)
+			res = panicResponse()
+		}
+	}()
+	return d.query(ctx, q)
 }
 
 func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.DataResponse {
@@ -249,9 +263,21 @@ func (d *Datasource) redact(s string) string {
 	return s
 }
 
-// CheckHealth backs "Save & test": it parses the manifest and, if the manifest
-// declares a health request, sends it; sql connections run SELECT 1.
-func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
+// CheckHealth backs "Save & test"; a panic fails the check instead of the
+// call (REL-NFR-01).
+func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (res *backend.CheckHealthResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			d.logPanic("CheckHealth", r)
+			res, err = panicHealthResult(), nil
+		}
+	}()
+	return d.checkHealth(ctx)
+}
+
+// checkHealth parses the manifest and, if the manifest declares a health
+// request, sends it; sql connections run SELECT 1.
+func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResult, error) {
 	m, err := d.manifest(ctx, false)
 	if err != nil {
 		return d.unhealthy(err)
@@ -285,9 +311,21 @@ func (d *Datasource) unhealthy(err error) (*backend.CheckHealthResult, error) {
 	return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: d.redact(err.Error())}, nil
 }
 
-// CallResource serves GET /manifest: the resolved manifest for the query editor,
-// so the browser reads the same version the backend runs.
-func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+// CallResource serves the datasource's resources; a panic answers 500 with a
+// generic message (REL-NFR-01).
+func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			d.logPanic("CallResource", r, "path", req.Path)
+			err = sender.Send(panicResourceResponse())
+		}
+	}()
+	return d.callResource(ctx, req, sender)
+}
+
+// callResource serves GET /manifest: the resolved manifest for the query
+// editor, so the browser reads the same version the backend runs.
+func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	if req.Path != "manifest" {
 		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound})
 	}

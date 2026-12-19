@@ -16,7 +16,7 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
-// recordingLogger captures registry warnings.
+// recordingLogger captures registry warnings and panic errors.
 type recordingLogger struct {
 	mu   sync.Mutex
 	msgs []string
