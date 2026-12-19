@@ -44,7 +44,10 @@ Registry writes (save draft, discard draft, publish, delete) go through the app'
 not straight to the settings API. The backend allows only org admins (who hold `plugins:write` on
 the app), validates the manifest with the same rules connections run it under, checks the entry
 tag the editor read (a stale write gets `409`), records the signed-in user as author, looks up the
-connections using a manifest before deleting it, and logs each write. It saves with the app's own
+connections using a manifest before deleting it, and logs each write as a `Registry write` audit
+line: action, namespace (org), manifest, user, whether the write created the manifest, the
+published revision before and after (`fromRevision`, `toRevision`; `0` for none), and, for a
+forced delete, the UIDs of the connections it left without a manifest (`orphanedConnections`). It saves with the app's own
 managed service account (`iam` in `src/plugin.json`: `plugins:write` on this app, `datasources:read`).
 Both plugins run the same executable, `gpx_entire`.
 

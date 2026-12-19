@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
@@ -22,10 +23,10 @@ var (
 
 // Registry is the write side of the manifest registry.
 type Registry interface {
-	SaveDraft(ctx context.Context, name string, raw json.RawMessage, expected registry.Expected, user string) (*registry.Registry, error)
-	DiscardDraft(ctx context.Context, name string, expected registry.Expected) (*registry.Registry, error)
-	Publish(ctx context.Context, name string, raw json.RawMessage, expected registry.Expected, user string) (*registry.Registry, error)
-	Delete(ctx context.Context, name string, expected registry.Expected, force bool) (*registry.Registry, error)
+	SaveDraft(ctx context.Context, name string, raw json.RawMessage, expected registry.Expected, user string) (*registry.Result, error)
+	DiscardDraft(ctx context.Context, name string, expected registry.Expected) (*registry.Result, error)
+	Publish(ctx context.Context, name string, raw json.RawMessage, expected registry.Expected, user string) (*registry.Result, error)
+	Delete(ctx context.Context, name string, expected registry.Expected, force bool) (*registry.Result, error)
 }
 
 // Logger is the part of the SDK logger the app needs.
@@ -86,22 +87,22 @@ type router struct {
 func newRouter(reg Registry, logger Logger) http.Handler {
 	rt := &router{reg: reg, logger: logger}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /manifests/{name}/draft", rt.write("save-draft", func(ctx context.Context, name string, req writeRequest, user string) (*registry.Registry, error) {
+	mux.HandleFunc("POST /manifests/{name}/draft", rt.write("save-draft", func(ctx context.Context, name string, req writeRequest, user string) (*registry.Result, error) {
 		return reg.SaveDraft(ctx, name, req.Manifest, req.Etag, user)
 	}))
-	mux.HandleFunc("POST /manifests/{name}/discard-draft", rt.write("discard-draft", func(ctx context.Context, name string, req writeRequest, _ string) (*registry.Registry, error) {
+	mux.HandleFunc("POST /manifests/{name}/discard-draft", rt.write("discard-draft", func(ctx context.Context, name string, req writeRequest, _ string) (*registry.Result, error) {
 		return reg.DiscardDraft(ctx, name, req.Etag)
 	}))
-	mux.HandleFunc("POST /manifests/{name}/publish", rt.write("publish", func(ctx context.Context, name string, req writeRequest, user string) (*registry.Registry, error) {
+	mux.HandleFunc("POST /manifests/{name}/publish", rt.write("publish", func(ctx context.Context, name string, req writeRequest, user string) (*registry.Result, error) {
 		return reg.Publish(ctx, name, req.Manifest, req.Etag, user)
 	}))
-	mux.HandleFunc("POST /manifests/{name}/delete", rt.write("delete", func(ctx context.Context, name string, req writeRequest, _ string) (*registry.Registry, error) {
+	mux.HandleFunc("POST /manifests/{name}/delete", rt.write("delete", func(ctx context.Context, name string, req writeRequest, _ string) (*registry.Result, error) {
 		return reg.Delete(ctx, name, req.Etag, req.Force)
 	}))
 	return mux
 }
 
-type writeFunc func(ctx context.Context, name string, req writeRequest, user string) (*registry.Registry, error)
+type writeFunc func(ctx context.Context, name string, req writeRequest, user string) (*registry.Result, error)
 
 // write wraps one registry write: authorization, decoding, the write itself,
 // an audit log line and the response.
@@ -124,10 +125,33 @@ func (rt *router) write(action string, fn writeFunc) http.HandlerFunc {
 			rt.fail(w, action, name, user.Login, err)
 			return
 		}
-		rt.logger.Info("Registry write", "action", action, "namespace", backend.PluginConfigFromContext(r.Context()).Namespace,
-			"manifest", name, "user", user.Login)
-		respond(w, http.StatusOK, updated)
+		rt.logger.Info("Registry write", auditArgs(backend.PluginConfigFromContext(r.Context()).Namespace, action, name, user.Login, updated.Change)...)
+		respond(w, http.StatusOK, updated.Registry)
 	}
+}
+
+// auditArgs are the fields of a registry write's audit log line (AUD-FR-04):
+// who changed which manifest in which org namespace, how, and from and to
+// which published revision. They name connections by UID and never carry
+// manifest or connection contents (AUD-NFR-02).
+func auditArgs(namespace, action, name, login string, change registry.Change) []any {
+	args := []any{
+		"action", action,
+		"namespace", namespace,
+		"manifest", name,
+		"user", login,
+		"created", change.Created,
+		"fromRevision", change.FromRevision,
+		"toRevision", change.ToRevision,
+	}
+	if len(change.Orphaned) > 0 {
+		uids := make([]string, len(change.Orphaned))
+		for i, c := range change.Orphaned {
+			uids[i] = c.UID
+		}
+		args = append(args, "orphanedConnections", strings.Join(uids, ","))
+	}
+	return args
 }
 
 // canEditRegistry is the server-side permission check (REG-NFR-04). The

@@ -53,7 +53,7 @@ func (s *Service) Load(ctx context.Context) (*Registry, error) {
 }
 
 // SaveDraft stores an unpublished edit (REG-FR-02).
-func (s *Service) SaveDraft(ctx context.Context, name string, raw json.RawMessage, expected Expected, user string) (*Registry, error) {
+func (s *Service) SaveDraft(ctx context.Context, name string, raw json.RawMessage, expected Expected, user string) (*Result, error) {
 	m, err := validManifest(name, raw)
 	if err != nil {
 		return nil, err
@@ -69,7 +69,7 @@ func (s *Service) SaveDraft(ctx context.Context, name string, raw json.RawMessag
 }
 
 // DiscardDraft drops the unpublished edit.
-func (s *Service) DiscardDraft(ctx context.Context, name string, expected Expected) (*Registry, error) {
+func (s *Service) DiscardDraft(ctx context.Context, name string, expected Expected) (*Result, error) {
 	return s.update(ctx, name, expected, func(r *Registry) error {
 		if e := r.Manifests[name]; e != nil {
 			e.Draft = nil
@@ -80,7 +80,7 @@ func (s *Service) DiscardDraft(ctx context.Context, name string, expected Expect
 
 // Publish makes the manifest the live definition for every connection; the
 // previous one moves to history (REG-FR-02, REG-FR-05).
-func (s *Service) Publish(ctx context.Context, name string, raw json.RawMessage, expected Expected, user string) (*Registry, error) {
+func (s *Service) Publish(ctx context.Context, name string, raw json.RawMessage, expected Expected, user string) (*Result, error) {
 	m, err := validManifest(name, raw)
 	if err != nil {
 		return nil, err
@@ -105,25 +105,30 @@ func (s *Service) Publish(ctx context.Context, name string, raw json.RawMessage,
 }
 
 // Delete removes a manifest. Unless forced, it is refused while connections
-// use it; they are looked up now, not taken from the caller (REG-FR-06).
-func (s *Service) Delete(ctx context.Context, name string, expected Expected, force bool) (*Registry, error) {
-	if !force {
-		used, err := s.connections.ConnectionsUsing(ctx, name)
-		if err != nil {
-			return nil, err
-		}
-		if len(used) > 0 {
-			return nil, &InUseError{Manifest: name, Connections: used}
-		}
+// use it; they are looked up now, not taken from the caller (REG-FR-06). A
+// forced delete also looks them up, so the audit log can name the
+// connections it leaves without a manifest (AUD-FR-04).
+func (s *Service) Delete(ctx context.Context, name string, expected Expected, force bool) (*Result, error) {
+	used, err := s.connections.ConnectionsUsing(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("listing the connections that use manifest %q: %w", name, err)
 	}
-	return s.update(ctx, name, expected, func(r *Registry) error {
+	if len(used) > 0 && !force {
+		return nil, &InUseError{Manifest: name, Connections: used}
+	}
+	result, err := s.update(ctx, name, expected, func(r *Registry) error {
 		delete(r.Manifests, name)
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	result.Change.Orphaned = used
+	return result, nil
 }
 
 // update is the read-check-modify-write of one entry.
-func (s *Service) update(ctx context.Context, name string, expected Expected, change func(*Registry) error) (*Registry, error) {
+func (s *Service) update(ctx context.Context, name string, expected Expected, change func(*Registry) error) (*Result, error) {
 	if err := checkName(name); err != nil {
 		return nil, err
 	}
@@ -140,11 +145,14 @@ func (s *Service) update(ctx context.Context, name string, expected Expected, ch
 	if err := checkEtag(name, r.Manifests[name], expected); err != nil {
 		return nil, err
 	}
+	before := r.Manifests[name]
+	fromRevision := publishedRevision(before)
 	if err := change(r); err != nil {
 		return nil, err
 	}
-	if e := r.Manifests[name]; e != nil {
-		e.Etag = s.newEtag()
+	after := r.Manifests[name]
+	if after != nil {
+		after.Etag = s.newEtag()
 	}
 	encoded, err := json.Marshal(r)
 	if err != nil {
@@ -154,7 +162,11 @@ func (s *Service) update(ctx context.Context, name string, expected Expected, ch
 	if err := s.store.SaveSettings(ctx, settings); err != nil {
 		return nil, err
 	}
-	return r, nil
+	return &Result{Registry: r, Change: Change{
+		Created:      before == nil && after != nil,
+		FromRevision: fromRevision,
+		ToRevision:   publishedRevision(after),
+	}}, nil
 }
 
 func checkEtag(name string, stored *Entry, expected Expected) error {

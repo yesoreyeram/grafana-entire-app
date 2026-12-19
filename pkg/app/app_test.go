@@ -22,30 +22,32 @@ type fakeRegistry struct {
 	etag     *string
 	user     string
 	force    bool
+	change   registry.Change
 	err      error
 }
 
-func (f *fakeRegistry) record(call, name string, raw json.RawMessage, etag registry.Expected, user string) (*registry.Registry, error) {
+func (f *fakeRegistry) record(call, name string, raw json.RawMessage, etag registry.Expected, user string) (*registry.Result, error) {
 	f.call, f.name, f.manifest, f.etag, f.user = call, name, string(raw), etag, user
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &registry.Registry{Manifests: map[string]*registry.Entry{name: {Name: name, Etag: "new"}}}, nil
+	reg := &registry.Registry{Manifests: map[string]*registry.Entry{name: {Name: name, Etag: "new"}}}
+	return &registry.Result{Registry: reg, Change: f.change}, nil
 }
 
-func (f *fakeRegistry) SaveDraft(_ context.Context, name string, raw json.RawMessage, etag registry.Expected, user string) (*registry.Registry, error) {
+func (f *fakeRegistry) SaveDraft(_ context.Context, name string, raw json.RawMessage, etag registry.Expected, user string) (*registry.Result, error) {
 	return f.record("draft", name, raw, etag, user)
 }
 
-func (f *fakeRegistry) DiscardDraft(_ context.Context, name string, etag registry.Expected) (*registry.Registry, error) {
+func (f *fakeRegistry) DiscardDraft(_ context.Context, name string, etag registry.Expected) (*registry.Result, error) {
 	return f.record("discard", name, nil, etag, "")
 }
 
-func (f *fakeRegistry) Publish(_ context.Context, name string, raw json.RawMessage, etag registry.Expected, user string) (*registry.Registry, error) {
+func (f *fakeRegistry) Publish(_ context.Context, name string, raw json.RawMessage, etag registry.Expected, user string) (*registry.Result, error) {
 	return f.record("publish", name, raw, etag, user)
 }
 
-func (f *fakeRegistry) Delete(_ context.Context, name string, etag registry.Expected, force bool) (*registry.Registry, error) {
+func (f *fakeRegistry) Delete(_ context.Context, name string, etag registry.Expected, force bool) (*registry.Result, error) {
 	f.force = force
 	return f.record("delete", name, nil, etag, "")
 }
@@ -129,6 +131,58 @@ func TestWritesReachTheRegistry(t *testing.T) {
 			}
 			if len(logger.lines) != 1 || !strings.Contains(logger.lines[0], `"namespace","default","manifest","demo","user","alice"`) {
 				t.Fatalf("audit log = %v", logger.lines)
+			}
+			if body["manifests"] == nil || body["Change"] != nil {
+				t.Fatalf("the response must be the registry only, got %v", body)
+			}
+		})
+	}
+}
+
+// The audit line says what a write changed (AUD-FR-04).
+func TestAuditLineRecordsTheChange(t *testing.T) {
+	tests := []struct {
+		name   string
+		path   string
+		body   string
+		change registry.Change
+		want   string
+	}{
+		{
+			name:   "publish creating a manifest",
+			path:   "manifests/demo/publish",
+			body:   `{"etag":null,"manifest":{}}`,
+			change: registry.Change{Created: true, ToRevision: 1},
+			want:   `"action","publish","namespace","default","manifest","demo","user","alice","created",true,"fromRevision",0,"toRevision",1]`,
+		},
+		{
+			name:   "publish of a new revision",
+			path:   "manifests/demo/publish",
+			body:   `{"etag":"t1","manifest":{}}`,
+			change: registry.Change{FromRevision: 3, ToRevision: 4},
+			want:   `"created",false,"fromRevision",3,"toRevision",4]`,
+		},
+		{
+			name: "forced delete names the connections it orphaned",
+			path: "manifests/demo/delete",
+			body: `{"etag":"t1","force":true}`,
+			change: registry.Change{FromRevision: 2, Orphaned: []registry.Connection{
+				{UID: "uid-a", Name: "Prod API"}, {UID: "uid-b", Name: "Staging API"}}},
+			want: `"fromRevision",2,"toRevision",0,"orphanedConnections","uid-a,uid-b"]`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger := &recordingLogger{}
+			status, body := call(t, New(&fakeRegistry{change: tt.change}, logger), "Admin", http.MethodPost, tt.path, tt.body)
+			if status != http.StatusOK {
+				t.Fatalf("status = %d, body = %v", status, body)
+			}
+			if len(logger.lines) != 1 || !strings.HasSuffix(logger.lines[0], tt.want) {
+				t.Fatalf("audit log = %v, want suffix %s", logger.lines, tt.want)
+			}
+			if strings.Contains(logger.lines[0], "Prod API") {
+				t.Fatal("the audit line must name connections by UID only")
 			}
 		})
 	}

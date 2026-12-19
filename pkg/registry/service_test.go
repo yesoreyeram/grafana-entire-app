@@ -159,6 +159,50 @@ func TestServiceWrites(t *testing.T) {
 	})
 }
 
+// Every write reports what it changed, for the audit log (AUD-FR-04).
+func TestServiceWritesReportTheChange(t *testing.T) {
+	ctx := context.Background()
+	raw := json.RawMessage(validManifestJSON)
+	tests := []struct {
+		name     string
+		registry string
+		write    func(*Service) (*Result, error)
+		want     Change
+	}{
+		{"draft creating a manifest", `{}`, func(s *Service) (*Result, error) {
+			return s.SaveDraft(ctx, "demo", raw, nil, "alice")
+		}, Change{Created: true}},
+		{"publish creating a manifest", `{}`, func(s *Service) (*Result, error) {
+			return s.Publish(ctx, "demo", raw, nil, "alice")
+		}, Change{Created: true, ToRevision: 1}},
+		{"draft of a published manifest", publishedDemo, func(s *Service) (*Result, error) {
+			return s.SaveDraft(ctx, "demo", raw, ptr("t1"), "alice")
+		}, Change{FromRevision: 1, ToRevision: 1}},
+		{"publish of the next revision", publishedDemo, func(s *Service) (*Result, error) {
+			return s.Publish(ctx, "demo", raw, ptr("t1"), "alice")
+		}, Change{FromRevision: 1, ToRevision: 2}},
+		{"discard draft", publishedDemo, func(s *Service) (*Result, error) {
+			return s.DiscardDraft(ctx, "demo", ptr("t1"))
+		}, Change{FromRevision: 1, ToRevision: 1}},
+		{"delete of an unused manifest", publishedDemo, func(s *Service) (*Result, error) {
+			return s.Delete(ctx, "demo", ptr("t1"), false)
+		}, Change{FromRevision: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := tt.write(newTestService(newMemStore(t, tt.registry), fakeConnections{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := r.Change
+			if got.Created != tt.want.Created || got.FromRevision != tt.want.FromRevision ||
+				got.ToRevision != tt.want.ToRevision || len(got.Orphaned) != 0 {
+				t.Fatalf("change = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestServiceRefusesInvalidManifests(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {
@@ -174,9 +218,9 @@ func TestServiceRefusesInvalidManifests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			store := newMemStore(t, publishedDemo)
 			svc := newTestService(store, fakeConnections{})
-			for _, write := range []func() (*Registry, error){
-				func() (*Registry, error) { return svc.SaveDraft(ctx, tt.entry, json.RawMessage(tt.manifest), nil, "") },
-				func() (*Registry, error) { return svc.Publish(ctx, tt.entry, json.RawMessage(tt.manifest), nil, "") },
+			for _, write := range []func() (*Result, error){
+				func() (*Result, error) { return svc.SaveDraft(ctx, tt.entry, json.RawMessage(tt.manifest), nil, "") },
+				func() (*Result, error) { return svc.Publish(ctx, tt.entry, json.RawMessage(tt.manifest), nil, "") },
 			} {
 				_, err := write()
 				var invalid *InvalidError
@@ -246,13 +290,27 @@ func TestServiceDelete(t *testing.T) {
 		}
 	})
 
-	t.Run("forced delete", func(t *testing.T) {
+	t.Run("forced delete reports the connections it orphaned", func(t *testing.T) {
 		store := newMemStore(t, publishedDemo)
-		if _, err := newTestService(store, used).Delete(ctx, "demo", ptr("t1"), true); err != nil {
+		r, err := newTestService(store, used).Delete(ctx, "demo", ptr("t1"), true)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := store.registry(t).Manifests["demo"]; ok {
 			t.Fatal("manifest still stored")
+		}
+		want := Change{FromRevision: 1, Orphaned: used.used}
+		if r.Change.Created || r.Change.FromRevision != want.FromRevision || r.Change.ToRevision != 0 ||
+			len(r.Change.Orphaned) != 1 || r.Change.Orphaned[0] != want.Orphaned[0] {
+			t.Fatalf("change = %+v, want %+v", r.Change, want)
+		}
+	})
+
+	t.Run("forced delete needs the connection lookup", func(t *testing.T) {
+		store := newMemStore(t, publishedDemo)
+		_, err := newTestService(store, fakeConnections{err: errors.New("down")}).Delete(ctx, "demo", ptr("t1"), true)
+		if err == nil || !strings.Contains(err.Error(), "down") || store.saves != 0 {
+			t.Fatalf("err = %v, saves = %d", err, store.saves)
 		}
 	})
 
