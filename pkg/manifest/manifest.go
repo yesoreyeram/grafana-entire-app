@@ -199,6 +199,7 @@ func (m *Manifest) validateRules() error {
 		m.validateAuth,
 		m.validateInputs,
 		m.validateReferences,
+		m.validateFrames,
 	}
 	for _, check := range checks {
 		if err := check(); err != nil {

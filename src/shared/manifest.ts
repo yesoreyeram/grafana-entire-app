@@ -424,6 +424,88 @@ export function validateReferences(manifest: Manifest): string | undefined {
   );
 }
 
+const trimPathSpace = (s: string) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+const trimQuotes = (s: string) => s.replace(/^['"]+|['"]+$/g, '');
+
+/** Checks the name after a dot, as parseDotSegment in pkg/manifest/jsonpath.go; returns the error or the rest. */
+function checkDotSegment(path: string, rest: string): { error?: string; rest: string } {
+  const end = rest.search(/[.[]/);
+  const name = end === -1 ? rest : rest.slice(0, end);
+  if (name === '') {
+    return { error: `path ${quote(path)} has an empty name after . (.. is not supported)`, rest: '' };
+  }
+  return { rest: rest.slice(name.length) };
+}
+
+/** Checks ['key'], [n] or [*] after the opening bracket, as parseBracketSegment in pkg/manifest/jsonpath.go. */
+function checkBracketSegment(path: string, rest: string): { error?: string; rest: string } {
+  const end = rest.indexOf(']');
+  if (end === -1) {
+    return { error: `path ${quote(path)} has an unclosed [`, rest: '' };
+  }
+  if (trimQuotes(trimPathSpace(rest.slice(0, end))) === '') {
+    return { error: `path ${quote(path)} has an empty []`, rest: '' };
+  }
+  return { rest: rest.slice(end + 1) };
+}
+
+/**
+ * Checks a JSONPath of the supported subset ($, .key, ['key'], [n] and [*]; empty means $) with the same rules and
+ * messages as CheckPath in pkg/manifest/jsonpath.go (MAN-FR-21).
+ */
+export function checkJsonPath(path: string | undefined): string | undefined {
+  const trimmed = trimPathSpace(path ?? '');
+  if (trimmed === '') {
+    return undefined;
+  }
+  if (!trimmed.startsWith('$')) {
+    return `path ${quote(path ?? '')} must start with $`;
+  }
+  let rest = trimmed.slice(1);
+  while (rest.length > 0) {
+    let step: { error?: string; rest: string };
+    if (rest[0] === '.') {
+      step = checkDotSegment(path ?? '', rest.slice(1));
+    } else if (rest[0] === '[') {
+      step = checkBracketSegment(path ?? '', rest.slice(1));
+    } else {
+      return `path ${quote(path ?? '')}: expected . or [ at ${quote(rest)}`;
+    }
+    if (step.error) {
+      return step.error;
+    }
+    rest = step.rest;
+  }
+  return undefined;
+}
+
+/** A query's frame.rows, then each field's path, as Frame.validate in pkg/manifest/frame_rules.go. */
+function validateFrame(frame: ManifestQuery['frame']): string | undefined {
+  const rowsError = checkJsonPath(frame?.rows);
+  if (rowsError) {
+    return `frame.rows: ${rowsError}`;
+  }
+  const fields = frame?.fields ?? [];
+  for (let i = 0; i < fields.length; i++) {
+    const fieldError = checkJsonPath(fields[i].path);
+    if (fieldError) {
+      return `frame.fields[${i}].path: ${fieldError}`;
+    }
+  }
+  return undefined;
+}
+
+/** Every query's frame paths are valid JSONPath (MAN-FR-21), as validateFrames in pkg/manifest/frame_rules.go. */
+export function validateFrames(manifest: Manifest): string | undefined {
+  for (const q of manifest.queries) {
+    const error = validateFrame(q.frame);
+    if (error) {
+      return `query ${quote(q.id)}: ${error}`;
+    }
+  }
+  return undefined;
+}
+
 /** Whether a param or field value counts as empty for `required` (mirrors stringify in pkg/plugin/runtime.go). */
 export function isEmptyValue(value: unknown): boolean {
   if (value === undefined || value === null) {
@@ -583,7 +665,8 @@ function validateRules(manifest: Manifest): string | undefined {
     validateRequests(manifest) ??
     validateAuth(manifest.auth) ??
     validateInputs(manifest) ??
-    validateReferences(manifest)
+    validateReferences(manifest) ??
+    validateFrames(manifest)
   );
 }
 

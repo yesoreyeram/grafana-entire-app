@@ -279,7 +279,11 @@ query's own params, `${config.key}` for declared connection fields, and `${__fro
 base URL only connection fields; a `static` URL none. A sql query's statement may use the same
 references as an http query. Any other reference is a validation error.
 
-**JSON paths:** `$`, `.key`, `['key']`, `[n]`, `[*]`.
+**JSON paths:** `$`, `.key`, `['key']`, `[n]` (negative counts from the end), `.*` and `[*]`; an
+empty path means `$`. `frame.rows` is evaluated against the response and each `frame.fields[].path`
+against one row. Both are checked when the manifest is validated, so a path that doesn't start with
+`$`, has an unclosed or empty `[]`, or uses recursive descent (`..`) fails at publish, for example
+`query "users": frame.rows: path "data.users" must start with $`.
 
 **Responses:** bodies are parsed as JSON whatever their content type, since many APIs label JSON as
 `text/plain`. A body that isn't JSON fails the query with the host, status and content type, for

@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 import {
+  checkJsonPath,
   compareManifests,
   Manifest,
   parseManifest,
@@ -258,5 +259,23 @@ describe('templateReferences', () => {
       'query "orders": request.path: unknown reference ${missing}: declare it as a param of this query, ' +
         'or use ${config.<key>} of a declared connection field, ${__from}, ${__to}, ${__from:ms} or ${__to:ms}'
     );
+  });
+});
+
+describe('checkJsonPath', () => {
+  it.each(['', ' \t', '$', '$.a.b', '$.*', '$[*]', `$['a b']["c"][0][-1]`, '$[key]'])('accepts %p', (path) => {
+    expect(checkJsonPath(path)).toBeUndefined();
+  });
+
+  it.each([
+    ['a', 'path "a" must start with $'],
+    ['$.', 'path "$." has an empty name after . (.. is not supported)'],
+    ['$..a', 'path "$..a" has an empty name after . (.. is not supported)'],
+    ['$.a[', 'path "$.a[" has an unclosed ['],
+    [`$[ '' ]`, `path "$[ '' ]" has an empty []`],
+    ['$[0]a', 'path "$[0]a": expected . or [ at "a"'],
+    ['$a', 'path "$a": expected . or [ at "a"'],
+  ])('rejects %p', (path, error) => {
+    expect(checkJsonPath(path)).toBe(error);
   });
 });

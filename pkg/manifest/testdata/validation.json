@@ -2403,6 +2403,243 @@
         ]
       },
       "error": "manifest does not match the schema: /driver: must be string"
+    },
+    {
+      "name": "frame paths of the supported subset are valid",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.data.items[*]",
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "$.id"
+                },
+                {
+                  "name": "f1",
+                  "path": "$['weird key']"
+                },
+                {
+                  "name": "f2",
+                  "path": "$.tags[0]"
+                },
+                {
+                  "name": "f3",
+                  "path": "$.tags[-1]"
+                },
+                {
+                  "name": "f4",
+                  "path": ""
+                },
+                {
+                  "name": "f5",
+                  "path": "$"
+                },
+                {
+                  "name": "f6",
+                  "path": "$.*"
+                },
+                {
+                  "name": "f7",
+                  "path": " $.a "
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame.rows must start with $",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "data.items"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"data.items\" must start with $"
+    },
+    {
+      "name": "frame.rows with an unclosed bracket",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items[0"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$.items[0\" has an unclosed ["
+    },
+    {
+      "name": "frame.rows with recursive descent",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$..items"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$..items\" has an empty name after . (.. is not supported)"
+    },
+    {
+      "name": "frame.rows with a trailing dot",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items."
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$.items.\" has an empty name after . (.. is not supported)"
+    },
+    {
+      "name": "frame.rows with empty brackets",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items[ '' ]"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.rows: path \"$.items[ '' ]\" has an empty []"
+    },
+    {
+      "name": "frame field path with text after a bracket",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "$.a"
+                },
+                {
+                  "name": "f1",
+                  "path": "$[0]x"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[1].path: path \"$[0]x\": expected . or [ at \"x\""
+    },
+    {
+      "name": "bracket text that is not a number or * is a key",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "$[?(@.a==\"b\")]"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "frame field path quoted like JSON.stringify",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "a\"\\bé"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].path: path \"a\\\"\\\\bé\" must start with $"
+    },
+    {
+      "name": "frame field path without $ after valid rows",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "rows": "$.items",
+              "fields": [
+                {
+                  "name": "f0",
+                  "path": "id"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].path: path \"id\" must start with $"
     }
   ]
 }
