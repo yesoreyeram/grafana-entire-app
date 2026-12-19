@@ -11,7 +11,7 @@ import (
 // PluginSettings are one datasource instance's settings.
 //
 // jsonData: manifest, authType, username, config ({key: value}), timeout,
-// responseLimitMiB, host, port, database, tlsMode.
+// responseLimitMiB, host, port, database, tlsMode, rowLimit.
 //
 // secureJsonData: password, token, apiKey, "config.<key>" for secret fields,
 // tlsCACert, tlsClientCert, tlsClientKey.
@@ -38,6 +38,9 @@ type PluginSettings struct {
 	Port     float64 `json:"port"`
 	Database string  `json:"database"`
 	TLSMode  string  `json:"tlsMode"`
+	// RowLimitSetting caps the rows a sql query returns; 0 means the default
+	// (SQL-NFR-02). Read it through RowLimit.
+	RowLimitSetting float64 `json:"rowLimit"`
 
 	Password     string            `json:"-"`
 	Token        string            `json:"-"`

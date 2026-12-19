@@ -20,19 +20,19 @@ excluded: it reads files on the Grafana server.
 
 ## Functional requirements
 
-| ID        | Requirement                                                                                                                                                                                                             | Priority | Status                                                                                 |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------- |
-| SQL-FR-01 | Manifest `kind: sql` with `driver` (`postgres`, `mysql`, `mssql`, `clickhouse`).                                                                                                                                        | P0       | Done (#37)                                                                             |
-| SQL-FR-02 | Connection fields: host, port, database, username, password (secret), TLS mode, CA/client cert (secret).                                                                                                                | P0       | Done (`pkg/sqlconn`, validated on Save & test; editor section, #38)                    |
-| SQL-FR-03 | Query templates use **bound parameters** only (`${param}` becomes a driver placeholder); no string interpolation of values.                                                                                             | P0       | Partial (compiler in `pkg/sqltemplate`, #36; runs once the SQL runtime lands)          |
-| SQL-FR-04 | Identifiers (table, column) can only come from a param of type `identifier` validated against an allow-list or the live schema.                                                                                         | P1       | Todo                                                                                   |
-| SQL-FR-05 | Time macros: `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, interval)` per dialect.                                                                                                           | P0       | Partial (all four dialects in `pkg/sqltemplate`, #36; runs once the SQL runtime lands) |
-| SQL-FR-06 | Results become frames with types from column metadata; wide/long time series conversion.                                                                                                                                | P0       | Todo                                                                                   |
-| SQL-FR-07 | Health check runs `SELECT 1` and reports server version.                                                                                                                                                                | P0       | Todo                                                                                   |
-| SQL-FR-08 | Schema browser for the query editor (schemas, tables, columns) via resource calls.                                                                                                                                      | P1       | Todo                                                                                   |
-| SQL-FR-09 | Sample manifests for each driver, provisioned in dev with Docker databases.                                                                                                                                             | P0       | Todo                                                                                   |
-| SQL-FR-10 | `executedQueryString` shows the compiled SQL with its placeholders and the bound values, with the values of secret connection fields redacted.                                                                          | P1       | Todo                                                                                   |
-| SQL-FR-11 | A sql query's statement is compiled for its driver when the manifest is validated, so quoted references, typed driver placeholders and malformed macros fail at publish (both validators), not first when a query runs. | P1       | Todo                                                                                   |
+| ID        | Requirement                                                                                                                                                                                                             | Priority | Status                                                                                                          |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| SQL-FR-01 | Manifest `kind: sql` with `driver` (`postgres`, `mysql`, `mssql`, `clickhouse`).                                                                                                                                        | P0       | Done (#37)                                                                                                      |
+| SQL-FR-02 | Connection fields: host, port, database, username, password (secret), TLS mode, CA/client cert (secret).                                                                                                                | P0       | Done (`pkg/sqlconn`, validated on Save & test; editor section, #38)                                             |
+| SQL-FR-03 | Query templates use **bound parameters** only (`${param}` becomes a driver placeholder); no string interpolation of values.                                                                                             | P0       | Done for postgres (compiler `pkg/sqltemplate` #36, runtime `pkg/sqlrun` #39); other drivers with their runtimes |
+| SQL-FR-04 | Identifiers (table, column) can only come from a param of type `identifier` validated against an allow-list or the live schema.                                                                                         | P1       | Todo                                                                                                            |
+| SQL-FR-05 | Time macros: `$__timeFilter(col)`, `$__timeFrom()`, `$__timeTo()`, `$__timeGroup(col, interval)` per dialect.                                                                                                           | P0       | Done for postgres (#36, #39); other drivers with their runtimes                                                 |
+| SQL-FR-06 | Results become frames with types from column metadata; wide/long time series conversion.                                                                                                                                | P0       | Partial (fields typed from column metadata via `sqlutil.FrameFromRows`, #39; wide/long conversion todo)         |
+| SQL-FR-07 | Health check runs `SELECT 1` and reports server version.                                                                                                                                                                | P0       | Done for postgres (`SHOW server_version`, #39)                                                                  |
+| SQL-FR-08 | Schema browser for the query editor (schemas, tables, columns) via resource calls.                                                                                                                                      | P1       | Todo                                                                                                            |
+| SQL-FR-09 | Sample manifests for each driver, provisioned in dev with Docker databases.                                                                                                                                             | P0       | Todo                                                                                                            |
+| SQL-FR-10 | `executedQueryString` shows the compiled SQL with its placeholders and the bound values, with the values of secret connection fields redacted.                                                                          | P1       | Todo                                                                                                            |
+| SQL-FR-11 | A sql query's statement is compiled for its driver when the manifest is validated, so quoted references, typed driver placeholders and malformed macros fail at publish (both validators), not first when a query runs. | P1       | Todo                                                                                                            |
 
 ## Manifest shape
 
@@ -74,13 +74,37 @@ their configuration from, never from a DSN string a user typed:
   neither). `disable` is for local databases and refuses stored certificates. There is no
   encrypt-without-verify mode.
 
+## Runtime
+
+`pkg/sqlrun` runs a compiled statement for a connection (#39). PostgreSQL runs on pgx
+(`jackc/pgx/v5` through `database/sql`); the other drivers are refused with a message naming the
+supported ones until their runtimes land.
+
+- **Configuration** comes from the validated endpoint only. pgx's defaults from the Grafana server's
+  `PG*` variables, service file and password file are replaced for host, port, database, user,
+  password, TLS, fallbacks, connect hooks and session parameters.
+- **Read-only:** every statement runs in a `READ ONLY` transaction that is rolled back afterwards;
+  PostgreSQL sessions also start with `default_transaction_read_only = on`. A multi-statement string
+  can't switch the mode back, because pgx sends statements with the extended protocol.
+- **Limits:** the connection's `timeout` bounds each statement through the context and, on
+  PostgreSQL, `statement_timeout`; connecting is capped at 10 s. `rowLimit` keeps the first rows and
+  adds a warning notice. A timeout returns status 504 with the limit in the message.
+- **Pools:** one `*sql.DB` per connection, opened on first use, reopened when a new revision changes
+  the driver, closed when Grafana disposes the instance after a settings change.
+- **Host policy:** the driver dials through the same `netguard.Dialer` as http connections, so the
+  allow-list, deny-list and built-in denials (loopback, link-local, metadata) apply to the resolved
+  database address. A refusal is status 403.
+- **Errors:** database and network errors are downstream errors (502), redacted like http errors.
+- **Query inspector:** `executedQueryString` is the compiled SQL with its placeholders; bound values
+  are not shown (SQL-FR-10 adds them, redacted).
+
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                                                                                | Priority | Status |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------ |
-| SQL-NFR-01 | Read-only: queries run in read-only transactions where supported; the docs tell admins to use a read-only database user.                                   | P0       | Todo   |
-| SQL-NFR-02 | Statement timeout (default 30 s) and row limit (default 100 000), configurable per connection.                                                             | P0       | Todo   |
-| SQL-NFR-03 | Connection pools per connection with max open/idle and lifetime limits; pools close when settings change.                                                  | P0       | Todo   |
-| SQL-NFR-04 | Implementation uses `github.com/grafana/sqlds` where it fits, to match Grafana's SQL datasources.                                                          | P1       | Todo   |
-| SQL-NFR-05 | Integration tests against each database in CI with containers.                                                                                             | P0       | Todo   |
-| SQL-NFR-06 | SQL connections dial through the host policy (SEC-FR-01): the resolved database address is checked against the allow-list and deny-list before connecting. | P0       | Todo   |
+| ID         | Requirement                                                                                                                                                | Priority | Status                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQL-NFR-01 | Read-only: queries run in read-only transactions where supported; the docs tell admins to use a read-only database user.                                   | P0       | Done for postgres (read-only transaction always rolled back, read-only session default; README tells admins to use a read-only user, #39)                     |
+| SQL-NFR-02 | Statement timeout (default 30 s) and row limit (default 100 000), configurable per connection.                                                             | P0       | Done (`timeout` 1–120 s default 30, `rowLimit` 1–1 000 000 default 100 000; context deadline plus PostgreSQL `statement_timeout`; editor Limits section, #39) |
+| SQL-NFR-03 | Connection pools per connection with max open/idle and lifetime limits; pools close when settings change.                                                  | P0       | Done (one pool per connection: 10 open, 2 idle, 30 min lifetime, 5 min idle; closed on Dispose and on driver change, #39)                                     |
+| SQL-NFR-04 | Implementation uses `github.com/grafana/sqlds` where it fits, to match Grafana's SQL datasources.                                                          | P1       | Todo                                                                                                                                                          |
+| SQL-NFR-05 | Integration tests against each database in CI with containers.                                                                                             | P0       | Partial (PostgreSQL service container in CI, #39; other databases with their drivers)                                                                         |
+| SQL-NFR-06 | SQL connections dial through the host policy (SEC-FR-01): the resolved database address is checked against the allow-list and deny-list before connecting. | P0       | Done (drivers dial through `netguard.Dialer`, which resolves and checks each address; pgx lookups pass the host through unresolved, #39)                      |

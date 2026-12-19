@@ -131,7 +131,7 @@ editor shows exactly what publishing would report:
   // Format version. Manifests without one are read as version 1 HTTP manifests; a newer
   // version than the plugin knows is refused (upgrade the plugin).
   "schemaVersion": 1,
-  // Runtime: http or sql. Required with schemaVersion. Only http runs today (see SQL manifests).
+  // Runtime: http or sql. Required with schemaVersion. sql runs on PostgreSQL today (see SQL manifests).
   "kind": "http",
   // The name is entered in the Name field when the manifest is created (registry key).
   "description": "optional",
@@ -193,7 +193,7 @@ editor shows exactly what publishing would report:
 }
 ```
 
-**SQL manifests** (`kind: sql`, not runnable yet) describe a database instead of an API. They
+**SQL manifests** (`kind: sql`; PostgreSQL runs today, MySQL, SQL Server and ClickHouse follow) describe a database instead of an API. They
 declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
 `health` belong to http manifests and are refused, as are `driver` and `sql` in an http manifest.
 
@@ -220,8 +220,16 @@ and **Password**. **TLS** verifies the server certificate and host name by defau
 optional custom CA, with an optional client certificate and key; all three PEM blocks are stored
 encrypted in `secureJsonData`. **Disable** sends everything, the password included, unencrypted and
 is meant for local databases; there is no mode that encrypts without verifying. Use a database
-user that can only read. **Save & test** validates these settings on the server; queries run once
-the SQL runtime lands.
+user that can only read. **Save & test** validates these settings on the server, connects through
+the host policy, runs `SELECT 1` and reports the server version. **Limits** set the statement timeout
+(default 30 s, up to 120 s) and the row limit (default 100 000, up to 1 000 000; extra rows are
+dropped with a warning).
+
+Every sql query runs in a read-only transaction that is always rolled back; PostgreSQL sessions
+also default to read-only and stop statements at the timeout server-side. Result columns become
+frame fields typed from the database's column types. The database address is checked against the
+host policy like any URL, so a database on the Grafana host or a private network needs
+`allowed_internal_networks` (see Host policy).
 
 **Limits:** a manifest is at most 256 KiB (UTF-8) and has at most 200 queries.
 

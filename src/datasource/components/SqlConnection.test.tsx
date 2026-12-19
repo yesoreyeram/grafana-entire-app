@@ -124,7 +124,8 @@ describe('ConfigEditor with a sql manifest', () => {
     expect(screen.getByText('Connection fields')).toBeInTheDocument();
     expect(screen.getByText('Schema')).toBeInTheDocument();
     expect(screen.queryByText('Auth type')).not.toBeInTheDocument();
-    expect(screen.queryByText('Limits')).not.toBeInTheDocument();
+    expect(screen.getByText('Row limit')).toBeInTheDocument();
+    expect(screen.queryByText('Response size limit')).not.toBeInTheDocument();
     expect(screen.queryByText('URL')).not.toBeInTheDocument();
   });
 });

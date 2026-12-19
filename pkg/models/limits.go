@@ -14,6 +14,11 @@ const (
 	MaxTimeout = 120 * time.Second
 	// MaxResponseLimitMiB is the largest response, in MiB, a connection may accept; also the default.
 	MaxResponseLimitMiB = 20
+	// DefaultRowLimit is how many rows a sql query returns when the connection
+	// sets no row limit (SQL-NFR-02).
+	DefaultRowLimit = 100_000
+	// MaxRowLimit is the largest row limit a sql connection may set.
+	MaxRowLimit = 1_000_000
 )
 
 // RequestTimeout is how long one upstream request may take: jsonData.timeout
@@ -43,13 +48,29 @@ func (s *PluginSettings) ResponseLimit() (int64, error) {
 	return n << 20, nil
 }
 
+// RowLimit is how many rows a sql query returns at most: jsonData.rowLimit
+// from 1 to 1 000 000; unset means DefaultRowLimit (SQL-NFR-02).
+func (s *PluginSettings) RowLimit() (int64, error) {
+	if s.RowLimitSetting == 0 {
+		return DefaultRowLimit, nil
+	}
+	n, ok := wholeNumberIn(s.RowLimitSetting, 1, MaxRowLimit)
+	if !ok {
+		return 0, fmt.Errorf("row limit must be a whole number of rows from 1 to %d, got %v", MaxRowLimit, s.RowLimitSetting)
+	}
+	return n, nil
+}
+
 // validateLimits checks the tunable limits so a bad value fails Save & test
 // instead of being silently replaced by a default.
 func (s *PluginSettings) validateLimits() error {
 	if _, err := s.RequestTimeout(); err != nil {
 		return err
 	}
-	_, err := s.ResponseLimit()
+	if _, err := s.ResponseLimit(); err != nil {
+		return err
+	}
+	_, err := s.RowLimit()
 	return err
 }
 

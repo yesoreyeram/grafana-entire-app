@@ -38,7 +38,8 @@ const getStyles = (theme: GrafanaTheme2) => ({
  *  2. Connection: the URL (only when the manifest asks for one) and the manifest's connection fields.
  *  3. Authentication: the auth types the manifest allows.
  *  4. Limits: request timeout and response size limit.
- * A sql manifest's connection has a database server, credentials and TLS instead (SQL-FR-02).
+ * A sql manifest's connection has a database server, credentials and TLS instead (SQL-FR-02), and
+ * limits a statement's run time and rows (SQL-NFR-02).
  */
 export function ConfigEditor({ options, onOptionsChange }: Props) {
   const styles = useStyles2(getStyles);
@@ -224,7 +225,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         </FieldSet>
       )}
 
-      {manifest && !sqlDriver && <RequestLimits jsonData={jsonData} onChange={setJsonData} />}
+      {manifest && <RequestLimits jsonData={jsonData} onChange={setJsonData} sql={!!sqlDriver} />}
     </>
   );
 }

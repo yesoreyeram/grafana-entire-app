@@ -18,7 +18,7 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
-	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlconn"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlrun"
 )
 
 var (
@@ -56,6 +56,8 @@ type Datasource struct {
 	source        ManifestSource
 	client        *http.Client
 	responseLimit int64
+	sqlOptions    sqlrun.Options
+	sql           sqlPool
 	err           error
 }
 
@@ -75,6 +77,9 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 		return err
 	}
 	if err := HostPolicy.Err(); err != nil {
+		return err
+	}
+	if d.sqlOptions, err = sqlOptions(settings, timeout, HostPolicy); err != nil {
 		return err
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
@@ -101,8 +106,7 @@ func (d *Datasource) manifest(ctx context.Context, draft bool) (*manifest.Manife
 }
 
 // runnable resolves the manifest and checks that this build has a runtime for
-// its kind (MAN-FR-15). HTTP is the only runtime so far; the SQL runtime arrives
-// with the SQL connector (SQL-FR-*).
+// its kind and, for sql manifests, its driver (MAN-FR-15).
 func (d *Datasource) runnable(ctx context.Context, draft bool) (*manifest.Manifest, error) {
 	m, err := d.manifest(ctx, draft)
 	if err != nil {
@@ -114,16 +118,29 @@ func (d *Datasource) runnable(ctx context.Context, draft bool) (*manifest.Manife
 	return m, nil
 }
 
-// checkRuntime refuses a manifest whose kind has no runtime in this build.
+// checkRuntime refuses a manifest whose kind or sql driver has no runtime in
+// this build.
 func checkRuntime(m *manifest.Manifest) error {
-	if m.Kind != manifest.KindHTTP {
-		return fmt.Errorf("manifest %s is of kind %q, which this version of Entire can't run: only http connections are supported", m.Name, m.Kind)
+	switch {
+	case m.Kind == manifest.KindHTTP:
+		return nil
+	case m.Kind == manifest.KindSQL && sqlrun.Supported(m.Driver):
+		return nil
+	case m.Kind == manifest.KindSQL:
+		return fmt.Errorf("manifest %s uses the %s driver, which this version of Entire can't run yet: supported sql drivers are %s", m.Name, m.Driver, sqlrun.SupportedDrivers())
+	default:
+		return fmt.Errorf("manifest %s is of kind %q, which this version of Entire can't run: use http or sql", m.Name, m.Kind)
 	}
-	return nil
 }
 
-// Dispose is called when settings change and a new instance replaces this one.
-func (d *Datasource) Dispose() { d.client.CloseIdleConnections() }
+// Dispose is called when settings change and a new instance replaces this
+// one: it closes idle HTTP connections and the SQL pool (SQL-NFR-03).
+func (d *Datasource) Dispose() {
+	d.client.CloseIdleConnections()
+	d.sql.mu.Lock()
+	defer d.sql.mu.Unlock()
+	d.closeSQL()
+}
 
 type queryModel struct {
 	QueryID string         `json:"queryId"`
@@ -168,6 +185,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery) backend.Dat
 		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
 	}
 	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
+	if m.Kind == manifest.KindSQL {
+		return d.sqlQuery(ctx, q, m, qt, v, qm.Draft)
+	}
 
 	req, err := buildRequest(ctx, m, qt.HTTPRequest(), v)
 	if err != nil {
@@ -230,14 +250,14 @@ func (d *Datasource) redact(s string) string {
 }
 
 // CheckHealth backs "Save & test": it parses the manifest and, if the manifest
-// declares a health request, sends it.
+// declares a health request, sends it; sql connections run SELECT 1.
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (*backend.CheckHealthResult, error) {
 	m, err := d.manifest(ctx, false)
 	if err != nil {
 		return d.unhealthy(err)
 	}
 	if m.Kind == manifest.KindSQL {
-		return d.sqlHealth(m)
+		return d.sqlHealth(ctx, m)
 	}
 	if err := checkRuntime(m); err != nil {
 		return d.unhealthy(err)
@@ -257,17 +277,6 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil
-}
-
-// sqlHealth validates a sql connection's settings against the manifest's
-// driver on the server (SQL-FR-02), so Save & test points at a wrong host,
-// port or certificate before the SQL runtime connects.
-func (d *Datasource) sqlHealth(m *manifest.Manifest) (*backend.CheckHealthResult, error) {
-	endpoint, err := sqlconn.FromSettings(m.Driver, d.settings)
-	if err != nil {
-		return d.unhealthy(fmt.Errorf("invalid connection settings: %w", err))
-	}
-	return d.unhealthy(fmt.Errorf("connection settings for %s at %s are valid, but %w", m.Driver, endpoint.Address(), checkRuntime(m)))
 }
 
 // unhealthy reports a failed health check. Grafana expects health failures in the

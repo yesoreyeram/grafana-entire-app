@@ -27,6 +27,8 @@ export interface MyDataSourceOptions extends DataSourceJsonData {
   port?: number;
   database?: string;
   tlsMode?: SqlTlsMode;
+  /** Most rows a sql query returns, 1–1 000 000; unset means 100 000 (SQL-NFR-02). */
+  rowLimit?: number;
 }
 
 /** verify-full (the default) checks the server certificate and host name; disable sends plain text. */

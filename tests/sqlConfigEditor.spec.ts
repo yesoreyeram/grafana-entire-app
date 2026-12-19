@@ -50,18 +50,28 @@ test.describe('sql connection settings (SQL-FR-02)', () => {
     await expect(page.getByText(/host must not include a port/)).toBeVisible();
   });
 
-  test('accepts valid settings on Save & test', async ({ createDataSourceConfigPage, page, selectors }) => {
+  test('connects through the host policy on Save & test (SQL-FR-07, SQL-NFR-06)', async ({
+    createDataSourceConfigPage,
+    page,
+    selectors,
+  }) => {
     const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
     await page.getByRole('combobox', { name: 'Follows manifest' }).click();
     await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText(name, { exact: true }).click();
-    await page.getByTestId('entire-sql-host').fill('db.internal');
+
+    // sql connections limit statements and rows (SQL-NFR-02).
+    await expect(page.getByText('Statement timeout', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('entire-config-rowLimit')).toHaveAttribute('placeholder', '100000');
+    await expect(page.getByTestId('entire-config-responseLimitMiB')).toBeHidden();
+
+    // Valid settings get as far as the connection, which the host policy refuses for a
+    // cloud metadata address before anything is sent.
+    await page.getByTestId('entire-sql-host').fill('169.254.169.254');
     await page.getByTestId('entire-sql-database').fill('shop');
     await page.getByTestId('entire-sql-username').fill('reader');
     await page.getByRole('radio', { name: 'Disable' }).check({ force: true });
     await expect(page.getByText('TLS is off')).toBeVisible();
-
-    // Valid settings pass validation; the SQL runtime isn't in this build yet.
     await expect(configPage.saveAndTest()).not.toBeOK();
-    await expect(page.getByText(/connection settings for postgres at db\.internal:5432 are valid/)).toBeVisible();
+    await expect(page.getByText(/blocked by the Entire host policy/)).toBeVisible();
   });
 });

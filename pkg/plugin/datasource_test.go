@@ -264,17 +264,23 @@ func TestQueryErrorsAreRedacted(t *testing.T) {
 }
 
 func TestRuntimeIsSelectedByKind(t *testing.T) {
-	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
-	ds := newDS(t, "http://127.0.0.1:1", map[string]any{}, nil)
+	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"mysql","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
+	ds := newDS(t, "", map[string]any{"host": "db.example.com", "database": "shop", "username": "reader"}, nil)
 	ds.source = staticSource{mustManifest(t, sqlManifest)}
 
-	if res := run(t, ds, `{"queryId":"q"}`); res.Error == nil || !strings.Contains(res.Error.Error(), `kind "sql"`) {
-		t.Fatalf("query: expected an unsupported kind error, got %v", res.Error)
+	want := "uses the mysql driver, which this version of Entire can't run yet: supported sql drivers are postgres"
+	if res := run(t, ds, `{"queryId":"q"}`); res.Error == nil || !strings.Contains(res.Error.Error(), want) {
+		t.Fatalf("query: error = %v, want %q", res.Error, want)
+	}
+	res, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
+	if res.Status != backend.HealthStatusError || !strings.Contains(res.Message, want) {
+		t.Fatalf("health = %+v, want %q", res, want)
 	}
 }
 
 // Save & test validates a sql connection's settings for the manifest's driver
-// on the server (SQL-FR-02), then reports that the runtime isn't available.
+// on the server (SQL-FR-02) and connects through the host policy (SQL-NFR-06)
+// before running SELECT 1.
 func TestSQLHealthValidatesConnectionSettings(t *testing.T) {
 	sqlManifest := `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo","queries":[{"id":"q","sql":"SELECT 1"}]}`
 	tests := []struct {
@@ -284,10 +290,11 @@ func TestSQLHealthValidatesConnectionSettings(t *testing.T) {
 	}{
 		{"missing host", map[string]any{}, []string{"invalid connection settings: host is required"}},
 		{"bad port", map[string]any{"host": "db", "port": 70000, "database": "shop", "username": "r"}, []string{"port must be"}},
+		{"bad row limit", map[string]any{"host": "db", "database": "shop", "username": "r", "rowLimit": -1}, []string{"row limit must be"}},
 		{
-			"valid settings",
-			map[string]any{"host": "db.internal", "database": "shop", "username": "reader", "tlsMode": "disable"},
-			[]string{"postgres at db.internal:5432 are valid", `kind "sql"`},
+			"metadata address refused by the host policy",
+			map[string]any{"host": "169.254.169.254", "database": "shop", "username": "reader", "tlsMode": "disable"},
+			[]string{"blocked by the Entire host policy", "link-local or cloud metadata address"},
 		},
 	}
 	for _, tt := range tests {

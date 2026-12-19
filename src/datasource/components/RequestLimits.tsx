@@ -2,12 +2,14 @@ import React from 'react';
 import { Field, FieldSet, Input } from '@grafana/ui';
 import { MyDataSourceOptions } from '../types';
 
-/** Bounds enforced by the backend (pkg/models/limits.go, HTTP-NFR-01 and HTTP-NFR-02). */
+/** Bounds enforced by the backend (pkg/models/limits.go, HTTP-NFR-01, HTTP-NFR-02 and SQL-NFR-02). */
 export const TIMEOUT_DEFAULT_SECONDS = 30;
 export const TIMEOUT_MAX_SECONDS = 120;
 export const RESPONSE_LIMIT_MAX_MIB = 20;
+export const ROW_LIMIT_DEFAULT = 100_000;
+export const ROW_LIMIT_MAX = 1_000_000;
 
-type LimitKey = 'timeout' | 'responseLimitMiB';
+type LimitKey = 'timeout' | 'responseLimitMiB' | 'rowLimit';
 
 /** Returns why a limit value is invalid, or undefined when it is unset or a whole number in 1..max. */
 export function limitError(value: number | undefined, max: number, unit: string): string | undefined {
@@ -27,10 +29,15 @@ export function parseLimit(text: string): number | undefined {
 interface Props {
   jsonData: MyDataSourceOptions;
   onChange: (patch: Partial<MyDataSourceOptions>) => void;
+  /** sql connections limit statements and rows instead of requests and response sizes. */
+  sql?: boolean;
 }
 
-/** Per-connection request timeout and response size limit. */
-export function RequestLimits({ jsonData, onChange }: Props) {
+/**
+ * Per-connection limits: request timeout and response size limit for http connections, statement
+ * timeout and row limit for sql connections.
+ */
+export function RequestLimits({ jsonData, onChange, sql = false }: Props) {
   const field = (key: LimitKey, label: string, description: string, max: number, unit: string, placeholder: number) => {
     const error = limitError(jsonData[key], max, unit);
     return (
@@ -51,6 +58,29 @@ export function RequestLimits({ jsonData, onChange }: Props) {
       </Field>
     );
   };
+
+  if (sql) {
+    return (
+      <FieldSet label="Limits">
+        {field(
+          'timeout',
+          'Statement timeout',
+          `How long a query may run before the database stops it. Up to ${TIMEOUT_MAX_SECONDS} seconds; empty uses ${TIMEOUT_DEFAULT_SECONDS}.`,
+          TIMEOUT_MAX_SECONDS,
+          'seconds',
+          TIMEOUT_DEFAULT_SECONDS
+        )}
+        {field(
+          'rowLimit',
+          'Row limit',
+          `Rows past the limit are dropped with a warning. Up to ${ROW_LIMIT_MAX.toLocaleString('en-US')}; empty uses ${ROW_LIMIT_DEFAULT.toLocaleString('en-US')}.`,
+          ROW_LIMIT_MAX,
+          'rows',
+          ROW_LIMIT_DEFAULT
+        )}
+      </FieldSet>
+    );
+  }
 
   return (
     <FieldSet label="Limits">

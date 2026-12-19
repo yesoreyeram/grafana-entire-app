@@ -29,13 +29,24 @@ Without mise, run the commands in `mise.toml` directly. Go is 1.27.5 with `grafa
 v0.303. Without mise, `GOTOOLCHAIN=go1.27.5` downloads the toolchain through the Go module proxy.
 Set `PLAYWRIGHT_CHANNEL=chrome` to run e2e with an installed Google Chrome.
 
+SQL integration tests (`pkg/sqlrun`, `pkg/plugin`) run when a test database is configured, and are
+skipped otherwise. CI runs them against a PostgreSQL service container. Locally, start any
+PostgreSQL and set:
+
+```bash
+export ENTIRE_TEST_POSTGRES_HOST=127.0.0.1 ENTIRE_TEST_POSTGRES_PORT=5432 \
+  ENTIRE_TEST_POSTGRES_USER=postgres ENTIRE_TEST_POSTGRES_PASSWORD=... ENTIRE_TEST_POSTGRES_DATABASE=postgres
+mise run test:backend
+```
+
 `tests/layout.light.spec.ts` and `tests/layout.dark.spec.ts` open every page at 1280 px, the
 narrowest supported width, in each theme and fail on horizontal scroll (UI-NFR-02). Add new pages
 to `describeLayout` in `tests/layout.ts`.
 
 ## CI
 
-`.github/workflows/ci.yml`: frontend, backend (race + fuzz), security (pnpm audit, govulncheck,
+`.github/workflows/ci.yml`: frontend, backend (race + fuzz, SQL integration tests against a
+PostgreSQL service container), security (pnpm audit, govulncheck,
 gosec SARIF), build/package/validate, and e2e across supported Grafana versions. `codeql.yml` scans
 Go, TypeScript and workflows. `copilot-setup-steps.yml` prepares the Copilot coding agent.
 

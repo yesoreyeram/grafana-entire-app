@@ -1,0 +1,84 @@
+package sqlrun
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/sqltemplate"
+)
+
+// pgQueryCanceled is PostgreSQL's SQLSTATE for a statement stopped by
+// statement_timeout or a cancel request.
+const pgQueryCanceled = "57014"
+
+// Query runs a statement in a read-only transaction and returns its rows as a
+// frame whose fields are typed from the column metadata (SQL-FR-06). Rows past
+// the row limit are dropped and the frame carries a warning notice.
+func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame, error) {
+	ctx, cancel := d.withTimeout(ctx)
+	defer cancel()
+	var frame *data.Frame
+	err := d.readOnly(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, stmt.SQL, stmt.Args...)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		frame, err = sqlutil.FrameFromRows(rows, d.limits.RowLimit)
+		if err != nil {
+			return fmt.Errorf("reading the results: %w", err)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, d.describe(ctx, err)
+	}
+	return frame, nil
+}
+
+// readOnly runs fn in a read-only transaction (SQL-NFR-01) and always rolls it
+// back, so even a statement that slips past the read-only mode changes nothing.
+func (d *DB) readOnly(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := d.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return fn(tx)
+}
+
+// describe words a failed statement; a timeout says so (SQL-NFR-02).
+func (d *DB) describe(ctx context.Context, err error) error {
+	if IsTimeout(err) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &TimeoutError{Limit: d.limits.Timeout.String(), Err: err}
+	}
+	return err
+}
+
+// TimeoutError is a statement or connection that ran past the connection's timeout.
+type TimeoutError struct {
+	Limit string
+	Err   error
+}
+
+func (e *TimeoutError) Error() string {
+	return fmt.Sprintf("the query ran longer than the connection's timeout of %s: %v", e.Limit, e.Err)
+}
+
+func (e *TimeoutError) Unwrap() error { return e.Err }
+
+// IsTimeout reports whether err is a timeout: the context deadline, a network
+// timeout or a statement canceled by the database's own statement timeout.
+func IsTimeout(err error) bool {
+	var te *TimeoutError
+	if errors.As(err, &te) || errors.Is(err, context.DeadlineExceeded) || pgconn.Timeout(err) {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgQueryCanceled
+}

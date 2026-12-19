@@ -65,11 +65,39 @@ func TestResponseLimit(t *testing.T) {
 	}
 }
 
+func TestRowLimit(t *testing.T) {
+	cases := []struct {
+		name    string
+		rows    float64
+		want    int64
+		wantErr bool
+	}{
+		{"unset uses the default", 0, DefaultRowLimit, false},
+		{"lower limit", 1, 1, false},
+		{"maximum", MaxRowLimit, MaxRowLimit, false},
+		{"above maximum", MaxRowLimit + 1, 0, true},
+		{"negative", -5, 0, true},
+		{"fraction", 10.5, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := (&PluginSettings{RowLimitSetting: c.rows}).RowLimit()
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if got != c.want {
+				t.Errorf("row limit = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
 func TestLoadPluginSettingsRejectsInvalidLimits(t *testing.T) {
 	cases := map[string]string{
 		`{"timeout":600}`:          "timeout must be a whole number of seconds from 1 to 120",
 		`{"responseLimitMiB":100}`: "response limit must be a whole number of MiB from 1 to 20",
 		`{"timeout":"30"}`:         "could not read datasource settings",
+		`{"rowLimit":0.5}`:         "row limit must be a whole number of rows from 1 to 1000000",
 	}
 	for jsonData, want := range cases {
 		t.Run(jsonData, func(t *testing.T) {

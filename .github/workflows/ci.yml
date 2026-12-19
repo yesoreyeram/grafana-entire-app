@@ -41,6 +41,21 @@ jobs:
     name: Backend · vet, golangci-lint, race tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # SQL integration tests (SQL-NFR-05) run against these databases.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: entire
+          POSTGRES_PASSWORD: entire-test
+          POSTGRES_DB: entire
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U entire"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,6 +63,12 @@ jobs:
       - uses: jdx/mise-action@v3
       - run: mise run lint:backend
       - run: mise run test:backend
+        env:
+          ENTIRE_TEST_POSTGRES_HOST: 127.0.0.1
+          ENTIRE_TEST_POSTGRES_PORT: '5432'
+          ENTIRE_TEST_POSTGRES_USER: entire
+          ENTIRE_TEST_POSTGRES_PASSWORD: entire-test
+          ENTIRE_TEST_POSTGRES_DATABASE: entire
       - name: Fuzz parsers
         run: mise run test:fuzz
         env:

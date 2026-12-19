@@ -41,4 +41,17 @@ describe('RequestLimits', () => {
     expect(screen.getByText('Enter a whole number of seconds from 1 to 120')).toBeInTheDocument();
     expect(screen.getByText('Enter a whole number of MiB from 1 to 20')).toBeInTheDocument();
   });
+
+  it('limits statements and rows for sql connections (SQL-NFR-02)', () => {
+    const onChange = jest.fn();
+    render(<RequestLimits jsonData={{ rowLimit: 2_000_000 }} onChange={onChange} sql />);
+    expect(screen.getByText('Statement timeout')).toBeInTheDocument();
+    expect(screen.queryByTestId('entire-config-responseLimitMiB')).not.toBeInTheDocument();
+    const rows = screen.getByTestId('entire-config-rowLimit');
+    expect(rows).toHaveAttribute('placeholder', '100000');
+    expect(screen.getByText('Enter a whole number of rows from 1 to 1000000')).toBeInTheDocument();
+
+    fireEvent.change(rows, { target: { value: '500' } });
+    expect(onChange).toHaveBeenCalledWith({ rowLimit: 500 });
+  });
 });
