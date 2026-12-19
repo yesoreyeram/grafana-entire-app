@@ -25,7 +25,9 @@ test.describe('sql connection settings (SQL-FR-02)', () => {
     await request.post(`${writes}/delete`, { data: { etag, force: true } });
   });
 
-  test('shows the database fields and validates them on Save & test', async ({
+  // Each test saves once: Grafana reuses a connection's backend instance until its settings' updated
+  // time (whole seconds) changes, so a second save within the same second can test the old settings.
+  test('shows the database fields and refuses a host with a port', async ({
     createDataSourceConfigPage,
     page,
     selectors,
@@ -46,11 +48,19 @@ test.describe('sql connection settings (SQL-FR-02)', () => {
     await page.getByTestId('entire-sql-username').fill('reader');
     await expect(configPage.saveAndTest()).not.toBeOK();
     await expect(page.getByText(/host must not include a port/)).toBeVisible();
+  });
 
-    // Valid settings pass validation; the SQL runtime isn't in this build yet.
+  test('accepts valid settings on Save & test', async ({ createDataSourceConfigPage, page, selectors }) => {
+    const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
+    await page.getByRole('combobox', { name: 'Follows manifest' }).click();
+    await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText(name, { exact: true }).click();
     await page.getByTestId('entire-sql-host').fill('db.internal');
+    await page.getByTestId('entire-sql-database').fill('shop');
+    await page.getByTestId('entire-sql-username').fill('reader');
     await page.getByRole('radio', { name: 'Disable' }).check({ force: true });
     await expect(page.getByText('TLS is off')).toBeVisible();
+
+    // Valid settings pass validation; the SQL runtime isn't in this build yet.
     await expect(configPage.saveAndTest()).not.toBeOK();
     await expect(page.getByText(/connection settings for postgres at db\.internal:5432 are valid/)).toBeVisible();
   });
