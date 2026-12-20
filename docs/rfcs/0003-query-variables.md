@@ -311,6 +311,8 @@ interface EntireVariableQuery {
      and `text` as the text, and turns every field into a property, so `${var.text}` and `${var.value}`
      also resolve, to the option's own text and value.
   7. **Rows and budgets, never changing an identity:**
+     - at most **10 000 options** are emitted: the reader's extra row (step 2) only detects truncation,
+       and the frame is cut to 10 000 rows after the rules below, with a notice;
      - rows with an empty text are dropped;
      - a duplicate value keeps the first row (as PostgreSQL), and the notice counts the dropped rows;
      - at most **20 properties** (more is a 400);
@@ -360,7 +362,17 @@ interface EntireVariableQuery {
 A leaf query may declare defaults for variable use:
 
 ```json
-{ "id": "users", "variable": { "text": "name", "value": "id", "properties": ["username", "email"] } }
+{
+  "id": "users",
+  "variable": {
+    "text": "name",
+    "value": "id",
+    "properties": [
+      { "source": "username", "name": "username" },
+      { "source": "email", "name": "email" }
+    ]
+  }
+}
 ```
 
 - Touch points: the canonical schema `src/schemas/manifest.schema.json` and its generated Go copy
@@ -675,3 +687,5 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 47  | Copilot                              | Embedded one- or two-byte secrets were an accepted residual                                                                    | Fail closed: variable queries refused on connections with a secret under 3 bytes (§5.2 step 4)                                                                                         |
 | 48  | Copilot (design)                     | The missing-reference check must resolve `scopedVars` and built-ins                                                            | Resolution order scopedVars → dashboard variables → `__*` built-ins, with tests (§5.4 item 6)                                                                                          |
 | 49  | Copilot (high)                       | `9007199254740993` rounds to exactly 2^53, so a strict "outside ±2^53" rule kept a wrong ID                                    | Drop integral floats whose absolute value is at least 2^53; boundary tests at `2^53 − 1` and `±2^53` (§5.2 step 3)                                                                     |
+| 50  | Copilot                              | The output rules never capped emitted options at 10 000                                                                        | Explicit 10 000-option cap; the extra row only detects truncation (§5.2 step 7)                                                                                                        |
+| 51  | Copilot                              | The hint example used plain strings for properties                                                                             | Example uses `{source, name}` pairs (§5.3)                                                                                                                                             |
