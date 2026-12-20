@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 5)                                                                                                                                                                     |
+| Status         | Draft (revision 6)                                                                                                                                                                     |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                      |
 | Created        | 2026-12-20                                                                                                                                                                             |
 | Area           | security, registry, ui                                                                                                                                                                 |
@@ -366,7 +366,12 @@ registry/ensure-migrated` is an **explicit exception class** in that table, `App
   not run: `ensure-migrated` answers `{migrated: false, blocked: "capacity"}`, readers see an `Alert`
   "Finish the upgrade: publish or discard drafts until they fit" with the list, the health check reports
   it, and the drafts stay where they were (exposed exactly as before the upgrade, R5). Nothing is ever
-  partly migrated. The README's upgrade note gives a pre-upgrade check of the draft total.
+  partly migrated. **While blocked, the registry stays in legacy mode** so readers can actually
+  get under the limit: publish, discard and delete keep working on the inline drafts exactly as today
+  (same RFC 0004 authorization, one settings write each, no envelope involved), each reducing the
+  inline set; **new or growing draft saves are refused** (`409` `migration_blocked`, "Finish the
+  upgrade first: publish or discard drafts until they fit."), so exposure can't grow. After every such
+  write the barrier re-checks and migrates as soon as the remaining drafts fit. The README's upgrade note gives a pre-upgrade check of the draft total.
 - **Later inline drafts** (an envelope exists, but `jsonData` holds drafts again: a mixed-version
   rollout, a downgrade-then-upgrade, a direct write): each inline draft is **added** to the envelope if the envelope has no draft, placeholder or newer
   tombstone for that name; an inline draft whose `updatedAt` is older than a tombstone for that name is
@@ -675,3 +680,4 @@ handled by the add-only merge (§6.7).
 | 51  | Copilot (medium)                     | Provisioning preserving the envelope was measured but not a gate                                                                                          | Phase 0 gate (g) (§12)                                                                                                                                                                                                                         |
 | 52  | Copilot (comment on b8f4a6d, medium) | Provisioning re-applies `jsonData` on the upgrade restart and erases legacy inline drafts before migration                                                | Pre-existing on every restart today (REG-FR-11), not widened; upgrade note to publish or export before restarting a provisioned Grafana; non-provisioned upgrade restart tested (§6.7)                                                         |
 | 53  | Copilot (comment on b8f4a6d, design) | `ensure-migrated` open to viewers and the datasource SA conflicts with RFC 0004's route table                                                             | Explicit `AppAccessNoInput` route class with identity, org and app-access checks, no input, boolean output; RFC 0004 table amendment listed (§6.5, §6.9)                                                                                       |
+| 54  | Codex (P2)                           | Capacity-blocked migration directs users to publish or discard, but those writes go through the envelope store and would fail too                         | While blocked the registry stays in legacy mode: publish, discard and delete work on inline drafts as today, new or growing saves get `409 migration_blocked`, and the barrier migrates once the rest fits (§6.7)                              |
