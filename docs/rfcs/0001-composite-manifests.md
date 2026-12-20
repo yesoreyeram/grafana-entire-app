@@ -1,100 +1,112 @@
-# RFC 0001: Composite manifests — several services in one manifest, and queries that combine them
+# RFC 0001: Composite manifests — several services in one manifest, and pipeline queries that combine them
 
-| Field          | Value                                                            |
-| -------------- | ---------------------------------------------------------------- |
-| Status         | Draft (in review)                                                |
-| Author         | Entire maintainers (drafted by Claude for Sriram)                |
-| Created        | 2026-12-20                                                       |
-| Area           | manifest, registry, http, sql, ui, security                      |
-| Requirements   | [composite.md](../requirements/composite.md) (`CMP-*`, proposed) |
-| Supersedes     | —                                                                |
-| Decision owner | Repository owner                                                 |
+| Field          | Value                                                                                |
+| -------------- | ------------------------------------------------------------------------------------ |
+| Status         | Draft (revision 2, after review)                                                     |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                    |
+| Created        | 2026-12-20                                                                           |
+| Area           | manifest, registry, http, sql, ui, security, observability                           |
+| Requirements   | [composite.md](../requirements/composite.md) (`CMP-*`, all `Proposed (RFC 0001)`)    |
+| Depends on     | SEC-FR-09 (#60), HTTP-FR-07, SCL-FR-03, OBS-FR-03, REL-FR-03 / HTTP-NFR-04 (see §12) |
+| Decision owner | Repository owner                                                                     |
 
 ## 1. Summary
 
-Today a manifest describes **one service**: either an HTTP API (`kind: http`) or a database
-(`kind: sql`), and a connection (a Grafana datasource of type `yesoreyeram-entire-datasource`)
-holds the settings and secrets of that one service.
+Today a manifest describes **one service**, either an HTTP API (`kind: http`) or a database
+(`kind: sql`), and a connection (a datasource of type `yesoreyeram-entire-datasource`) holds that
+one service's settings and secrets.
 
-This RFC proposes **composite manifests**: one manifest declares several named **services**
-(for example two HTTP APIs and a PostgreSQL database that belong to the same product), one
-connection holds the settings and secrets of all of them, and a new kind of query, a
-**pipeline query**, runs steps against those services and **combines** their results
-(union, join, lookup/enrich, aggregate) into one data frame, in the backend.
+This RFC proposes **composite manifests**:
 
-Because the combination happens in the backend datasource, a composite query is a normal Grafana
-query: it works in panels, Explore, **alert rules and recorded queries**, it is governed by the
-datasource's RBAC, and it is logged, traced, counted and audited like any other Entire query.
+- one manifest declares several named **services** (for example two HTTP APIs and a PostgreSQL
+  database that belong to the same product);
+- one connection holds the settings and secrets of all of them, each service isolated from the
+  others;
+- a new kind of query, the **pipeline query**, runs **steps** against those services, passes values
+  from one step into the next as bound data, and **combines** the results (lookup, union, join,
+  select, limit) into one data frame, **in the backend**.
 
-## 2. Motivation
+Because the combination runs in the backend datasource, a pipeline query is an ordinary Grafana
+query: it works in panels, Explore, **alert rules and recorded queries**, is governed by the
+datasource's permissions, and is logged, traced, counted and audited like any Entire query.
 
-Real "datasources" in companies are rarely one API. Typical shapes:
+## 2. Glossary
 
-- A SaaS product whose **REST API** returns tickets, while the **billing API** returns the
-  customer's plan, and an internal **PostgreSQL** table maps customer ids to account owners.
-- A platform team that exposes **inventory in a CMDB** (HTTP) and **usage in ClickHouse** (SQL),
-  and wants "cost per service owner" as one query.
-- An API that needs a **lookup** first: list deployments from one endpoint, then fetch the status
-  of each deployment from another (fan-out), then join with incident data from a third.
+| Term               | Meaning                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- |
+| **Manifest**       | The published, declarative definition in the registry.                                                        |
+| **Service**        | One upstream a manifest talks to: an HTTP API or a SQL database, with its own endpoint, auth, TLS and fields. |
+| **Connection**     | One Grafana datasource instance of Entire; stores settings and secrets for every service of its manifest.     |
+| **Leaf query**     | A query with a `request` (http service) or `sql` (sql service): what every query is today.                    |
+| **Pipeline query** | A query with a `pipeline`: steps plus combine operators. Shown to users like any other query.                 |
+| **Step**           | One run of a leaf query inside a pipeline (or several runs, with fan-out).                                    |
+| **Combine op**     | One operator of the closed set (§5.4) applied to step results.                                                |
+| **Flow**           | A declared movement of values from one service's step output into another service's request.                  |
+| **Budget**         | A hard limit on a pipeline's steps, calls, bytes, rows or time.                                               |
 
-Today users solve this with:
+## 3. Motivation
 
-| Workaround                                                  | Problem                                                                                                     |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Several connections + Grafana's **Mixed** datasource        | Users must know which connection serves which part; the result is several frames, not one.                  |
-| **Transformations** (join by field, merge)                  | Run in the browser: not available to alert rules or recorded queries; every panel repeats the setup.        |
-| **Server-side expressions** (math, reduce, SQL expressions) | Where available, they combine _frames_, but cannot feed one query's output into another query's parameters. |
-| Writing a custom datasource plugin                          | The thing Entire exists to avoid.                                                                           |
+Real "datasources" in companies are rarely one API. For example:
 
-Composite manifests let a manifest author encode the combination **once**, publish it, and give
-every dashboard, alert and Explore user a single query such as "Tickets with plan and owner".
+- a SaaS **support API** returns tickets, a **billing API** returns each customer's plan, and an
+  internal **PostgreSQL** table maps customers to account owners;
+- a platform team keeps **inventory in a CMDB** (HTTP) and **usage in ClickHouse** (SQL), and wants
+  "cost per owner" as one query;
+- one endpoint lists deployments, another returns each deployment's status.
+
+| Today's workaround                                          | Why it falls short                                                                                                                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Several connections + Grafana's **Mixed** datasource        | Users must know which connection serves which part; they get several frames, not one.                                                                         |
+| **Transformations** (join by field, merge)                  | Run in the browser: not available to alert rules or recorded queries; every panel repeats the setup.                                                          |
+| **Server-side expressions** (math, reduce, SQL expressions) | Combine frames of independent queries in the backend, but can't feed one query's output into another's parameters, and every panel or rule repeats the setup. |
+| A custom datasource plugin                                  | What Entire exists to avoid.                                                                                                                                  |
+
+Composite manifests let an author define the combination **once**, review and publish it, and give
+dashboards, alerts and Explore a single query such as "Open tickets with plan and owner".
 
 ### Goals
 
-1. One manifest can declare **2–8 services** of kinds `http` and `sql`, each with its own URL or
-   database endpoint, auth, TLS and connection fields.
-2. One connection stores the settings and secrets of every service; **Save & test** checks each.
-3. **Pipeline queries** run steps against services, pass values from one step into another
-   step's parameters (as bound values, never as code), and combine results with a small, closed
-   set of operators.
-4. Everything is **declarative**: no scripts, no user code, no expression language with loops.
-5. **Backwards compatible**: every published `kind: http` / `kind: sql` manifest and every existing
-   connection keeps working unchanged.
-6. Same guarantees as today: host policy, bound SQL parameters, read-only SQL, redaction, limits,
-   cancellation, error source classification, audit.
+1. A manifest can declare **1–8 services** of kind `http` or `sql`, each with its own endpoint,
+   auth, TLS and connection fields.
+2. One connection stores every service's settings and secrets, isolated per service; **Save & test**
+   checks each.
+3. **Pipeline queries** chain steps, pass values between them as bound data only, and combine the
+   results with a small closed set of operators.
+4. Fully **declarative**: no scripts, no expression language, no user code.
+5. **Backwards compatible**: published v1 manifests and existing connections keep working, unchanged,
+   with no data migration.
+6. Every existing guarantee holds per step: host policy, bound SQL parameters, read-only SQL,
+   redaction, limits, cancellation, error-source classification, audit.
 
-### Non-goals (for this RFC)
+### Non-goals
 
-- Writes to any service (POST that changes state, SQL DML). Pipelines are read-only.
-- A general-purpose query language (JOINs across arbitrary connections typed in a panel).
-- Referencing **other existing connections** (datasource UIDs) from a composite connection.
-  This is considered in §9.2 and deferred: it needs per-user permission checks on every bound
-  datasource that the plugin cannot do safely today.
-- Streaming / live queries.
-- Cross-org composition.
+- Writes to any service (state-changing HTTP calls, SQL DML). Pipelines read only.
+- A general query language over services.
+- Referencing **other existing connections** by datasource UID (§10.2, deferred to a later RFC).
+- Streaming or live queries; cross-org composition.
+- Full outer joins, `aggregate`, `filter` and `sort` in the first release: Grafana SQL expressions
+  over a pipeline query's result cover them until there is evidence of demand (§11, phase 4).
 
-## 3. Use cases
+## 4. Use cases
 
-| #    | Use case                         | Services                                | Pipeline shape                                                             |
-| ---- | -------------------------------- | --------------------------------------- | -------------------------------------------------------------------------- |
-| UC-1 | Tickets with customer plan       | `support` (http), `billing` (http)      | list tickets → **lookup** plan by `customerId` (batched) → one table       |
-| UC-2 | Cost per owner                   | `cmdb` (http), `usage` (sql/clickhouse) | two independent steps → **join** on `service` → **aggregate** sum by owner |
-| UC-3 | Deployments health               | `deploy` (http), `status` (http)        | list deployments → **enrich** each with a status call (bounded fan-out)    |
-| UC-4 | Multi-region API                 | `eu` (http), `us` (http)                | same query on both → **union** with a `region` column                      |
-| UC-5 | Time series with annotations ids | `metrics` (sql/postgres), `meta` (http) | time series from SQL → join labels from HTTP on `host`                     |
-| UC-6 | Alert on combined condition      | any of the above                        | a pipeline query used in an alert rule; the condition reads the result     |
-| UC-7 | Dependent dropdowns (MAN-FR-14)  | `api` (http), `db` (sql)                | a variable query lists teams from SQL; a step uses it in an HTTP path      |
+| #    | Use case                   | Services                                | Pipeline shape                                                                  | Phase |
+| ---- | -------------------------- | --------------------------------------- | ------------------------------------------------------------------------------- | ----- |
+| UC-1 | Tickets with customer plan | `support` (http), `billing` (http)      | list tickets → **lookup** plan by `customerId` (one batched call) → one table   | 2     |
+| UC-2 | Cost per owner             | `cmdb` (http), `usage` (sql/clickhouse) | two independent steps → **join** on `service` → aggregate with a SQL expression | 2     |
+| UC-3 | Deployment health          | `deploy` (http), `status` (http)        | list deployments → **fan-out** one status call each (bounded) → lookup          | 3     |
+| UC-4 | Multi-region API           | `eu` (http), `us` (http)                | same leaf query on both → **union** with a `region` tag column                  | 2     |
+| UC-5 | Series with labels         | `metrics` (sql/postgres), `meta` (http) | series rows from SQL → lookup labels from HTTP on `host` → **timeseries**       | 3     |
+| UC-6 | Alert on combined data     | any of the above                        | a pipeline query in an alert rule; runs in the backend                          | 2     |
 
-UC-6 is the key differentiator against transformations: it only works because the combination
-runs in the backend.
+Dependent dropdowns across services (formerly UC-7) need only `service` on a variable query; they
+move to MAN-FR-14.
 
-## 4. Proposal
+## 5. Proposal
 
-### 4.1 Manifest shape
+### 5.1 Manifest shape and normalisation
 
-A new top-level `services` map. Each service has the same blocks a single-service manifest has
-today (`kind`, `driver`, `url`, `auth`, `connection`, `health`). Queries say which service they
-run against, or declare a pipeline.
+`schemaVersion: 2` adds `services`. A v2 manifest has **either** the v1 top-level single-service
+block (`kind`, `driver`, `url`, `auth`, `connection`, `health`) **or** `services`, never both.
 
 ```jsonc
 {
@@ -113,11 +125,15 @@ run against, or declare a pipeline.
       "kind": "http",
       "label": "Billing API",
       "url": { "type": "input", "placeholder": "https://billing.internal" },
+      "hosts": ["billing.internal", "*.billing.internal"],
       "auth": { "types": ["apiKey"], "apiKey": { "in": "header", "name": "X-Api-Key" } },
-      "connection": { "fields": [{ "key": "region", "type": "select", "options": ["eu", "us"] }] },
     },
-    "crm": { "kind": "sql", "driver": "postgres", "label": "CRM database" },
+    "crm": { "kind": "sql", "driver": "postgres", "label": "CRM database", "hosts": ["crm-db.internal"] },
   },
+  "flows": [
+    { "from": "support", "to": "billing", "fields": ["customerId"], "reason": "Plan of each ticket's customer" },
+    { "from": "support", "to": "crm", "fields": ["customerId"], "reason": "Owner of each ticket's customer" },
+  ],
   "queries": [
     {
       "id": "tickets",
@@ -138,7 +154,8 @@ run against, or declare a pipeline.
     {
       "id": "plans",
       "service": "billing",
-      "params": [{ "key": "ids", "type": "multiselect" }],
+      "internal": true,
+      "params": [{ "key": "ids", "type": "multiselect", "required": true }],
       "request": { "path": "/customers", "query": { "id": "${ids}" } },
       "frame": {
         "rows": "$.data",
@@ -151,8 +168,13 @@ run against, or declare a pipeline.
     {
       "id": "owners",
       "service": "crm",
-      "params": [{ "key": "ids", "type": "multiselect" }],
-      "sql": "SELECT customer_id AS \"customerId\", owner FROM accounts WHERE customer_id IN (${ids})",
+      "internal": true,
+      "params": [{ "key": "ids", "type": "multiselect", "required": true }],
+      "sql": "SELECT customer_id::text AS \"customerId\", owner FROM accounts WHERE customer_id::text IN (${ids})",
+      "columns": [
+        { "name": "customerId", "type": "string" },
+        { "name": "owner", "type": "string" },
+      ],
     },
     {
       "id": "ticketsWithPlanAndOwner",
@@ -165,10 +187,15 @@ run against, or declare a pipeline.
           { "id": "o", "query": "owners", "params": { "ids": "${steps.t.distinct.customerId}" } },
         ],
         "combine": [
-          { "op": "join", "left": "t", "right": "p", "on": [["customerId", "customerId"]], "how": "left" },
-          { "op": "join", "right": "o", "on": [["customerId", "customerId"]], "how": "left" },
+          {
+            "op": "lookup",
+            "left": "t",
+            "right": "p",
+            "on": [{ "left": "customerId", "right": "customerId", "cast": "string" }],
+          },
+          { "op": "lookup", "right": "o", "on": [{ "left": "customerId", "right": "customerId", "cast": "string" }] },
+          { "op": "select", "fields": ["id", "subject", "created", "plan", "owner"] },
         ],
-        "output": { "fields": ["id", "subject", "created", "plan", "owner"] },
       },
     },
   ],
@@ -177,24 +204,29 @@ run against, or declare a pipeline.
 
 Rules:
 
-- **`services` keys** match `^[a-z][a-z0-9-]{0,31}$`, at most **8** services per manifest
-  (CMP-NFR-01). They are immutable once published, like query ids: renaming one is a breaking
-  change (connections store settings under the key).
-- A **leaf query** (`request` or `sql`) names its `service`. A manifest with exactly one service
-  may omit `service` on its queries.
-- A **pipeline query** has `pipeline` and no `service`, `request`, `sql` or `frame`. Its steps
-  reference other queries of the same manifest by id (leaf queries only; no pipelines inside
-  pipelines in v1, so the graph is at most one level deep and trivially acyclic).
-- Leaf queries can be **internal** (`"internal": true`): usable as steps, hidden from the query
-  editor. This keeps the query picker focused on what dashboard users need.
-- `schemaVersion: 2` introduces `services`. **Migration (MAN-FR-16):** a v1 manifest (top-level
-  `kind`, `url`, `auth`, `connection`, `health`) is read as a v2 manifest with one service named
-  `default`; it is never rewritten in storage unless it is edited and republished. The editor
-  keeps showing v1 manifests in their v1 shape until the author adds a second service.
+- **Service keys** match `^[a-z][a-z0-9-]{0,31}$`; at most **8** services. The key `default` is
+  **reserved**: it names the single service of a v1-shaped manifest and is the only key that reads a
+  connection's flat v1 settings.
+- **Normalisation (both validators, MAN-NFR-02):** decoding turns either shape into one internal view,
+  `services` with an accessor `Service(key)`. A v1-shaped manifest (v1, or v2 without `services`)
+  becomes `services.default`. Storage is never rewritten; the editor shows and saves the shape the
+  author wrote. `Compare` (breaking changes) compares normalised views, so converting a v1 manifest to
+  `services` with its service under `default` reports no change.
+- **Leaf queries** name their `service`; with one service it may be omitted. `request` requires an
+  http service, `sql` a sql service. `internal: true` hides a leaf query from the query editor; it stays
+  selectable in the Test tab.
+- **SQL leaf queries used in flows or combine ops declare `columns`** (name and type). They are the
+  query's contract: the validator checks references against them statically, and the runtime refuses
+  results whose columns don't match (SQL-FR-12 still refuses `frame` on sql queries; `columns` is
+  metadata, not a mapping).
+- **Pipeline queries** have `pipeline` and none of `service`, `request`, `sql`, `frame`. Steps refer to
+  leaf queries of the same manifest. Pipelines can't call pipelines (v1), so the step graph is one
+  level deep.
+- **Hosts (`hosts`)**: an optional per-service allow-list of host patterns or CIDRs that the runtime
+  enforces at dial time after DNS, in addition to the admin's host policy (SEC-FR-01). Required for any
+  service that **receives** a flow unless its URL is `static` (§6.2, T3).
 
-### 4.2 Connection settings
-
-One datasource instance holds all services' settings, namespaced by service key:
+### 5.2 Connection settings
 
 ```jsonc
 // jsonData
@@ -202,12 +234,12 @@ One datasource instance holds all services' settings, namespaced by service key:
   "manifest": "support-insights",
   "services": {
     "support": { "authType": "bearer" },
-    "billing": { "url": "https://billing.internal", "authType": "apiKey", "config": { "region": "eu" } },
-    "crm":     { "host": "crm-db.internal", "port": 5432, "database": "crm", "username": "grafana_ro", "tlsMode": "verify-full" }
+    "billing": { "url": "https://billing.internal", "authType": "apiKey" },
+    "crm": { "host": "crm-db.internal", "port": 5432, "database": "crm", "username": "grafana_ro", "tlsMode": "verify-full" }
   },
   "timeoutSeconds": 30
 }
-// secureJsonData (flat keys, Grafana encrypts each value)
+// secureJsonData: flat keys, each value encrypted by Grafana
 {
   "services.support.token": "…",
   "services.billing.apiKey": "…",
@@ -216,340 +248,475 @@ One datasource instance holds all services' settings, namespaced by service key:
 }
 ```
 
-- **v1 connections keep their flat settings**: the `default` service reads today's keys
-  (`url`, `authType`, `apiKey`, `password`, `host`, …). No data migration of connections.
-- Secrets are never shared between services: a bearer token for `support` is never sent to
-  `billing`, even if both are HTTP (CMP-SEC-02). Redaction covers the secrets of every service in
-  every message of the connection (AUTH-NFR-01 extended).
-- Grafana's per-datasource HTTP settings (proxy, TLS via `httpclient`, PDC/secure socks proxy)
-  apply per service: each HTTP service gets its own `http.Client` built from its own TLS block,
-  and each SQL service its own pool (SCL-FR-02 per service).
+- **Lookup rule:** a service reads `jsonData.services[key]` and `secureJsonData["services.<key>.*"]`;
+  for key `default` only, it falls back to today's flat keys. Existing connections need no migration.
+- **Per-service clients:** each http service gets its own `http.Client` built from **its own**
+  namespaced TLS settings (CA, client certificate and key, server name); each sql service its own
+  pool. The SDK's `HTTPClientOptions` reads only flat keys, so it is used for the `default` service
+  only; other services build `httpclient.Options` from their namespaced fields. In a connection with
+  `services`, flat TLS keys are refused rather than silently applied to every service.
+- **Connection-wide settings:** timeout, row limit, response limit and the secure socks proxy (PDC) are
+  per connection; the editor says PDC applies to every service.
+- **Pools:** with more than two sql services, each pool defaults to `maxOpenConns: 2` to bound
+  connections per database across replicas.
+- **Orphaned secrets:** secrets under service keys that the manifest doesn't declare are ignored by
+  the runtime and listed in the config editor with a "Remove" action.
 
-### 4.3 Pipeline semantics
+### 5.3 Pipeline steps
 
-A pipeline is a **DAG of steps** followed by a **linear list of combine operators**.
+- A step is `{ id, query, params, each?, onError?, timeout? }`. `params` are templates over the
+  pipeline's params, the **step's own service's** connection fields, the time range, and step outputs:
+  - `${steps.<id>.distinct.<field>}`: the distinct non-null values of a field, as a multi-value, at
+    most `maxValues` (default 100, hard limit 1 000); more fails the step with a budget error.
+  - `${steps.<id>.first.<field>}`: the first row's value. The validator warns unless the source step's
+    query sorts its result (SQL `ORDER BY`, or an API documented as ordered).
+- **Empty driving set:** when a referenced `distinct` set is empty, the dependent step **does not run**
+  and yields zero rows with the declared schema (no `?id=` request that an API might read as "all").
+- **Fan-out (phase 3):** `each: "<step>.<field>"` runs the step once per distinct value, at most
+  `maxCalls` (default 20, hard limit 100), 4 at a time, and adds the driving value as a column. The
+  editor recommends batching through a multi-value param whenever the API allows it.
+- **Data only:** step outputs reach SQL only as bound parameters (never identifiers), and HTTP only as
+  encoded path segments, query values or JSON body values. They never change scheme, host or port, never
+  fill auth positions, and are refused in headers when they contain control characters.
+- **Draft runs** apply to every step: a draft pipeline runs draft leaf queries.
+- **Leaf results in pipelines** must be exactly one table-shaped frame; `format: time_series` leaf
+  queries are refused as steps (only the final `timeseries` op produces wide series).
+- **Truncation fails:** a step that hits a row or response limit fails the pipeline (a silently
+  truncated join gives wrong results, and wrong alert results), unless the step declares
+  `"onTruncate": "keep"`, which adds a warning notice.
+- **`onError`:** `fail` (default) or `skip` (zero rows with the declared schema, a warning notice
+  naming the step and service, `custom.partial: true`). In **alert and recording rule** evaluation
+  (`FromAlert`), `skip` becomes `fail` unless the step declares `"onErrorInAlerts": "skip"`; the
+  validator warns about `skip`, because alert authors can't see the manifest.
 
-**Steps**
+### 5.4 Combine operators
 
-- `{ id, query, params, onError? }`. `params` values are templates over the pipeline's own
-  params, connection fields of the step's service, the time range, and **step outputs**:
-  - `${steps.<id>.distinct.<field>}` — distinct non-null values of a field, as a multi-value
-    (bounded by `maxValues`, default 100; exceeding it fails the step with a clear error, or,
-    with `"overflow": "batch"`, splits the step into batches; see fan-out).
-  - `${steps.<id>.first.<field>}` — the first row's value (scalar).
-- A step that references another step runs after it; independent steps run **concurrently**,
-  bounded per request (CMP-NFR-03, shares the HTTP-FR-07 limiter).
-- Step outputs flow into parameters **only as data**: into SQL as bound parameters (SQL-FR-03),
-  into HTTP as encoded path segments, query values, header values or JSON body values with the
-  same encoding as user params (SEC-FR-03). They can never change a service's scheme, host or
-  port, and never select a different service.
-- **Fan-out** (`"each": "<field>"` on a step) runs the step once per distinct value, for APIs
-  that have no batch endpoint (UC-3). Bounded: `maxCalls` (default 20, hard limit 100),
-  concurrency 4 per step, deduplicated values, results concatenated with the driving value kept
-  as a column. Prefer batching (`distinct` into a multi-value param) whenever the API allows it;
-  the editor says so.
-- `onError`: `fail` (default; the pipeline fails with the step's error and source) or
-  `skip` (the step is treated as returning zero rows; the result carries a frame notice
-  "step p failed: …" at warning severity, OBS-FR-04).
+A closed set of pure functions over frames, applied in order to the running result (starting from the
+first op's `left`, or the first step). Without `combine` a pipeline returns its last step's frame.
 
-**Combine operators** (closed set; each is a pure function over frames):
+| Op                                           | Meaning                                                                                       | Phase |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------- | ----- |
+| `lookup`                                     | Left join that allows at most one right row per key; duplicate right keys fail.               | 2     |
+| `join`                                       | Hash join, `how`: `inner` or `left`; many-to-many allowed within the row budget.              | 2     |
+| `union`                                      | Stack rows of several steps; columns aligned by name; optional `tag` column with the step id. | 2     |
+| `select`                                     | Pick, rename and order fields.                                                                | 2     |
+| `limit`                                      | Keep the first N rows (default: the connection's row limit).                                  | 2     |
+| `timeseries`                                 | Long → wide conversion with labels, as sql `format: time_series` (SQL-FR-06); always last.    | 3     |
+| `join` `full`, `filter`, `aggregate`, `sort` | Deferred; use a Grafana SQL expression over the pipeline query meanwhile.                     | 4     |
 
-| Op               | Meaning                                                                                            | Notes                                                                                                               |
-| ---------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `union`          | Rows of several steps stacked; columns aligned by name; optional `tag` column with the step id     | Type conflicts on a column fail validation when the types are declared, else at runtime with a clear message        |
-| `join`           | Hash join on one or more key pairs; `how`: `inner`, `left`, `full`                                 | Keys compared after normalisation (§4.4); many-to-many bounded by `maxRows`; name clashes get the step id as prefix |
-| `lookup`         | Left join that requires at most one match per key (dimension enrichment)                           | Duplicate keys on the right → error (or `first` when declared)                                                      |
-| `filter`         | Keep rows where `field` `op` value; ops `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `is null` | Values are literals or params; no expressions                                                                       |
-| `aggregate`      | Group by fields; `count`, `sum`, `avg`, `min`, `max`, `first`, `last`                              | Mirrors Grafana's group-by transformation semantics                                                                 |
-| `select`         | Pick, rename and order output fields                                                               | `output.fields` is shorthand for a final `select`                                                                   |
-| `sort` / `limit` | Order by fields; cap rows                                                                          | Applied last; `limit` defaults to the connection's row limit                                                        |
-| `timeseries`     | Long → wide conversion, as sql `format: time_series` (SQL-FR-06)                                   | Lets a pipeline feed time series panels and alert rules                                                             |
+**Semantics** (each row of these tables is a golden test):
 
-The first combine operator starts from its `left` (or the first step when omitted); each next
-operator applies to the running result. Without `combine`, a pipeline returns the **last** step's
-frame (useful for pure lookup chains).
+| Topic           | Rule                                                                                                                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Key cast        | Each key pair declares `cast`: `string`, `number` or `time`. HTTP fields are often strings and SQL columns int64, so the cast is explicit, never guessed.                                                                                        |
+| `string` cast   | Numbers format as shortest decimal (`123`, `1.5`); times as RFC 3339 UTC with ms; booleans `true`/`false`; comparison exact, `caseInsensitive: true` folds Unicode case.                                                                         |
+| `number` cast   | int64 compared exactly; float64 compared by value; int64 beyond ±2^53 compared as int64 when both sides are int64, else refused (precision); NaN never matches; strings parse or the row fails the cast (error, with the count of failing rows). |
+| `time` cast     | Normalised to UTC, truncated to milliseconds.                                                                                                                                                                                                    |
+| Nulls           | Null keys never match (SQL semantics).                                                                                                                                                                                                           |
+| Name collisions | Non-key fields that exist on both sides are renamed to `<step>.<field>` deterministically; the key column appears once; `select` refers to the renamed names.                                                                                    |
+| Union types     | Widening: int64 + float64 → float64; any type + null → nullable; string with number, time or bool → error naming the column and steps. Missing columns become null.                                                                              |
+| Order           | Output order is the left input's order, then right rows in input order (stable). Determinism: identical step results give byte-identical frames regardless of which step finished first.                                                         |
+| Frame meta      | `executedQueryString` is the redacted plan (≤ 4 KiB); `custom.steps[]` per step: id, service, outcome, rows, durationMs, calls; notices concatenated (≤ 20).                                                                                     |
 
-### 4.4 Types and keys
-
-- Keys are compared by **normalised value**: numbers by numeric value (`1` = `1.0` = `"1"` only
-  when the field is declared `number`), strings exactly (case-sensitive unless
-  `"caseInsensitive": true` on the join), times by instant. Nulls never match (SQL semantics).
-- Column types come from each step's frame (declared `frame.fields` types for HTTP, column
-  metadata for SQL). The validator checks declared types of join keys are compatible; the runtime
-  checks the rest.
-- Time joins (UC-5) on exact instants are allowed; tolerance/bucketed time joins are a follow-up
-  (CMP-FR-12, P2).
-
-### 4.5 Execution model (backend)
+### 5.5 Execution model
 
 ```
-QueryData ──▶ resolve manifest (registry cache) ──▶ plan (validate params, build DAG)
-          ──▶ run steps (bounded concurrency, shared deadline, ctx cancellation REL-FR-05)
-                 ├─ http step → existing HTTP runtime for that service (host policy, limits)
-                 └─ sql step  → existing SQL runtime for that service (bound params, read-only)
-          ──▶ combine (in-memory, bounded) ──▶ one data frame (+ notices, + executed plan in meta)
+QueryData ─▶ resolve manifest (registry cache) ─▶ plan: validate params, check flows, build DAG
+          ─▶ run steps: concurrent where independent, bounded, shared deadline, cancellation causes
+                 ├─ http step ─▶ serviceRuntime(http) for that service: host policy, hosts, limits
+                 └─ sql step  ─▶ serviceRuntime(sql)  for that service: bound params, read-only
+          ─▶ combine (in memory, bounded) ─▶ one frame + notices + plan in meta
 ```
 
-- **No new runtimes**: steps call the existing `http` and `sql` runtimes through a
-  `serviceRuntime` interface (`Run(ctx, query, vars) (*data.Frame, exchange, error)`), so every
-  existing protection applies per step, and tests can inject fakes (TST-NFR-02).
-- **Budgets** (all per pipeline query, configurable lower per connection):
-  - steps ≤ 10; calls including fan-out ≤ 100; concurrency ≤ 4;
-  - rows per step ≤ the connection's row limit (default 100 000, SQL-NFR-02);
-  - rows after any join ≤ `maxRows` (default 100 000) — the join stops early with an error,
-    it never allocates the full cross product;
-  - total wall time ≤ the connection timeout (HTTP-NFR-01); each step gets the remaining budget.
-- **Memory**: hash join builds on the smaller side; frames are columnar; the bound is
-  (sum of step frames) + (output) ≤ 3 × the sum of step response sizes (SCL-NFR-02).
-- **Determinism**: given the same step results the combine output is identical (stable sort,
-  insertion-ordered hash maps), which makes golden tests and alert evaluation stable.
-- **Error source (REL-FR-01)**: a step's failure keeps its source; a combine failure caused by
-  data shape (type clash, duplicate lookup keys, row limit) is `downstream`; an engine bug is
-  `plugin`.
-- **Caching**: none in v1 beyond today's registry cache; per-step response caching is SCL-FR-04.
+- **Refactor first (phase 1, no behaviour change):** extract today's inline HTTP path
+  (`Datasource.query`) and SQL path (`sqlQuery`) into `serviceRuntime.Run(ctx, query, vars, draft)
+(stepResult{Frame, Exchange}, error)` where the error carries its source, and keep per-service state
+  (`settings`, client or pool, secrets) in a map keyed by service. Single-service queries then run
+  through the same interface, and tests inject fake runtimes (TST-NFR-02).
+- **Flow enforcement at runtime:** the planner refuses any step whose references aren't covered by a
+  declared flow, even if the manifest reached the registry without the app's validation (the
+  registry lives in app settings, which `plugins:write` holders can write directly).
+- **Budgets** per pipeline query (defaults; a connection can lower them):
 
-### 4.6 Validation
+| Budget                      | Default                                   | Hard limit                 |
+| --------------------------- | ----------------------------------------- | -------------------------- |
+| Steps                       | 10                                        | 10                         |
+| Calls (fan-out and retries) | 20                                        | 100                        |
+| Concurrency                 | 4                                         | 4                          |
+| `distinct` values           | 100                                       | 1 000                      |
+| Upstream bytes (all steps)  | 64 MiB                                    | 64 MiB                     |
+| Rows per step               | 50 000                                    | the connection's row limit |
+| Rows after each combine op  | 100 000                                   | 100 000                    |
+| Estimated working set       | 128 MiB                                   | 256 MiB                    |
+| Wall time                   | min(connection timeout, request deadline) | —                          |
 
-Both validators (Go and TypeScript, MAN-NFR-02, identical messages) check:
+The working set is estimated incrementally (field length × element size, plus string bytes) while
+steps decode and joins build; crossing it fails with `budget=memory`. A join stops as soon as its
+output would exceed the row budget; it never builds the full product. Concurrency also counts against
+the per-connection limiter (SCL-FR-03), so many pipelines can't multiply load.
 
-- services: keys, count, kind-specific rules reused from today per service;
-- queries: exactly one of `request`, `sql`, `pipeline`; `service` exists and kind matches
-  (`request` ↔ http, `sql` ↔ sql);
-- pipelines: step ids unique; `query` refers to a leaf query; step references only to earlier
-  steps (DAG, no cycles); every `${steps.x.*}` reference names a step and a field the step's query
-  declares (when declared); combine operators reference known steps and fields; budgets within hard
-  limits; required params of each step's query satisfied;
-- data-flow declarations (§5.2) are present for every cross-service flow.
+- **Time:** a step may declare `timeout` (≤ the remaining budget). A step isn't started when less than
+  500 ms of the budget remains: it fails with "budget exhausted before step p" (504, downstream).
+  Timeout messages name the budget that fired, not the connection timeout.
+- **Cancellation (REL-FR-05):** steps run in an errgroup with `context.WithCancelCause`; causes are
+  `callerCancelled` (answer 499, as today), `siblingFailed` (other steps reported as `aborted`, not as
+  failures) and `budgetExhausted` (504). `skip` steps never cancel siblings. Fan-out cancels remaining
+  calls.
+- **Retries (when HTTP-NFR-04 lands):** count against `calls` and the deadline; at most 10 % of a
+  pipeline's calls may be retries; fan-out calls retry only on 429/503 with `Retry-After`.
+- **Error source and status (REL-FR-01):** `plugin` if any non-skipped step or the engine failed with
+  a plugin error, else `downstream`. Status: plugin → 503, budget time → 504, caller cancel → 499, data
+  shape (cast failure, duplicate lookup key, union type clash, budget) → 400. The message names the first
+  failed step **in plan order** (deterministic) and lists the others by id.
+- **No caching** beyond today's registry cache; per-step caching is SCL-FR-04.
 
-### 4.7 Breaking change detection (REG-FR-04)
+### 5.6 Validation
 
-Added rules: removing or renaming a service; changing a service's kind or driver; adding a
-required connection field to a service; removing a query used as a step by a published pipeline;
-changing a pipeline's output fields (removed/renamed/retyped). Adding a service is **breaking**
-for existing connections only when the new service has no usable defaults (connections must be
-updated before queries that use it can run): the publish dialog lists affected connections.
+Both validators, identical messages, every error with its JSON pointer (MAN-FR-11):
 
-## 5. Security considerations
+- shape: v1 block xor `services`; keys, count, reserved `default`; per-service kind rules reused;
+- queries: exactly one of `request`, `sql`, `pipeline`; `service` exists and matches the kind;
+  sql leaf queries used by pipelines declare `columns`;
+- pipelines: unique step ids; steps refer to leaf queries; references only to earlier steps (acyclic);
+  each `${steps.x.*}` and `each` names a step and a field its query declares (`frame.fields` or
+  `columns`); required params of each step's query are provided; combine ops refer to known steps and
+  fields; budgets within hard limits; `timeseries` only last;
+- flows: every cross-service reference (`distinct`, `first`, `each`) is covered by a flow whose
+  `fields` include the field; every flow's receiver is `static` or declares `hosts`, unless it opts out
+  with `acceptsFlowsFromInputUrl: true` (warning);
+- warnings (shown, not blocking): `skip` steps, `first` without ordering, `acceptsFlowsFromInputUrl`.
 
-The security model of Entire today: manifest authors (`plugins:write`, org admins) are trusted to
-describe services; connection editors (datasource write) supply endpoints and secrets; query users
-(datasource query) can only pick declared queries and fill params. Composite manifests keep these
-roles and add the following.
+### 5.7 Breaking changes (REG-FR-04)
 
-### 5.1 Threats and mitigations
+Breaking: removing a service or changing its kind or driver; re-adding a removed service key; adding a
+required connection field to a service; removing or changing a leaf query used as a step; removing,
+renaming or retyping a pipeline's output field; narrowing a service's `hosts`.
 
-| #   | Threat                                                                                                                                           | Mitigation                                                                                                                                                                                                             | Req        |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
-| T1  | **Cross-service exfiltration**: data read from an internal database is sent as a parameter to an external HTTP service.                          | Flows between services must be **declared** in the manifest (`flows`, §5.2), are shown in the editor and the publish review, and are part of breaking-change detection; undeclared flows fail validation.              | CMP-SEC-01 |
-| T2  | **Secret confusion**: a credential of service A sent to service B.                                                                               | Secrets are namespaced per service; each service has its own client; auth is applied by the service's runtime only; redirects to another host drop auth (SEC-FR-07).                                                   | CMP-SEC-02 |
-| T3  | **Confused deputy via connection URL**: a connection editor points an `input`-URL service at an attacker host to receive another service's data. | Host policy (SEC-FR-01) per service; services that **receive** declared flows must use `static` or `template` URLs unless the manifest opts in with `"acceptsFlowsFromInputUrl": true`, shown as a warning.            | CMP-SEC-03 |
-| T4  | **SSRF via step output**: a value read from one API used to build the path/host of another request.                                              | Step outputs are data only: they can't change scheme, host or port (SEC-FR-03); path segments are encoded; host policy is re-checked after DNS on every request.                                                       | CMP-SEC-04 |
-| T5  | **SQL injection via step output** (an HTTP response feeding a SQL step).                                                                         | Step outputs bind as parameters only (SQL-FR-03); identifiers can't come from step outputs (SQL-FR-04 identifier params excluded from flows).                                                                          | CMP-SEC-05 |
-| T6  | **Resource exhaustion**: fan-out, many-to-many joins, huge unions.                                                                               | Hard budgets (§4.5) enforced before and during execution; join stops early; fan-out deduplicated and capped; per-connection concurrency (SCL-FR-03).                                                                   | CMP-SEC-06 |
-| T7  | **Amplification against an upstream** (one dashboard refresh → 100 calls).                                                                       | Fan-out cap, concurrency cap, cancellation (REL-FR-05), and the metric `entire_pipeline_calls_total` so admins see it; future per-service rate limit (CMP-FR-14, P2).                                                  | CMP-SEC-06 |
-| T8  | **Broader blast radius of one connection**: query access to one datasource now reads several systems.                                            | Documented as the explicit trade-off: one connection = one RBAC unit. Admins who need separate permissions keep separate connections (or wait for §9.2). The config editor lists every service the connection reaches. | CMP-SEC-07 |
-| T9  | **Leaking data in errors and inspectors** across services.                                                                                       | Every message redacted with the secrets of all services; Test tab trace shows per-step request summaries with the same redaction as today (UI-FR-06, OBS-FR-05).                                                       | CMP-SEC-02 |
-| T10 | **Manifest tampering** to add a flow silently.                                                                                                   | Registry writes are server-validated and audited (REG-FR-08, AUD-*); the publish summary lists added/changed flows as a separate, highlighted section.                                                                 | CMP-SEC-01 |
+Not breaking, but listed in the publish dialog: **adding a service** (queries that use it fail on
+connections without its settings, with "configure Billing API on this connection"); adding or
+widening a flow (shown under **Data flow changes**, highlighted); changing the SQL or `frame` of a
+query that is the source of a flow (also under Data flow changes, because an alias can change what a
+flow carries).
 
-### 5.2 Declared data flows
+### 5.8 Feature flag
 
-```jsonc
-"flows": [
-  { "from": "support", "to": "billing", "fields": ["customerId"], "reason": "Look up the plan of each ticket's customer" },
-  { "from": "support", "to": "crm",     "fields": ["customerId"] }
-]
-```
+`features.compositeManifests` in the app settings: `off` (default), `services`, `pipelines`. It gates
+**publishing** only, checked by the server-side publish (not only the UI). The runtime always executes
+what is published, so turning the flag off never breaks a published manifest. Replicas must be upgraded
+before the flag is turned on, because an older replica refuses `schemaVersion: 2` (documented in the
+upgrade notes).
 
-- A step whose params reference `steps.x` where `x` ran on service A and the step runs on
-  service B requires a flow `A → B` listing the referenced fields. Flows within one service need
-  no declaration.
-- The editor renders flows as a small diagram (service boxes, arrows labelled with fields) in the
-  Preview tab; the publish dialog lists new or widened flows under "Data flow changes".
-- Flows are **audit records**: AUD-FR-01 change summaries include them.
+## 6. Security considerations
 
-### 5.3 Secrets and least privilege
+Roles stay as today: **manifest authors** (`plugins:write`, org admins) describe services and flows;
+**connection editors** (`datasources:write`) supply endpoints and secrets; **query users**
+(`datasources:query`) pick declared queries and fill params. Composite manifests add the threats below.
 
-- Each SQL service still runs read-only transactions and should use a read-only database user;
-  Save & test warns per service where a write check exists (SQL-NFR-08/09).
-- Each service declares only the auth types it needs (MAN-FR-18 per service).
-- No new permissions for the app or the datasource; no access to other datasources' secrets.
+### 6.1 Prerequisite: drafts are for registry editors only
 
-## 6. UX
+Any user who can query a connection can today send `"draft": true` and run the unpublished draft
+(SEC-FR-09, #60). With composite manifests a draft could add services, flows and fan-out that the publish
+review never saw. **SEC-FR-09 must ship before phase 1**: drafts run only for org admins, never without a
+user, never from alerting.
 
-### 6.1 Manifest editor
+### 6.2 Threats and mitigations
 
-- **Definition tab**: JSON editor stays the source of truth; the schema adds `services`,
-  `service`, `pipeline`, `flows` with autocomplete and inline errors at their JSON pointer.
-- **Preview tab** (rendered from the manifest):
-  - **Services** section: one card per service (kind/driver badge, URL mode, auth types, fields).
-  - **Data flow** diagram: services as nodes, declared flows as labelled arrows.
-  - **Pipelines**: per pipeline a step graph (steps → combine chain → output fields).
-- **Test tab**: running a pipeline shows a **trace**: one row per step (service, query, status,
-  rows, duration, redacted request summary, expandable sample rows), then each combine step with
-  its row count, then the result table. This is the main debugging tool for authors.
-- **Connections tab**: per connection, which services are configured and healthy.
-- Form-based editor (UI-FR-05) gets a "Services" list and a "Pipeline builder" later (P2); the
-  JSON editor is enough for v1 authors, who are admins.
+| #   | Threat                                                                                                                               | Mitigation                                                                                                                                                                                                                                                                                      | Req                    |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| T1  | **Cross-service exfiltration**: internal data sent to another service.                                                               | Declared flows (§6.3), validated statically and enforced by the planner at runtime; shown in the Preview and publish review; recorded in the audit summary.                                                                                                                                     | CMP-SEC-01             |
+| T2  | **Secret confusion**: service A's credential sent to service B.                                                                      | Secrets namespaced per service; auth applied by the service's own runtime; cross-host redirects drop auth (SEC-FR-07); templates may only use their own service's connection fields.                                                                                                            | CMP-SEC-02, CMP-SEC-10 |
+| T3  | **Receiver repointed** by a connection editor (`input` URL, `template` URL from `${config.*}`, or any SQL host) to an attacker host. | Services that receive flows must use a `static` URL or declare `hosts`, enforced at dial time after DNS, for http and sql alike; the opt-out `acceptsFlowsFromInputUrl` is warned in the editor, the publish dialog and the connection's service section.                                       | CMP-SEC-03             |
+| T4  | **Secrets follow a changed endpoint**: an editor changes a service's URL or host and keeps its stored secret.                        | Per-service `hosts` is the enforceable control; the config editor offers to clear a secret when its endpoint changes (an aid, not a control). Documented: write access to a composite connection can send **every** service's secret elsewhere unless each service has a static URL or `hosts`. | CMP-SEC-03, CMP-SEC-07 |
+| T5  | **SSRF via step output**.                                                                                                            | Step outputs can't change scheme, host or port (SEC-FR-03); host policy and `hosts` checked after DNS on every request and redirect.                                                                                                                                                            | CMP-SEC-04             |
+| T6  | **SQL injection via step output**.                                                                                                   | Bound parameters only (SQL-FR-03); never identifiers (SQL-FR-04).                                                                                                                                                                                                                               | CMP-SEC-05             |
+| T7  | **Header injection via step output**.                                                                                                | Values with control characters are refused in headers; step outputs never fill auth positions (AUTH-NFR-03).                                                                                                                                                                                    | CMP-SEC-10             |
+| T8  | **Resource exhaustion** (fan-out, many-to-many joins, big unions).                                                                   | Budgets (§5.5) checked before and during execution; incremental memory estimate; joins stop early; per-connection limiter.                                                                                                                                                                      | CMP-SEC-06             |
+| T9  | **Upstream amplification**, worst unattended in alert rules evaluated every interval.                                                | Calls budget, concurrency, cancellation, retry budget; `entire_pipeline_calls_total`; per-connection calls-per-minute budget for fan-out (CMP-FR-14, P1).                                                                                                                                       | CMP-SEC-06, CMP-FR-14  |
+| T10 | **Wider blast radius**: query access to one connection reads several systems.                                                        | Explicit trade-off: one connection = one permission unit. The config editor lists every host the connection reaches; docs say so. Separate permissions need separate connections (or §10.2 later).                                                                                              | CMP-SEC-07             |
+| T11 | **Leaks across services** in errors, inspector and logs.                                                                             | One redaction set built from every service's secrets **and their derived forms** (base64 basic-auth value, tokens); per-step summaries redacted as today; a test puts service A's secret into service B's error.                                                                                | CMP-SEC-02             |
+| T12 | **A flow carries other data than its name says** (`SELECT password_hash AS "customerId"`).                                           | Changes to the SQL, `frame` or `columns` of any flow source are listed under Data flow changes in the publish review and the audit record.                                                                                                                                                      | CMP-SEC-01             |
+| T13 | **Orphaned or resurrected secrets**.                                                                                                 | Secrets of undeclared services are ignored; re-adding a removed key, or changing a key's kind or driver, is breaking and requires the secrets again.                                                                                                                                            | CMP-SEC-09             |
+| T14 | **Fail-open alerts**: a skipped enrichment step makes a condition false.                                                             | `skip` becomes `fail` in alert evaluation unless the step opts in (§5.3); partial results are marked and counted.                                                                                                                                                                               | CMP-REL-03             |
+| T15 | **Recording rules copy joined data** into a TSDB with other access rules.                                                            | Documented: a recording rule over a pipeline query is a data sink; the docs ask authors to consider it.                                                                                                                                                                                         | CMP-SEC-07             |
+| T16 | **Unreviewed drafts** (§6.1).                                                                                                        | SEC-FR-09.                                                                                                                                                                                                                                                                                      | CMP-SEC-08             |
 
-### 6.2 Connection config editor
+### 6.3 Declared flows
 
-- One collapsible section per service, titled with the service label and kind badge
-  (`Support API · HTTP`, `CRM database · PostgreSQL`), containing exactly today's fields for that
-  kind (URL, auth, TLS, fields; or host, database, user, TLS).
-- Sections with missing required settings are expanded and marked; others collapsed.
-- **Save & test** runs every service's health check concurrently and shows one line per service
-  (`✓ Support API: connected` / `✗ CRM database: password authentication failed`); the overall
-  status is error if any service fails, with a summary "2 of 3 services connected".
-- A short, always-visible list "This connection reaches: support.example.com, billing.internal,
-  crm-db.internal:5432" (T8).
+- A step on service B that references output of a step on service A (through `distinct`, `first` or
+  `each`) requires a flow `A → B` listing each referenced field. Flows inside one service need none.
+- The Preview tab lists flows as a table; the publish dialog lists new or widened flows, and changes to
+  flow sources, in a warning `Alert` titled **Data flow changes**.
+- The audit line of a publish (AUD-FR-04) records `servicesAdded`, `servicesRemoved`, `flowsAdded`,
+  `flowsWidened`, `flowsRemoved` and `hostsReached` as structured fields.
 
-### 6.3 Query editor
+### 6.4 Least privilege
 
-- Unchanged interaction: pick a query, fill params. Pipeline queries are labelled with a small
-  "Combined" badge and a tooltip listing the services they read. Internal queries are hidden.
-- Explore / query inspector: `executedQueryString` shows the plan
-  (`pipeline ticketsWithPlanAndOwner: t(support GET /tickets) → p(billing GET /customers) → …`),
-  and frame meta carries per-step summaries.
+Each sql service keeps read-only transactions and needs a read-only user; Save & test warns per
+service as today on SQL Server (SQL-NFR-08) and ClickHouse (SQL-NFR-09). Each service declares only the
+auth types it needs. No new permissions for the app or the datasource; no access to other datasources.
+Nothing relies on `PluginContext.User` during alert evaluation.
 
-### 6.4 Sample workflow (author)
+## 7. UX
 
-1. Create manifest `support-insights` from the "Composite" template (two HTTP services and one
-   SQL service pre-filled).
-2. Define leaf queries per service; test each in the Test tab against a connection.
-3. Add the pipeline query; the validator reports the missing `flows` entry; add it.
-4. Test the pipeline; inspect the trace; adjust join keys.
-5. Publish: the dialog shows "New services: billing, crm", "Data flow changes: support →
-   billing (customerId)", and which connections must add settings for the new services.
+Built from `@grafana/ui` components only; no custom graph renderer.
 
-### 6.5 Sample workflow (connection admin)
+### 7.1 Manifest editor
 
-1. New connection → pick `support-insights` → three sections appear.
-2. Fill URL/token for Support, API key for Billing, host/user/password for CRM.
-3. Save & test → per-service results.
+- **Definition tab:** the JSON editor stays the source of truth; the schema covers `services`,
+  `service`, `columns`, `pipeline`, `flows`, `hosts` with autocomplete and errors at their pointer. A
+  **Convert to multi-service** action rewrites a v1-shaped manifest to `services` with the existing
+  service under the locked key `default` (label editable) and explains that existing connections keep
+  their settings. Hidden for read-only users (UI-FR-11).
+- **Preview tab:**
+  - **Services:** one `Card` per service: label, kind and driver `Badge`, URL mode, `hosts`, auth types,
+    fields.
+  - **Data flows:** a table (From → To with `Icon name="arrow-right"`, fields, reason). Text, so it is
+    accessible and fits 1280 px.
+  - **Pipelines:** an ordered list of `Card`s: steps (service, query, "uses customerId from t"), then
+    the combine chain, then output fields.
+  - Services without pipelines: an `EmptyState` linking to the docs and the composite template.
+- **Test tab:** a pipeline run shows a **trace** as an `InteractiveTable` with expandable rows: one row
+  per step (id, service `Badge`, query, status `Badge`, rows, ms, calls) and one per combine op (op, rows
+  in → out). An expanded row shows today's `RequestDetails` and the first 10 rows; a failed step's row
+  opens automatically with an `Alert`. The result table follows. While running: "Running 3 steps…" with
+  Cancel (no fake per-step progress). The query `Combobox` groups Pipelines, Queries and Internal.
+- **Connections tab / Connections page:** a **Services** column ("2 of 3 configured", warning `Badge`)
+  replaces Calls and Auth for composite manifests; the manifests grid shows "3 services" with a tooltip.
 
-### 6.6 Sample workflow (dashboard user / alert author)
+### 7.2 Connection config editor
 
-1. Panel → datasource "Support insights (prod)" → query "Open tickets with plan and owner".
-2. Alert rule on the same query: `count where plan = 'enterprise'` > 10 via a reduce/threshold
-   expression. It works because the pipeline runs in the backend.
+- One `ControlledCollapse` per service. Header: label, kind `Badge`, status `Badge` ("Connected",
+  "Failed", "Not configured"; text and icon, never colour only), host truncated with a tooltip
+  (UI-NFR-07). Body: today's HTTP or SQL field set, unchanged, with ids and test ids namespaced per
+  service.
+- Sections with missing required settings, or failing their last test, open automatically; a service
+  added by a new manifest revision opens with a **New** `Badge`.
+- **Test this service** button per section (a resource call); its result shows as an `Alert` inside the
+  section.
+- **Save & test** runs every service's health check concurrently (≤ 10 s each, inside Grafana's health
+  timeout). Grafana renders only a message and details, so the message is "2 of 3 services connected",
+  `details` lists one line per service, and `JSONDetails` carries
+  `[{service, kind, status: ok|failed|not_configured, errorSource, durationMs}]` for automation.
+- Above the sections: an info `Alert` "This connection reaches: support.example.com, billing.internal,
+  crm-db.internal:5432", with hosts as wrapping text. In a section that receives a flow, a warning
+  `Alert`: "Data from Support API (customerId) is sent to this service."
+- **Orphaned settings:** "Settings for services this manifest no longer has" with Remove.
+- **Draft services:** registry editors can show a draft revision's services in the config editor, to
+  configure and test a new service before it is published.
 
-## 7. Observability, audit, reliability
+### 7.3 Query editor and panels
 
-- **Logs** (OBS-FR-01): one line per pipeline query plus one debug line per step, with `step`,
-  `service`, `queryId`, rows, duration, status; never values.
-- **Metrics** (OBS-FR-02, bounded labels): `entire_pipeline_steps_total{manifest,query,step,status_class,error_source}`,
-  `entire_pipeline_calls_total{manifest,query,step}` (fan-out visibility),
-  `entire_pipeline_rows{manifest,query,stage}` histogram. Labels come from the published manifest
-  only (OBS-NFR-01).
-- **Traces** (OBS-FR-03): a span per pipeline, per step, per upstream call, and per combine op.
-- **Audit** (AUD-*): flows and services in the change summary; the executed plan in frame meta.
-- **Reliability**: cancellation stops all steps (REL-FR-05); a panic in a combine op answers an
-  error for that query only (REL-NFR-01); retries per step follow HTTP-NFR-04.
+- Pipeline queries appear in a separate **Combined** group in the query `Combobox`, with the option
+  description "Combines Support API, Billing API". Internal queries are hidden.
+- A step failure in a panel names the step, the service label and, for unconfigured services, "ask a
+  connection admin to configure Billing API" (with a settings link for users who can edit).
+- Partial results (`skip`) show Grafana's warning notice on the panel.
 
-## 8. Testing strategy
+### 7.4 Sample workflows
 
-- Go: table-driven tests per combine operator (golden frames), property tests (join of A with an
-  empty frame; union is associative on schemas), fuzz tests for the pipeline validator and the
-  `${steps.*}` reference parser (SEC-NFR-05), race tests for concurrent steps, budget tests
-  (fan-out caps, many-to-many stop), cancellation tests.
-- Shared fixtures: composite manifests valid/invalid with identical messages in Go and TS
-  (MAN-NFR-02).
-- Jest/RTL: config editor sections and per-service Save & test results; Test tab trace.
-- e2e (`@grafana/plugin-e2e`): a composite sample manifest over the local mock API (TST-FR-05,
-  two mock services on different loopback ports) + the dev PostgreSQL; create connection, test,
-  run in Explore, alert-rule preview.
-- Benchmarks: join of 100 k × 10 k rows under the memory bound (SCL-NFR-02).
+**Author:** create `support-insights` from the Composite template → write and test each leaf query
+→ add the pipeline; the validator asks for the missing flow and `columns` → add them → test; read the
+trace → publish: the dialog lists the new services, the flows under Data flow changes, and the
+connections that must configure the new services.
 
-## 9. Alternatives considered
+**Connection admin:** new connection → choose `support-insights` → three sections → fill each → Test
+this service per section → Save & test: "3 of 3 services connected".
 
-### 9.1 Keep single-service manifests; combine with Grafana features only
+**Dashboard user / alert author:** panel → query "Open tickets with plan and owner". Alert rule on the
+same query with a reduce/threshold expression: it works because the pipeline runs in the backend; a
+failing billing API fails the rule's evaluation (error state) rather than silently resolving it.
 
-Mixed datasource + transformations or server-side expressions.
+**Migrating a single-service manifest:** Definition → Convert to multi-service → add `billing` →
+publish: not breaking; existing connections show Billing API as New and "Not configured".
 
-- **Pro:** no new code; uses platform features.
-- **Con:** transformations don't run for alerts/recording rules; expressions can't pass values
-  from one query into another's params (UC-1, UC-3, UC-7 impossible); every dashboard repeats
-  the composition; no single governed definition.
+## 8. Observability, audit, reliability
 
-Decision: keep recommending these for ad-hoc combinations; composite manifests are for
-combinations an organisation wants to define once.
+- **Existing metrics** (`entire_requests_total`, `entire_request_duration_seconds`,
+  `entire_response_bytes`) keep one observation per Grafana query: a pipeline counts once, so the SLO
+  numerator stays correct. No new labels on them.
+- **New per-service family** (v1 connections report `service="default"`):
+  `entire_service_requests_total{manifest,service,status_class,error_source}`,
+  `entire_service_request_duration_seconds{manifest,service}`,
+  `entire_service_response_bytes{manifest,service}`, `entire_service_retries_total{manifest,service}`.
+- **Pipeline metrics** (fixed enums, counters only, no per-step histograms):
+  `entire_pipeline_steps_total{manifest,query,step,outcome=ok|failed|skipped|aborted}`,
+  `entire_pipeline_calls_total{manifest,service}`,
+  `entire_pipeline_budget_exceeded_total{manifest,query,budget=steps|calls|values|bytes|rows|join_rows|time|memory}`,
+  `entire_pipeline_partial_total{manifest,query}`, `entire_pipeline_flow_values_total{manifest,from,to}`,
+  and the histogram `entire_pipeline_rows{manifest,query,stage=input|output}`. Labels come from the
+  published manifest only (OBS-NFR-01); a test computes the series count of a maximal manifest and
+  asserts it stays within the budget.
+- **Logs:** one summary line per pipeline query (`stepsTotal`, `stepsFailed`, `stepsSkipped`,
+  `calls`, `rowsOut`, `budgetHit`, `errorSource`, level per OBS-NFR-02) and one debug line per step
+  (`step`, `service`, `serviceKind`, `calls`, `rows`, `durationMs`); no line per fan-out call; never
+  values. Failed steps log at warn (downstream) or error (plugin).
+- **Spans** (OBS-FR-03 is a prerequisite): `entire.query` → `entire.pipeline.step` (step, service,
+  fanoutCalls) → existing `HTTP Outgoing Request` or new `entire.sql.query`; and
+  `entire.pipeline.combine` (op, index, rowsIn, rowsOut). Attributes never carry values.
+- **Frame meta size:** outside drafts, `custom.steps` holds only id, service, outcome, rows, durationMs
+  and calls; body previews appear only in draft runs; fan-out keeps the first 3 summaries and
+  `callsOmitted`.
+- **Health details:** `JSONDetails` per service (§7.2).
+- **Bundled dashboard (OBS-FR-06):** pipeline success ratio excluding downstream errors, per-service
+  availability and p95 latency, calls per query (amplification), budget hits by type, partial results,
+  rows in vs out.
+- **Audit:** §6.3.
 
-### 9.2 Composite connections that reference existing connections (by datasource UID)
+## 9. Testing and documentation
 
-A composite manifest declares "slots" (`billing: requires a connection of manifest billing-api`),
-and a composite connection binds each slot to an existing connection.
+**Fixtures (Go and TypeScript, MAN-NFR-02):** `pkg/manifest/testdata/composite_validation.json` (valid
+and invalid manifests → exact messages and pointers, in a defined order), `composite_compare.json`
+(breaking and listed changes), `migration.json` (v1 → normalised view, identical in both).
 
-- **Pro:** reuses credentials and settings; per-connection RBAC could stay meaningful.
-- **Con:** the plugin process cannot read another datasource's decrypted secrets, so it would have
-  to call Grafana's `/api/ds/query` with a service account, which **bypasses the querying user's
-  permissions** (privilege escalation) unless every call checks the user's access to each bound
-  datasource (needs ID-token forwarding and an authz check per request). Doubles latency and
-  couples Entire to Grafana's query API.
+**Combine engine (Go):** golden frames for every row of the semantics table; properties that hold:
+union row count is the sum of its inputs and its column set the union of names; inner join with an empty
+side is empty; left join with an empty right keeps the left rows with null right columns; `lookup`
+equals a left join when right keys are unique; inner join is commutative after sorting rows and columns;
+the output is byte-identical when a fake runtime finishes steps in random order with random delays
+(`-race`).
 
-Decision: **deferred** to a follow-up RFC once Grafana exposes a safe on-behalf-of query path for
-plugins. The `services` shape is designed so a service can later be "bound" instead of "embedded"
-without changing queries or pipelines.
+**Fuzz targets** (in `mise run test:fuzz`): `FuzzParseV2`, `FuzzStepRef`, `FuzzKeyCast`, `FuzzCombine`
+(random frames and op lists never panic, respect budgets, are deterministic).
 
-### 9.3 A general query language (SQL over all services, e.g. an embedded engine)
+**Runtime (Go):** fake `serviceRuntime`s inject latency, failures and panics; an injected clock checks
+step deadlines and the 500 ms rule; cancellation causes with goleak; mixed plugin/downstream failure
+tables; alert-context `skip` → `fail`; metrics through an isolated `prometheus.NewRegistry` with
+`testutil.CollectAndCompare`; spans with `tracetest.SpanRecorder`; logs with canary strings that must not
+appear; redaction across services.
 
-- **Pro:** maximum flexibility; familiar to SQL users.
-- **Con:** large dependency and attack surface, unbounded resource use, hard to validate
-  statically, harder to explain in a UI, overlaps Grafana SQL expressions.
+**Benchmarks:** a fixed 100 k × 10 k join with `ReportAllocs`; CI fails above a bytes/op and allocs/op
+ceiling, and the memory estimate is checked against measured heap within 25 %.
 
-Decision: rejected for v1. The closed operator set covers the use cases, validates statically and
-is easy to render. If needed later, a pipeline's final step could hand frames to Grafana SQL
-expressions rather than embedding an engine.
+**Mock API (TST-FR-05):** a second listener on its own loopback address (`mockapi-b`) so host policy and
+T2 see a different host; joinable endpoints (`/customers?id=`, `/status/{id}`); `/slow?ms=` that honours
+cancellation; `/fail?status=`; a cross-host redirect; `/__stats` with total and in-flight calls to
+assert budgets. `tests/mockapi` flags and docker-compose follow.
 
-### 9.4 Scriptable pipelines (JavaScript/Starlark)
+**e2e (`@grafana/plugin-e2e`):** a provisioned composite sample manifest (flag on) over both mock
+services and the dev PostgreSQL; Explore shows one column from each service; the config editor shows one
+of three services failing; the alert rule preview evaluates a pipeline query. Cancellation stays a Go
+test.
 
-Rejected: code execution in the backend, sandboxing cost, review burden; contradicts "manifests
-contain no code".
+**Docs:** a composite reference page; one cookbook example per use case; "v1 → v2: no action needed"
+upgrade note (replicas first, then the flag); a security page on flows, `hosts` and T10; README and
+CHANGELOG.
 
-## 10. Pros and cons of the proposal
+**ADRs** (written when the RFC is accepted, `docs/adr/`): manifest normalisation and settings
+namespacing with the reserved `default` key; a closed operator set with no expression language; one
+connection = one permission unit; bound services deferred.
 
-**Pros**
+## 10. Alternatives considered
 
-- One governed definition for multi-system data; dashboards and alerts get one query.
-- Works in alerting and recorded queries (backend execution).
-- Reuses every existing runtime protection per step; no new connector kinds.
-- Declarative, statically validated, renderable (diagrams, traces).
-- Backwards compatible: v1 manifests and connections untouched.
+### 10.1 Single-service manifests plus Grafana features
 
-**Cons / risks**
+Mixed datasource with transformations or SQL expressions. No new code, but transformations don't run for
+alerts or recording rules, expressions can't feed one query's output into another's params (UC-1, UC-3
+impossible), and every dashboard repeats the setup. **Kept as the recommendation for ad-hoc
+combinations, and as the escape hatch for operators deferred to phase 4.**
 
-- One connection becomes a wider permission unit (T8).
-- More complex manifests; authors must understand joins and keys (mitigated by the Test trace,
-  templates and docs).
-- Higher upstream load per query (fan-out); mitigated by budgets and metrics.
-- Larger settings per connection (more secrets in one datasource).
-- Validator and schema grow; Go/TS parity effort (MAN-NFR-02).
-- Settings-budget pressure on the registry (bigger manifests; REG-NFR-01, REG-FR-10).
+### 10.2 Composite connections that bind existing connections
 
-## 11. Rollout plan
+A composite manifest declares slots; a composite connection binds each slot to an existing connection.
+It would reuse credentials and keep per-connection permissions, but the plugin can't read another
+datasource's secrets: it would have to call `/api/ds/query` as a service account, which **bypasses the
+querying user's permissions** unless every call checks the user's access to every bound datasource (ID
+token forwarding plus an authz check per request). **Deferred** to a later RFC; the `services` shape lets
+a service become "bound" later without changing queries or pipelines.
 
-| Phase | Scope                                                                                                                                 | Requirements                    |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| 0     | RFC accepted; requirements and epic created                                                                                           | this PR                         |
-| 1     | Schema v2 with `services` + migration of v1; validators; config editor sections; per-service Save & test; leaf queries name `service` | CMP-FR-01..04, CMP-FR-10        |
-| 2     | Pipeline engine: steps, `distinct` refs, `union`, `join`, `lookup`, `select`, `limit`; flows; budgets; Test trace                     | CMP-FR-05..08, CMP-SEC-01..06   |
-| 3     | `aggregate`, `filter`, `sort`, `timeseries`, fan-out `each`, `onError: skip` notices, metrics and spans                               | CMP-FR-09, CMP-FR-11, CMP-OBS-* |
-| 4     | Form-based pipeline builder, time-tolerance joins, per-service rate limits, bound services (§9.2)                                     | CMP-FR-12..15 (P2)              |
+### 10.3 A general query language (an embedded SQL engine over all services)
 
-Feature flag: composite manifests can be published only when the app setting
-`features.compositeManifests` is on (default off until phase 2 ships), so partially implemented
-phases never reach users.
+Maximum flexibility, but a large attack surface, unbounded resource use, hard static validation, and an
+overlap with Grafana SQL expressions. **Rejected.**
 
-## 12. Open questions
+### 10.4 Scriptable pipelines (JavaScript, Starlark)
 
-1. Should `services` keys be allowed to change via an explicit "rename" migration that rewrites
-   connection settings, or stay immutable? (Proposal: immutable in v1.)
-2. Default `maxValues` for `distinct` (100) and fan-out `maxCalls` (20): right for typical APIs?
-3. Should a pipeline be allowed to call another pipeline (nesting) in v2?
-4. Should flows be required between two **SQL** services on the same database host?
-   (Proposal: yes; same rules for all services, simplest to reason about.)
-5. Do we expose step frames as extra frames (debug mode) to dashboards, or only in the Test tab?
-   (Proposal: Test tab and query inspector only.)
+Code execution in the backend; contradicts "manifests contain no code". **Rejected.**
 
-## 13. Review log
+## 11. Rollout and definition of done
 
-Filled in by the review round (§ appended below).
+| Phase | Scope                                                                                                                                                                                                                                                                                               | Requirements                                                                                                        |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09, HTTP-FR-07, SCL-FR-03 done                                                                                                                                                                                                        | —                                                                                                                   |
+| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; config editor sections; Convert to multi-service; per-service metrics; flag `services`                            | CMP-FR-01..05, CMP-FR-15..16, CMP-SEC-02, CMP-SEC-07..10, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family)         |
+| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (OBS-FR-03 done first) | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-03..06, CMP-REL-01..03, CMP-NFR-01..05, CMP-UI-02..03, CMP-OBS-01..04 |
+| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                              | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-04                                                                         |
+| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                      | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                     |
+
+**Definition of done for every phase:** its requirement rows are `Done` with their acceptance criteria
+met; Go and TS fixtures pass; new code ≥ 80 % covered; fuzz targets in `test:fuzz`; a provisioned
+sample manifest exercises the phase with the flag on; an e2e spec covers its UI; reference docs and the
+CHANGELOG are updated; screenshots refreshed for UI changes.
+
+## 12. Dependencies
+
+| Requirement             | Why                                                                                                                                 | Needed by |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| SEC-FR-09 (#60)         | Drafts must not bypass the publish review                                                                                           | Phase 1   |
+| HTTP-FR-07              | Per-request concurrency limiter shared by steps                                                                                     | Phase 2   |
+| SCL-FR-03               | Per-connection concurrency limit                                                                                                    | Phase 2   |
+| OBS-FR-03               | Span structure the pipeline spans hang from                                                                                         | Phase 2   |
+| REL-FR-03 / HTTP-NFR-04 | Retries the retry budget governs                                                                                                    | Phase 3   |
+| REG-FR-10 / REG-NFR-01  | Registry size: a 4 MiB budget fits ~16 maximum-size manifests (draft + current doubles it); composite fixtures join the measurement | Phase 2   |
+
+## 13. Pros and cons
+
+**Pros:** one governed, reviewed definition for multi-system data; works in alerting and recording
+rules; every existing runtime protection applies per step; declarative and statically validated, so it
+can be rendered as tables, cards and traces; backwards compatible.
+
+**Cons and risks:** one connection becomes a wider permission unit (T10, documented); manifests get more
+complex (mitigated by the trace, templates, cookbook); more upstream load per query (budgets, metrics);
+more secrets per connection; larger validators and fixtures to keep in parity; registry size pressure.
+
+## 14. Open questions
+
+1. Should service keys be renamable through an explicit migration that rewrites connection settings?
+   (Proposal: no; immutable in v1, add a new service and remove the old one.)
+2. Are the defaults right: `maxValues` 100, `maxCalls` 20, 64 MiB upstream bytes, 128 MiB working set?
+   (Proposal: yes for v1; revisit with the bundled dashboard's budget-hit panel.)
+3. Should pipelines call pipelines later? (Proposal: not before phase 4.)
+4. Should step frames be exposed as extra frames to dashboards in a debug mode? (Proposal: no; Test tab
+   and query inspector only.)
+
+## 15. Review log
+
+Revision 1 was reviewed by the specialist personas in `.github/agents/`. All five verdicts were
+**approve with changes**; the system-design review asked to rework compatibility, runtime and budgets
+first. Revision 2 resolves every finding as below.
+
+| #   | Reviewer                               | Finding                                                                                                    | Resolution                                                                                                                         |
+| --- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Security (blocker)                     | Any query user can run unpublished drafts (`draft` flag), bypassing the flow review                        | §6.1; SEC-FR-09 opened as #60 (P0, existing bug) and made a phase-1 prerequisite; CMP-SEC-08                                       |
+| 2   | Security                               | `template` URLs and SQL hosts are connection-controlled, so "static or template receivers" limited nothing | Per-service `hosts` enforced at dial time for http and sql receivers (§5.1, T3, CMP-SEC-03)                                        |
+| 3   | Security                               | Repointing an endpoint keeps its secret; composites hold more secrets                                      | T4, CMP-SEC-07 wording; orphaned and resurrected secrets T13, CMP-SEC-09                                                           |
+| 4   | Security, System design (blocker)      | SDK `HTTPClientOptions` reads only flat keys: services would inherit `default`'s TLS                       | §5.2: per-service clients from namespaced fields; flat TLS refused in composite connections; PDC connection-wide (CMP-FR-16)       |
+| 5   | Security                               | Flow field names don't constrain content; `each` not counted; registry writable outside the app            | T12; `each`/`first` are flows; runtime flow enforcement (§5.5, CMP-SEC-01)                                                         |
+| 6   | Security                               | Header injection; cross-service template references                                                        | CMP-SEC-10                                                                                                                         |
+| 7   | Security, Observability                | Alerts fail open with `skip`; unattended amplification; recording rules as sinks                           | §5.3 alert override (CMP-REL-03); T9 calls-per-minute (CMP-FR-14 to P1); T15                                                       |
+| 8   | Security                               | Redaction misses derived forms                                                                             | T11, CMP-SEC-02                                                                                                                    |
+| 9   | System design (blocker)                | v1→v2 migration underspecified; older replicas; `Compare` reports `default` removed                        | §5.1 normalisation, reserved `default`, compare on normalised views; §5.8 publish-only flag, replicas first (CMP-FR-02, CMP-FR-15) |
+| 10  | System design (blocker)                | `serviceRuntime` and per-service state don't exist                                                         | §5.5 phase-1 refactor with no behaviour change                                                                                     |
+| 11  | System design (blocker), Observability | Budgets don't bound memory; HTTP-FR-07 doesn't exist yet                                                   | Absolute budgets table, incremental working-set estimate, truncation fails; dependencies §12 (CMP-NFR-02, -04, -05)                |
+| 12  | System design                          | Adding a service shouldn't be breaking; can't configure drafts                                             | §5.7 not breaking; CMP-UI-04 draft services in the config editor                                                                   |
+| 13  | System design, Testing                 | Empty driving set, key casts, collisions, union widening, time keys, `first`, frame shape, meta merge      | §5.3, §5.4 semantics table (CMP-FR-18..21 folded into CMP-FR-06/07 acceptance)                                                     |
+| 14  | System design                          | Scope: SQL expressions already cover aggregate/filter/sort                                                 | Phase 2 narrowed; phase 4 on evidence; UC-7 moved to MAN-FR-14                                                                     |
+| 15  | System design                          | Flag seen late and must not break published manifests                                                      | §5.8: gates publishing only, server-side                                                                                           |
+| 16  | System design                          | Decisions belong in ADRs                                                                                   | §9 ADR list, written on acceptance                                                                                                 |
+| 17  | System design                          | DB connection load; health timeouts; registry budget                                                       | Pool default 2 for > 2 sql services; 10 s per-service health; §12 registry note                                                    |
+| 18  | Observability                          | `step` label cardinality; existing metrics semantics                                                       | §8: existing metrics once per query; per-service family; counters only per step; series-count test (CMP-OBS-02, -03)               |
+| 19  | Observability                          | Error source and status of mixed failures                                                                  | §5.5 aggregation rules (CMP-REL-01)                                                                                                |
+| 20  | Observability                          | Sibling abort vs user cancel; timeout messages                                                             | Cancellation causes (CMP-REL-02)                                                                                                   |
+| 21  | Observability                          | One step can use the whole budget                                                                          | Step `timeout`, 500 ms rule, budget = min(timeout, deadline) (CMP-NFR-04)                                                          |
+| 22  | Observability                          | Retries × fan-out                                                                                          | Retry budget (CMP-REL-04)                                                                                                          |
+| 23  | Observability                          | Frame meta size with fan-out                                                                               | §8 meta caps (CMP-OBS-04)                                                                                                          |
+| 24  | Observability                          | Logs, spans, health details, audit fields, dashboard                                                       | §8, §6.3, §7.2                                                                                                                     |
+| 25  | UX                                     | Save & test can't render per-service lines                                                                 | Message + details + JSONDetails; per-section status and Test button (§7.2)                                                         |
+| 26  | UX                                     | Component choices; reach list; flow warning for admins                                                     | `ControlledCollapse`, `Badge`s, info and warning `Alert`s (§7.2)                                                                   |
+| 27  | UX                                     | Journeys: manifest adds a service; v1 → composite; failures for dashboard users                            | §7.1–§7.4: Services column, New badge, Convert action, panel messages                                                              |
+| 28  | UX                                     | Trace and diagram need concrete, accessible components                                                     | `InteractiveTable` trace; flows table; pipeline `Card` list (§7.1)                                                                 |
+| 29  | UX                                     | Combobox options can't hold badges; read-only users; empty states                                          | Option description and groups; UI-FR-11 rules; `EmptyState`s                                                                       |
+| 30  | Testing                                | Requirements lack acceptance criteria; rows bundle behaviours                                              | composite.md rewritten with an Acceptance column, rows split                                                                       |
+| 31  | Testing                                | Union associativity is not a real property                                                                 | §9 properties that hold                                                                                                            |
+| 32  | Testing                                | Static field checks impossible for SQL steps                                                               | `columns` on sql leaf queries used by pipelines (§5.1)                                                                             |
+| 33  | Testing                                | Fixture files, mock API changes, fuzz targets, e2e scope, DoD, docs, glossary                              | §9, §11 DoD, §2 glossary                                                                                                           |
+| 34  | Testing                                | Inconsistencies (2–8 services, phase placement, undefined "usable defaults")                               | 1–8; phases re-cut; "usable defaults" removed (adding a service is not breaking)                                                   |
