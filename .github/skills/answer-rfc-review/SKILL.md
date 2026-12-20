@@ -1,0 +1,18 @@
+---
+name: answer-rfc-review
+description: Answer new review findings (personas, Copilot, Codex, people) on an open RFC pull request in grafana-entire-app: verify, fix the RFC, log, reply, request a re-review. Use in the scheduled RFC run for every RFC PR with activity newer than its last commit.
+---
+
+# Answer an RFC review
+
+1. **Ownership.** `git fetch origin`; if the RFC branch got a push, or its PR a comment by the owner's account, in the last 45 minutes, another run owns it: leave it (docs/rfcs/README.md).
+2. **Collect** with REST only (`gh api`; GraphQL and `gh pr` are blocked): `pulls/N/reviews`, `pulls/N/comments` (inline, page with `per_page=100&page=K`), `issues/N/comments`. Keep items newer than the last commit **and** older threads that still have no reply — summaries often repeat unanswered threads.
+3. **Verify against `mvp`, not the branch's base.** RFC branches fall behind the integration branch. Before accepting a finding about current behaviour, check it on `origin/mvp` (`git show origin/mvp:<file>`, `git log origin/mvp -- <file>`) and the requirement status in `docs/requirements/`. Example: RFC 0001 round 6 claimed v1 JSON bodies used text substitution; SEC-FR-10 (#67) had already fixed that on `mvp`.
+4. **Fix** real findings in the RFC; decide open questions yourself, stricter option on security; keep requirement rows in `docs/requirements/` in step. Rejected findings get a reason.
+5. **Log** each finding in the RFC's review log (reviewer, finding, resolution) and bump the revision in the header table.
+6. **Format and commit**: `pnpm exec prettier --write <files>`; commit with the session's attribution lines; push to the RFC branch only.
+7. **Reply** on each inline thread (`pulls/N/comments/<id>/replies`) naming the commit. Never resolve a security thread yourself: it stays open until the reviewer or the owner agrees. Then one PR comment asking `@copilot` to re-review the head, review comments only, no commits. End every comment with the Claude Code footer.
+8. **Checklist**: keep the PR description's review checklist current; list owner decisions the RFC took with the stricter option.
+9. **Cross-RFC effects**: when a fix changes another open RFC's contract, amend that RFC too (its own review log row, "RFC NNNN cross-check").
+
+Several RFC PRs can be answered in parallel by sub-agents, one per PR, each in its own git worktree.
