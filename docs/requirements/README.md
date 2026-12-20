@@ -27,7 +27,8 @@ auditing like any built-in datasource.
 ## Conventions
 
 - **Priority:** `P0` blocks a production release, `P1` expected for GA, `P2` later.
-- **Status:** `Done`, `Partial`, `Todo`.
+- **Status:** `Done`, `Partial`, `Todo`; `Proposed (RFC NNNN)` while the RFC in
+  [docs/rfcs](../rfcs/README.md) that introduces the requirement is not yet accepted.
 - **Order of work:** finish P0 for HTTP (manifest, registry, http, auth, security, ui), then start
   the SQL connector, then the remaining P1 items across areas.
 - **Principles:** security first; clean, readable code; `@grafana/ui` components first, custom
