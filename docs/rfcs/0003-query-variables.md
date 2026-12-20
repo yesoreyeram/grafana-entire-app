@@ -271,8 +271,9 @@ interface EntireVariableQuery {
        above 2^53 are never rounded (§2.1 result 1 shows scenes rounds number fields, so every field
        is sent as a string);
      - a non-integer number as `strconv.FormatFloat(v, 'g', -1, 64)`;
-     - a number that the source already decoded as `float64`, outside ±2^53 and integral, drops its
-       row (notice), because it can't be shown to be exact;
+     - a number that the source already decoded as `float64`, integral, with an absolute value of at least 2^53,, drops its
+       row (notice), because it can't be shown to be exact; the boundary itself is included, since
+       `9007199254740993` rounds to exactly 2^53;
      - times as RFC 3339 UTC; booleans `true`/`false`;
      - a null value falls back to the text; a null property becomes an empty string.
   4. **Secret drop rule, on the converted strings and before any normalisation.** A row is **dropped**
@@ -524,7 +525,7 @@ step 4.
     one over, with the connection's limit lower and higher than 10 001; a 50-column SQL result keeping
     only the mapped columns; many near-limit cells reaching the 2 MiB kept budget; one 64 KiB + 1 cell;
   - conversions: int64, uint64 max, `9007199254740993` from HTTP (`json.Number`) and from SQL, a
-    float, an integral float above 2^53 (row dropped), time, bool, null value and null property;
+    float, integral floats at `2^53 − 1` (kept), at `±2^53` and beyond (row dropped), time, bool, null value and null property;
   - the drop rule with an echo upstream: a secret in text, in value and in a property; escaped whole values (`%2F`-style forms of a secret); a multi-line secret in the text; a control character inside a longer secret (`demo-\u0001credential`); the final
     check after truncation;
     the Basic `Authorization` value with and without its prefix; a `Bearer` token; the API key; a
@@ -673,3 +674,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 46  | Copilot (high)                       | The ClickHouse driver buffers whole blocks with every column                                                                   | `max_block_size`, `max_result_rows`, `max_result_bytes` with `break`; `readonly=1` profiles refused; residual stated per driver (§5.2 step 2)                                          |
 | 47  | Copilot                              | Embedded one- or two-byte secrets were an accepted residual                                                                    | Fail closed: variable queries refused on connections with a secret under 3 bytes (§5.2 step 4)                                                                                         |
 | 48  | Copilot (design)                     | The missing-reference check must resolve `scopedVars` and built-ins                                                            | Resolution order scopedVars → dashboard variables → `__*` built-ins, with tests (§5.4 item 6)                                                                                          |
+| 49  | Copilot (high)                       | `9007199254740993` rounds to exactly 2^53, so a strict "outside ±2^53" rule kept a wrong ID                                    | Drop integral floats whose absolute value is at least 2^53; boundary tests at `2^53 − 1` and `±2^53` (§5.2 step 3)                                                                     |
