@@ -200,18 +200,15 @@ jobs:
           PLUGIN_ID: ${{ steps.metadata.outputs.plugin-id }}
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
-      # Every analyzer the plugin catalog runs (CI-FR-03), on the packaged zip and on the tracked
-      # source (git archive: no node_modules or build output). Errors fail the job; warnings such
-      # as "unsigned plugin" are reported only.
+      # Every analyzer the plugin catalog runs on the packaged zip (CI-FR-03). Errors fail the job;
+      # warnings such as "unsigned plugin" are reported only. The source-code analyzers
+      # (-sourceCodeUri: osv-scanner, gosec, code rules) are not run yet: see CI-FR-03 in
+      # docs/requirements/ci-release.md. The security job covers those with pnpm audit, gosec,
+      # govulncheck and CodeQL.
       - name: Validate plugin
         run: |
-          source_dir="${RUNNER_TEMP}/plugin-source"
-          mkdir -p "${source_dir}"
-          git archive HEAD | tar -x -C "${source_dir}"
-          docker run --pull=always \
-            -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
-            -v "${source_dir}:/source:ro" \
-            grafana/plugin-validator-cli -sourceCodeUri file:///source /archive.zip
+          docker run --pull=always -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
+            grafana/plugin-validator-cli /archive.zip
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
