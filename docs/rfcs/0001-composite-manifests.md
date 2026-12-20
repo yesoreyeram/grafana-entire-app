@@ -228,7 +228,7 @@ Rules:
   listener or scheme on a pinned host. Optional `networks` (CIDRs) constrain the addresses a pinned
   name may resolve to, checked at dial time after DNS, so a pinned name whose DNS answer points into a
   disallowed private range is refused. Both are enforced in addition to the admin's host policy
-  (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
+  (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, a TLS client certificate and key, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
 
 ### 5.2 Connection settings
 
@@ -532,8 +532,17 @@ Nothing relies on `PluginContext.User` during alert evaluation.
   destination for that connection ("Billing API's destination changed in revision 7; a connection admin
   must confirm"); draft runs never send credentials to an unconfirmed destination. The check runs in the
   backend on every request, so it also holds for manifests written straight into app settings.
-  Narrowing a pin needs no confirmation. Tested with a malicious draft and a malicious pin change using
-  canary secrets.
+  Narrowing a pin needs no confirmation. "Holds secrets" includes TLS client certificates, so an
+  mTLS-only service (auth `none`) must be pinned and confirmed too; Save & test refuses an unpinned one.
+  **Baseline for existing connections**, without asking for their secrets again: the registry keeps a
+  durable, append-only **destination log** per service (every published destination with its publish
+  time, written server-side at publish and seeded with each service's current destination when phase 1
+  first runs; drafts are never logged). A connection without a stored approval takes as its baseline
+  the destination that was current at the connection's own last update time (`Updated`, set by Grafana
+  when a connection editor saved it), or the seeded destination for connections older than the log. A
+  revision published after that time with another destination needs confirmation, and nothing a draft
+  or a later revision does can set the baseline. Tested with a malicious draft and a malicious pin
+  change using canary secrets, and with a legacy connection whose manifest changed after its last save.
 - **Client certificates stay with their origin.** A service with a TLS client certificate never follows
   a cross-origin redirect, and its TLS configuration offers the certificate only when the server name
   matches a pinned origin (`GetClientCertificate` checks it), so another server can't obtain it. SQL
@@ -840,3 +849,5 @@ first. Revision 2 resolves every finding as below.
 | 60  | Copilot                                | Budget status mapping not exclusive                                                                        | Explicit mapping per budget (§5.5)                                                                                                                                          |
 | 61  | Codex                                  | Conversion can't satisfy mandatory pins                                                                    | Conversion proposes pins from existing connections and lists excluded ones as breaking (§7.1)                                                                               |
 | 62  | Copilot                                | §14 decisions                                                                                              | Agreed with all five, conditions folded in above                                                                                                                            |
+| 63  | Codex                                  | Existing connections had no approved-destination baseline                                                  | Durable destination log; baseline from the connection's last update time (§6.5, CMP-SEC-13)                                                                                 |
+| 64  | Codex                                  | mTLS-only services escaped the pin and approval predicates                                                 | TLS client credentials count as secrets (§5.1, §6.5)                                                                                                                        |
