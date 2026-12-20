@@ -271,7 +271,7 @@ interface EntireVariableQuery {
        above 2^53 are never rounded (§2.1 result 1 shows scenes rounds number fields, so every field
        is sent as a string);
      - a non-integer number as `strconv.FormatFloat(v, 'g', -1, 64)`;
-     - a number that the source already decoded as `float64`, integral, with an absolute value of at least 2^53,, drops its
+     - a number that the source already decoded as `float64`, integral, with an absolute value of at least 2^53, drops its
        row (notice), because it can't be shown to be exact; the boundary itself is included, since
        `9007199254740993` rounds to exactly 2^53;
      - times as RFC 3339 UTC; booleans `true`/`false`;
