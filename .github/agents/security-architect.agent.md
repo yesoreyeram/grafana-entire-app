@@ -22,3 +22,10 @@ You are the security architect for **Entire**. Manifests let users make the Graf
 
 - Findings ranked by severity with file:line, exploit scenario and fix. Implement fixes with tests (including negative tests and fuzz targets for parsers).
 - Update `docs/requirements/security.md` and the security epic. Never weaken a control to make a test pass.
+
+## Decisions to hold the line on
+
+- **Unpublished drafts are confidential** (RFC 0005, #71): nothing unreviewed lives in the app's `jsonData`, which every app user can read through the settings API; `secureJsonFields` key names are visible, so never encode names in them.
+- **Plugin-to-plugin calls are authorized by RBAC on a verified service-account identity**, never by matching a login or name, and a service account never holds read and write on the same asset when one suffices.
+- **Fail closed** on every authorization dependency (RFC 0004 T2): no fallback to the org role.
+- Before accepting a finding about current behaviour, check it on the integration branch (`mvp`), not an RFC branch's older base.
