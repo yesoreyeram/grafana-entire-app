@@ -163,10 +163,22 @@ Other security rules:
   best-effort gate, like REG-NFR-04; custom RBAC follows REG-NFR-06); and is rate-limited per user
   (10 per minute).
 - **The password never comes back.** The response carries the parsed fields, warnings, errors and
-  `passwordSpan {start, end}`: the position of the password in the string the browser sent. The browser
-  cuts the password from its own copy into the secure Password field, then clears the text. The
+  `passwordSpan {start, end, encoding}`: where the **raw, still-encoded** password text sits in the
+  string the browser sent. `start` and `end` are UTF-16 code-unit offsets (JavaScript string indices,
+  end exclusive) and `encoding` says how to decode the cut text into the credential:
+  - `percent` (URL forms: `postgres://`, `mysql://`, `sqlserver://`, `clickhouse://`): percent-decoding
+    (`p%40ss` → `p@ss`); invalid escapes are a parse error, so the browser never sees them;
+  - `libpq` (`key=value`): strip the surrounding single quotes if present and unescape `\'` and `\\`;
+  - `ado` (ADO.NET): strip `{…}` and unescape `}}`, or strip `"…"`/`'…'` and unescape doubled quotes;
+  - `none` (go-sql-driver form, whose password is taken literally up to the last `@`).
+
+  The browser cuts the span from its own copy, decodes it with the small decoder for that encoding
+  (`src/shared/connstr.ts`), puts the result in the secure Password field and clears the text. The Go
+  parser and the TypeScript decoder share the fixture file (§8), so a case such as
+  `postgres://ro:p%40ss@db.internal/sales` must yield `p@ss` on both sides. The
   password crosses the wire once, in the request, which is never logged (router and handler tests
   assert it).
+
 - Every message the handler returns or logs is redacted with the parsed password.
 
 ### 4.5 Copy as connection string
@@ -258,9 +270,9 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 ## 8. Testing and documentation
 
 - **Fixtures:** `pkg/sqlconn/testdata/connstr/<driver>.json` with cases
-  `{input, want | error (exact) , warnings}`, used by the table tests, the handler tests and the fuzz
+  `{input, want | error (exact), warnings, password}`, where `password` is the decoded credential, used by the table tests, the handler tests and the fuzz
   seed corpus. Each format of §4.1, each catalog key and each TLS row of §4.3 has a case.
-- **Round trip:** an internal, unredacted `format(fields, password)` (the password cut from the input at `passwordSpan`) satisfies: parsing its output gives the same fields, warnings and password as parsing `x` (spans are compared by the text they point at, not their positions), and `format` is idempotent. The redacted user-facing format is tested for
+- **Round trip:** an internal, unredacted `format(fields, password)` (the password cut from the input at `passwordSpan` and decoded per its `encoding`) satisfies: parsing its output gives the same fields, warnings and password as parsing `x` (spans are compared by the text they point at, not their positions), and `format` is idempotent. The redacted user-facing format is tested for
   `password=***`.
 - **Differential tests** against the drivers' parsers, as an oracle only, on the subset both accept
   (host, port, database, user must agree):
