@@ -1,293 +1,361 @@
-# RFC 0002: SQL connection strings — paste a DSN, keep validated fields and separate secrets
+# RFC 0002: SQL connection strings — paste a connection string, keep validated fields and separate secrets
 
-| Field          | Value                                                                                   |
-| -------------- | --------------------------------------------------------------------------------------- |
-| Status         | Draft (in review)                                                                       |
-| Author         | Entire maintainers (drafted by Claude for Sriram)                                       |
-| Created        | 2026-12-20                                                                              |
-| Area           | sql, auth, security, ui                                                                 |
-| Requirements   | [sql-connector.md](../requirements/sql-connector.md) `SQL-FR-15`…`SQL-FR-20` (proposed) |
-| Decision owner | Repository owner                                                                        |
+| Field          | Value                                                                                                                                |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Status         | Draft (revision 2, after review)                                                                                                     |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                    |
+| Created        | 2026-12-20                                                                                                                           |
+| Area           | sql, auth, security, ui                                                                                                              |
+| Requirements   | [sql-connector.md](../requirements/sql-connector.md) `SQL-FR-15`…`SQL-FR-21`, `SQL-NFR-10`, `SQL-NFR-11` (all `Proposed (RFC 0002)`) |
+| Related        | RFC 0001 (composite manifests): §4.8                                                                                                 |
+| Decision owner | Repository owner                                                                                                                     |
 
 ## 1. Summary
 
-SQL connections today are configured field by field: host, port, database, username, password,
-TLS mode, CA, client certificate and key (SQL-FR-02). Database users and DBAs usually hand over a
+SQL connections are configured field by field today: host, port, database, username, password, TLS
+mode, CA, client certificate and key (SQL-FR-02). Database consoles and DBAs usually hand over a
 **connection string** instead (`postgres://…`, `user:pass@tcp(host)/db`, `Server=…;Database=…`,
 `clickhouse://…`).
 
-This RFC proposes that the connection editor (and provisioning) **accept a connection string as
-input**, parse it **on the server** with a strict, per-driver allow-list, and store the result as
-the **same validated fields** as today, with the **password and TLS material in
-`secureJsonData`**, separately from the string. The raw string is **never stored, never passed to
-a driver and never logged**. Every security property of the current design holds, because drivers
-still build their configuration from the validated `Endpoint` (`pkg/sqlconn`) only.
+This RFC proposes an **Import from connection string** action in the connection editor, and a
+provisioning key, that parse a connection string **in the backend** with a strict per-driver
+catalog of keys and fill the **same validated fields** as today. The password goes to
+`secureJsonData`, TLS stays in its own section, and the connection string itself is **never stored,
+never passed to a driver and never logged**. Drivers keep building their configuration from the
+validated `Endpoint` in `pkg/sqlconn` only, so every security property of the current design holds.
 
 ## 2. Motivation
 
-- **Speed and fewer mistakes:** copying five values from a DSN into five fields invites typos
-  (port, database name, user); pasting one string doesn't.
-- **Familiarity:** cloud consoles (RDS, Azure SQL, Cloud SQL, ClickHouse Cloud, Supabase, Neon)
-  show a connection string first.
-- **Provisioning:** teams migrating from other tools already have DSNs in their configuration.
-- **Round trip:** DBAs and support need to see "what is this connection pointing at" in the
-  format they know.
+- **Speed and fewer mistakes:** one paste instead of copying five values into five fields.
+- **Familiarity:** cloud consoles (RDS, Azure SQL, Cloud SQL, ClickHouse Cloud, Supabase, Neon) show a
+  connection string first.
+- **Provisioning:** teams moving from other tools already keep connection strings in their
+  configuration.
+- **Round trip:** DBAs and support want to see "what does this connection point at" in the format they
+  know.
 
-### Why not simply store the DSN?
+### Why not store the connection string and pass it to the driver?
 
-`pkg/sqlconn` deliberately builds driver configuration from validated fields, "never from a DSN
-string a user typed, so a field value can't add driver options". A raw DSN passed to a driver
-can:
+`pkg/sqlconn` builds driver configuration from validated fields so that a value can't add driver
+options. A connection string passed to a driver could:
 
-| Driver     | What a raw DSN could do                                                                                                                                                                                                                                                       |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PostgreSQL | `sslmode=disable` / `prefer`; multiple hosts with fallback; `host=/var/run/postgresql` (a Unix socket on the Grafana server); `passfile`, `service`, `sslrootcert=/path` (read files of the Grafana server); `options=-c default_transaction_read_only=off` (undo read-only). |
-| MySQL      | `allowAllFiles=true` / `LOAD DATA LOCAL INFILE` (read server files); `allowCleartextPasswords`, `allowOldPasswords`; `tls=skip-verify`; `interpolateParams=true` (client-side value interpolation); `multiStatements=true`.                                                   |
-| SQL Server | `TrustServerCertificate=true`; `encrypt=disable`; instance names (SQL Browser UDP lookups); Windows/integrated auth as the Grafana service identity; `ApplicationIntent`, `failoverpartner` (a second host).                                                                  |
-| ClickHouse | `secure=false`, `skip_verify=true`; HTTP protocol (follows the Grafana server's proxy variables); `settings` like `readonly=0`.                                                                                                                                               |
+| Driver     | What a connection string passed through could do                                                                                                                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL | turn TLS off or stop verifying (`sslmode=disable`, `prefer`); add fallback hosts; use a Unix socket on the Grafana server (`host=/var/run/postgresql`); read server files (`passfile`, `service`, `sslrootcert=/path`); undo read-only (`options=-c default_transaction_read_only=off`). |
+| MySQL      | read server files (`allowAllFiles`, `LOAD DATA LOCAL INFILE`); allow cleartext or old passwords; skip verification (`tls=skip-verify`); interpolate values on the client (`interpolateParams`); allow several statements (`multiStatements`).                                            |
+| SQL Server | trust any certificate (`TrustServerCertificate=true`); turn encryption off; look up instances over UDP; log in as the Grafana service's Windows identity; add a failover host; read certificate files (`certificate=/path`).                                                             |
+| ClickHouse | turn TLS off or skip verification (`secure=false`, `skip_verify=true`); switch to HTTP, which follows the Grafana server's proxy variables; change `readonly`.                                                                                                                           |
 
-So a DSN must be **parsed into fields**, not passed through.
+So a connection string must be **parsed into fields**, never passed through.
 
 ### Goals
 
-1. Accept connection strings for each supported driver in their common formats.
-2. Parse on the **server**; store only validated fields; secrets in `secureJsonData`.
-3. Map security options (TLS) **onto the existing TLS fields**, and refuse anything that would
-   weaken them unless the same explicit choice the form already requires is made.
-4. Refuse — never silently drop — options outside a per-driver allow-list, naming the key.
-5. Offer a redacted "copy as connection string" view.
-6. Same behaviour in the UI and in provisioning.
+1. Accept exactly the formats in §4.1 for each supported driver.
+2. Parse in the **backend**; fill only validated fields; the password goes to `secureJsonData`.
+3. Map TLS options **onto the existing TLS mode**, only ever to the same or stricter security.
+4. **Refuse** keys that would change security or behaviour, naming the key; keys that Entire already
+   handles are dropped with a visible warning; nothing is dropped silently.
+5. A redacted **Copy as connection string**.
+6. The same parser for the editor and provisioning.
 
 ### Non-goals
 
-- Passing arbitrary driver options through (the point of this RFC is that we don't).
-- Multi-host / failover connections, Unix sockets, Windows integrated auth, Kerberos, cloud IAM
-  tokens (AUTH-FR-09 covers cloud auth later; see §9).
+- Passing driver options through, or storing extra options (v1 stores only the SQL-FR-02 fields).
+- Multi-host or failover connections, Unix sockets, named pipes, instance names, Windows integrated
+  auth, Kerberos, cloud IAM tokens (cloud auth is AUTH-FR-09, later).
+- Manifest-level control of the input method (dropped in review as not needed; §11).
 - Changing how queries run.
 
 ## 3. Use cases
 
-| #    | Who               | Scenario                                                                                                                 |
-| ---- | ----------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| UC-1 | Connection admin  | Pastes `postgres://grafana_ro:s3cret@db.internal:5432/sales?sslmode=verify-full` from the RDS console.                   |
-| UC-2 | Connection admin  | Pastes an Azure SQL ADO string `Server=tcp:x.database.windows.net,1433;Database=crm;User ID=ro;Password=…;Encrypt=True;` |
-| UC-3 | Connection admin  | Pastes `ro:pw@tcp(mysql.internal:3306)/shop?tls=true&timeout=5s`.                                                        |
-| UC-4 | Connection admin  | Pastes `clickhouse://ro:pw@ch.internal:9440/analytics?secure=true`.                                                      |
-| UC-5 | Platform engineer | Provisions connections from YAML using `jsonData.connectionString` + `secureJsonData.password`.                          |
-| UC-6 | Support / DBA     | Copies a redacted connection string of an existing connection to compare with the database config.                       |
-| UC-7 | Connection admin  | Pastes a string with `sslmode=disable` for a local dev database and must confirm "disable TLS" like in the form.         |
+| #    | Who               | Scenario                                                                                                              |
+| ---- | ----------------- | --------------------------------------------------------------------------------------------------------------------- |
+| UC-1 | Connection admin  | Pastes `postgres://grafana_ro:s3cret@db.internal:5432/sales?sslmode=require` from the RDS console.                    |
+| UC-2 | Connection admin  | Pastes an Azure SQL string `Server=tcp:x.database.windows.net,1433;Database=crm;User ID=ro;Password=…;Encrypt=True;`. |
+| UC-3 | Connection admin  | Pastes `ro:pw@tcp(mysql.internal:3306)/shop?tls=true&timeout=5s`.                                                     |
+| UC-4 | Connection admin  | Pastes `clickhouse://ro:pw@ch.internal:9440/analytics?secure=true`.                                                   |
+| UC-5 | Platform engineer | Provisions connections from YAML with `secureJsonData.connectionString`.                                              |
+| UC-6 | Support / DBA     | Copies a redacted connection string of an existing connection.                                                        |
+| UC-7 | Connection admin  | Pastes a local dev string with `sslmode=disable`: told to choose Disable in the TLS section instead.                  |
 
 ## 4. Proposal
 
-### 4.1 Parsing, on the server
+### 4.1 Formats, parsed by our own parsers
 
-- New package functions `sqlconn.ParseConnectionString(driver, s string) (Parsed, error)` with
-  one parser per driver: `dsn_postgres.go`, `dsn_mysql.go`, `dsn_mssql.go`, `dsn_clickhouse.go`.
-- Formats:
+`sqlconn.ParseConnectionString(driver, s string) (Parsed, error)`, one small parser per driver
+(`dsn_postgres.go`, `dsn_mysql.go`, `dsn_mssql.go`, `dsn_clickhouse.go`). The drivers' own parsers are
+**not** used at runtime: they read environment variables and files and accept options we refuse. They
+are used only as a test oracle (§8).
 
-| Driver     | Accepted                                                                                                                                                |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PostgreSQL | `postgres://` / `postgresql://` URLs; libpq `key=value` strings (quoted values, escapes)                                                                |
-| MySQL      | go-sql-driver form `user:pass@tcp(host:port)/db?opts`; `mysql://user:pass@host:port/db?opts` URLs                                                       |
-| SQL Server | `sqlserver://user:pass@host:port?database=db&…` URLs; ADO `Key=Value;` strings (`Server`, `Data Source`, `Address` aliases, `tcp:` prefix, `host,port`) |
-| ClickHouse | `clickhouse://user:pass@host:port/db?opts` URLs (native protocol only)                                                                                  |
+| Driver     | Accepted formats                                                                                                                                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL | `postgres://` and `postgresql://` URLs; libpq `key=value` strings with single-quoted values and `\` escapes.                                                                                                                  |
+| MySQL      | `user:pass@tcp(host:port)/db?opts` (the go-sql-driver form); `mysql://user:pass@host:port/db?opts` URLs.                                                                                                                      |
+| SQL Server | `sqlserver://user:pass@host:port?database=db&…` URLs; ADO.NET `Key=Value;` strings (`Server`, `Data Source`, `Address`, `Addr`, `Network Address`; `tcp:` prefix; `host,port`; `{…}` quoting). The `odbc:` prefix is refused. |
+| ClickHouse | `clickhouse://user:pass@host:port/db?opts` (native protocol). `http://` and `https://` are refused.                                                                                                                           |
 
-- Parsers are **our own small parsers**, not the drivers' DSN parsers, because the drivers'
-  parsers apply defaults and environment (`PG*` variables, service files) and accept options we
-  must refuse. Where a driver exposes a pure parser that applies no environment, the
-  implementation may wrap it, as long as the allow-list is applied to its output.
-- `Parsed` holds exactly the fields of SQL-FR-02 plus the allow-listed options:
-  `Host, Port, Database, Username, Password, TLSMode, Options map[string]string, Warnings []string`.
-- After parsing, the fields go through the **same validation** as today (`FromSettings`:
-  host rules, port range, names, TLS rules, host policy at dial time), so there is still only one
-  path to a driver.
+Parsing rules for every format:
 
-### 4.2 Allow-list per driver
+- URL userinfo and query values are percent-decoded; MySQL's form splits user info at the **last** `@`
+  so passwords may contain `@`.
+- IPv6 hosts in brackets (`[::1]`); IDN hosts are refused with "enter the punycode form" (the host
+  validator accepts ASCII names only).
+- Keys are matched case-insensitively where the driver does (ADO.NET, libpq is case-sensitive) and
+  **duplicate keys are an error**.
+- Input is at most 4 KiB.
 
-Each driver has three lists, kept in code and documented in `docs/requirements/sql-connector.md`:
+`Parsed` holds exactly the SQL-FR-02 fields that can come from a string — `Host`, `Port`, `Database`,
+`Username`, `TLSMode` — plus `PasswordSpan *{Start, End}` (§4.4) and `Warnings []string`. After
+parsing, `Host`, `Port`, `Database` and `Username` go through the same checks as `FromSettings`
+(`checkHost`, `portOrDefault`, `checkName`); the TLS material isn't available at parse time, so the full
+`FromSettings` validation still runs on Save & test, as today.
 
-- **Mapped**: options that become existing fields (`host`, `port`, `dbname`/`database`,
-  `user`, `password`, TLS options → `tlsMode`).
-- **Allowed**: options that are safe to keep and are stored in a new `jsonData.sqlOptions` map,
-  each with a type and bounds, for example:
-  - PostgreSQL: `application_name` (≤ 64 chars), `connect_timeout` (1–10 s, capped by the existing
-    10 s limit);
-  - MySQL: `timeout` (≤ 10 s), `charset` (from a list), `collation` (from a list);
-  - SQL Server: `app name`, `connection timeout` (≤ 10 s);
-  - ClickHouse: `dial_timeout` (≤ 10 s), `compress` (`lz4`/`zstd`/`none`).
-    The runtime applies them explicitly; they never reach the driver as raw text.
-- **Refused**: everything else, with a message naming the key and, for known dangerous keys, why
-  (`"allowAllFiles" is not allowed: it lets the database read files of the Grafana server`).
+### 4.2 Key catalog per driver
 
-Unknown keys are refused, not ignored (CMP-style "no silent drops"), so a user is never surprised
-that an option they pasted had no effect.
+Each driver has a catalog in code, rendered into `docs/requirements/sql-connector.md` by a test so the
+docs never drift:
 
-### 4.3 TLS and other security options stay separate
+- **Mapped:** keys that become fields — host, port, database or dbname, user, password, and TLS keys
+  (§4.3).
+- **Dropped with a warning:** keys Entire already handles or overrides, so they would have no effect:
+  `application_name` / `app name` (Entire sets its own, which DBAs use to find Grafana sessions),
+  `connect_timeout` / `timeout` / `dial_timeout` / `connection timeout` (capped at 10 s by Entire),
+  MySQL `charset` `utf8mb4` or `utf8`, `parseTime`, `loc=UTC`, ClickHouse `compress`. The preview shows
+  "Ignored: application_name (Entire sets its own)".
+- **Refused:** every other key, with a message naming the key and, for known dangerous keys, why
+  (`allowAllFiles is not allowed: it lets the database read files of the Grafana server`). Other
+  charsets are refused (multi-byte charsets reopen escaping attacks).
 
-- TLS options in the string map onto `tlsMode` (`verify-full` | `disable`) — never onto a raw
-  option:
-  - `sslmode=verify-full`, `encrypt=true` + `TrustServerCertificate=false`, `tls=true`,
-    `secure=true` → `verify-full`.
-  - `sslmode=require` / `verify-ca` / `prefer` / `allow`, `TrustServerCertificate=true`,
-    `tls=skip-verify`, `tls=preferred`, `skip_verify=true` → **refused** with the message that
-    Entire only supports verified TLS (there is no encrypt-without-verify mode, SQL-FR-02).
-  - `sslmode=disable`, `encrypt=disable`/`false`, `tls=false`, `secure=false` →
-    `disable`, **only** when the request also carries the explicit `allowInsecure` confirmation
-    the form already asks for; otherwise refused with "confirm 'Disable TLS' to use this".
-  - No TLS option → `verify-full` (today's default).
-- **Certificates and keys are never read from paths** in the string (`sslrootcert`, `sslcert`,
-  `sslkey`, `ssl-ca`, `certificate`): refused, with "paste the PEM into the TLS section". CA,
-  client certificate and client key keep their own fields (CA and certificate in
-  `secureJsonData` as today, key always in `secureJsonData`).
-- **Password**: if present in the string it goes straight to `secureJsonData.password`. If the
-  connection already has a stored password and the string carries a different one, the editor
-  asks "Replace the stored password?" (default: keep). A string without a password keeps the
-  stored one.
-- **Read-only cannot be undone**: options that change session settings (`options=`, `-c`,
-  `default_transaction_read_only`, ClickHouse `readonly`, MySQL `sql_mode` changes) are refused
-  (SQL-NFR-01).
-- **Single host only**: host lists, `failoverpartner`, `target_session_attrs`, Unix sockets
-  (`host=/…`, `unix(`), named pipes, instance names (`host\instance`) are refused.
-- **Auth methods**: only username + password (SQL-FR-02); `Integrated Security`, `Trusted_Connection`,
-  `authenticator`, `krbsrvname`, `Authentication=Active…` are refused today and become mappings
-  when AUTH-FR-09 adds those auth types.
+Errors name a key only if it is **in the catalog**. Text that isn't a known key is reported by
+position only (`unexpected text at character 42`), so a wrongly quoted password (`Password=ab;cd;`,
+`password=a b`) never appears in a message.
 
-### 4.4 Where the string goes, and where it doesn't
+### 4.3 TLS stays its own section and can only get stricter
 
-- **UI:** the config editor posts the string to a datasource resource call
-  `POST /resources/sql/parse` (connection editor permission), which returns the parsed fields,
-  the redacted string, warnings and errors (with the position of the offending key). The browser
-  fills the fields from the response. The string is held only in component state, and the input is
-  cleared after a successful parse. The password from the response is written into the
-  secure password field and never echoed back.
-  - Resource calls need a saved instance; for a new, unsaved connection the editor uses the app
-    backend's equivalent endpoint (`/api/plugins/yesoreyeram-entire-app/resources/sql/parse`), which
-    has no access to any connection's secrets. (Alternative: a shared TypeScript parser — rejected,
-    §9.)
-- **Provisioning:** `jsonData.connectionString` (without password) and
-  `secureJsonData.connectionString` (with password) are accepted. On first load the backend
-  parses it; the effective configuration is the parsed fields. Because the backend can't rewrite
-  provisioned settings, the string stays in the provisioned file but the runtime only ever uses
-  the parse result; a parse failure is reported by Save & test and every query, like any invalid
-  setting today. Fields set explicitly next to the string win, with a warning on conflict.
-- **Never:** stored by the UI, logged, returned unredacted, put in frame meta or error messages.
-  Errors quote the **key**, never the value.
+| In the connection string                                                                                                                                                | Result                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No TLS key                                                                                                                                                              | `verify-full` (today's default)                                                                                                                                 |
+| `sslmode=verify-full`; `encrypt=true` or `strict` with `TrustServerCertificate=false` or absent; MySQL `tls=true`, `ssl-mode=VERIFY_IDENTITY`; ClickHouse `secure=true` | `verify-full`                                                                                                                                                   |
+| `sslmode=require`, `verify-ca`, `prefer`, `allow`; MySQL `tls=preferred`, `ssl-mode=REQUIRED`, `VERIFY_CA`, `PREFERRED`                                                 | `verify-full` with a warning: "Entire verifies the certificate and host name. For a self-signed server, add its CA in the TLS section." Stricter, never weaker. |
+| `TrustServerCertificate=true`; MySQL `tls=skip-verify`; ClickHouse `skip_verify=true`                                                                                   | **Refused**: "Entire only connects with a verified certificate. Remove this and add the server's CA in the TLS section."                                        |
+| `sslmode=disable`; `encrypt=false` or `disable`; MySQL `tls=false`, `ssl-mode=DISABLED`; ClickHouse `secure=false`                                                      | **Refused**: "To connect without TLS, choose Disable in the TLS section." A connection string never turns TLS off.                                              |
+| Certificate or key paths (`sslrootcert`, `sslcert`, `sslkey`, `ssl-ca`, `certificate`, `servercertificate`, `hostnameincertificate`)                                    | **Refused**: "paste the PEM into the TLS section" (paths would read files of the Grafana server).                                                               |
+
+ClickHouse on port 9440 without `secure` is `verify-full`, consistent with SQL-FR-14. CA, client
+certificate and client key keep their own fields in `secureJsonData`, as today.
+
+Other security rules:
+
+- **Read-only can't be undone:** `options`, `-c`, `default_transaction_read_only`, ClickHouse
+  `readonly`, MySQL `sql_mode` and any session setting are refused (SQL-NFR-01).
+- **One host only:** host lists, `failoverpartner`, `target_session_attrs`, sockets (`host=/…`,
+  `unix(`), named pipes and instance names (`host\instance`) are refused.
+- **Username and password only:** `Integrated Security`, `Trusted_Connection`, `authenticator`,
+  `krbsrvname`, `Authentication=Active…` are refused; they become mappings when AUTH-FR-09 adds those
+  auth types.
+
+### 4.4 The parse resource and the password
+
+- Endpoint: the datasource resource `POST sql/parse`. The connection editor only exists once Grafana
+  has created the datasource, and `NewDatasource` never fails on invalid settings, so no app endpoint is
+  needed.
+- **It is safe for anyone who can call it.** Grafana authorises datasource resource calls by query
+  access, and the plugin sees only the org role, so it can't enforce "connection editors only". The
+  handler therefore: reads no connection settings or secrets; does no network I/O and no DNS (no
+  host-policy oracle); accepts ≤ 4 KiB; requires a signed-in user with org role Editor or Admin (a
+  best-effort gate, like REG-NFR-04; custom RBAC follows REG-NFR-06); and is rate-limited per user
+  (10 per minute).
+- **The password never comes back.** The response carries the parsed fields, warnings, errors and
+  `passwordSpan {start, end}`: the position of the password in the string the browser sent. The browser
+  cuts the password from its own copy into the secure Password field, then clears the text. The
+  password crosses the wire once, in the request, which is never logged (router and handler tests
+  assert it).
+- Every message the handler returns or logs is redacted with the parsed password.
 
 ### 4.5 Copy as connection string
 
-- A read-only, redacted rendering of the current fields in the driver's canonical format, with
-  `password=***`, built in the backend (`sqlconn.Format(endpoint, redact=true)`), shown in a
-  `ClipboardButton`. Useful for UC-6. It includes `sslmode=verify-full` etc. so it reflects the
-  effective security.
+Built **in the browser** from the connection's `jsonData` (host, port, database, user, TLS mode), which
+holds no secrets, in the driver's canonical format with `password=***` and the effective TLS keys (for
+example `sslmode=verify-full`). `ClipboardButton` needs a synchronous `getText`, which this allows.
+Read-only users can copy too. Importing a string whose password is exactly `***` keeps the stored
+password, so a copied string can be pasted back safely.
 
-### 4.6 Manifest control
+### 4.6 Provisioning
 
-A sql manifest may restrict how its connections are entered:
+- Only `secureJsonData.connectionString` is accepted (it may hold a password). A
+  `jsonData.connectionString` is **refused**: the connection fails Save & test and every query with
+  "connectionString must be in secureJsonData", naming the key only, because `jsonData` is readable by
+  anyone with `datasources:read`.
+- The backend parses it when the instance loads; the effective configuration is the parse result. A
+  field set explicitly next to it with a **different** value is an error, not a warning.
+- The parsed password joins the connection's redaction set (`secrets()`), together with the whole
+  string.
+- Warnings are reported once per instance (in the "Connection configured" log line at warn level, keys
+  only, and in the Save & test message), never per query. Parse failures are `downstream` errors.
 
-```json
-"connection": { "input": "both" }   // "fields" | "string" | "both" (default "both")
-```
+### 4.7 Editor experience (summary; details in §6)
 
-and may **narrow** (never widen) the allowed options per driver:
+An **Import from connection string** action at the top of the SQL section, not a second mode: the
+fields stay the single source of truth.
 
-```json
-"connection": { "allowedOptions": ["application_name"] }
-```
+### 4.8 Composite connections (RFC 0001)
 
-Platform teams can require fields only for sensitive databases.
+In a composite connection, Import lives inside each sql service's section and fills
+`jsonData.services.<key>.*`, with the password in `secureJsonData["services.<key>.password"]`.
+Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 
 ## 5. Security considerations
 
-| #   | Threat                                                                                             | Mitigation                                                                                                 | Req        |
-| --- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------- |
-| T1  | Option smuggling (a DSN adds driver options that weaken TLS, read files, undo read-only).          | Parse into fields; allow-list; refuse unknown keys; drivers configured from `Endpoint` only.               | SQL-FR-16  |
-| T2  | TLS downgrade by pasting a console string with `sslmode=require` or `TrustServerCertificate=true`. | Map to `verify-full` or refuse; `disable` needs the explicit confirmation.                                 | SQL-FR-17  |
-| T3  | Reading files of the Grafana server via cert/key paths, `passfile`, `service`, `allowAllFiles`.    | Refused; PEM only through the TLS fields.                                                                  | SQL-FR-17  |
-| T4  | SSRF / internal reach via host lists, sockets, instance lookups.                                   | Single host only; host policy at dial time (SQL-NFR-06) unchanged.                                         | SQL-FR-16  |
-| T5  | Secret leakage: the string carries the password.                                                   | Never stored or logged; parse endpoint redacts; password goes to `secureJsonData`; errors quote keys only. | SQL-FR-15  |
-| T6  | Parser bugs (crafted strings, quoting, encoding).                                                  | Small dedicated parsers; fuzz tests (SEC-NFR-05); round-trip property tests (`Format(Parse(x))` stable).   | SQL-NFR-10 |
-| T7  | Abuse of the parse endpoint (DoS, probing).                                                        | Input ≤ 4 KiB; requires datasource/app write permission; does no network I/O (parse only, no connect).     | SQL-FR-15  |
-| T8  | Unicode/IDN tricks in host names.                                                                  | Same host validation as today; punycode shown in the parsed preview.                                       | SQL-FR-16  |
+| #   | Threat                                                                                            | Mitigation                                                                                                                                 | Req                   |
+| --- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
+| T1  | **Option smuggling**: a string adds driver options that weaken TLS, read files or undo read-only. | Parsed into fields; per-driver catalog; refused keys named; drivers configured from `Endpoint` only.                                       | SQL-FR-16             |
+| T2  | **TLS downgrade** from a console string.                                                          | Mapping only to the same or stricter mode; skip-verify refused; disable only through the TLS section.                                      | SQL-FR-17             |
+| T3  | **Server file reads** through certificate paths, `passfile`, `service`, `allowAllFiles`.          | Refused; PEM only through the TLS fields.                                                                                                  | SQL-FR-17             |
+| T4  | **Internal reach** through host lists, sockets, instance lookups.                                 | One host only; host policy at dial time (SQL-NFR-06) unchanged.                                                                            | SQL-FR-16             |
+| T5  | **Password leakage**: in the response, in logs, in errors that quote misparsed text.              | `passwordSpan` instead of the password; request never logged; errors name catalog keys or positions only; messages redacted; canary tests. | SQL-FR-15, SQL-NFR-11 |
+| T6  | **Parser bugs** with crafted input, quoting, encoding.                                            | Small dedicated parsers; fuzzing; round-trip and differential tests (SQL-NFR-10).                                                          | SQL-NFR-10            |
+| T7  | **Endpoint abuse**: probing or load.                                                              | No settings, secrets, DNS or network I/O; ≤ 4 KiB; role gate; per-user rate limit.                                                         | SQL-FR-21             |
+| T8  | **IDN tricks** in host names.                                                                     | IDN refused; enter punycode; same host validation as today.                                                                                | SQL-FR-16             |
+| T9  | **Provisioned secrets in plain `jsonData`**.                                                      | `jsonData.connectionString` refused; secure key only; parsed password redacted.                                                            | SQL-FR-20             |
+| T10 | **A copied, redacted string pasted back sets the password to `***`**.                             | `***` means "keep the stored password".                                                                                                    | SQL-FR-19             |
 
 ## 6. UX
 
-- The SQL section of the connection editor gets a segmented control: **Fields** | **Connection
-  string** (`RadioButtonGroup`, shown only when the manifest allows both).
-- **Connection string** mode: one `TextArea` (monospace, `autoComplete="off"`,
-  `spellCheck=false`), placeholder with the driver's format, a **Parse** button (also on blur).
-- After parsing, a **preview** lists what was understood, using the existing field components in
-  read-only form: Host, Port, Database, User, Password (`configured`), TLS (`Verify full`), and
-  "Extra options: application_name=grafana". Errors show inline under the text area with the key
-  highlighted (`"sslmode=require" is not supported: Entire verifies certificates. Use verify-full,
-or confirm Disable TLS.`).
-- **Apply** fills the fields and switches back to **Fields** mode so the user sees exactly what
-  will be saved; nothing is saved until **Save & test**.
-- TLS stays a separate section (mode, CA, client cert, client key) in both modes.
-- **Copy as connection string** (redacted) sits next to the fields in Fields mode.
-- Accessibility: labelled inputs, errors linked with `aria-describedby`, keyboard-only flow.
+- The SQL section gets a secondary button **Import from connection string** at its top. It opens a
+  `ControlledCollapse` with a full-width monospace `TextArea` (label "Connection string",
+  `spellCheck={false}`, `autoComplete="off"`), a per-driver placeholder example, a format hint
+  ("Looks like an ADO.NET string"), the description "You can leave the password out and type it in the
+  Password field", and a **Parse** button (parsing also runs on paste).
+- **On error** the text stays so the user can fix it. Errors are listed in an `Alert` under the text
+  area, linked with `aria-describedby`, each key in `<code>`. TLS refusals offer an inline action:
+  "Remove and verify instead". A string of another driver gets a specific message ("This looks like a
+  MySQL connection string; this connection uses PostgreSQL").
+- **On success** the password is moved into the secure Password field and the text area is cleared
+  immediately. A **preview** shows what was understood using read-only `Field`s: Host, Port, Database,
+  User, Password ("from connection string"), TLS ("Verify full"), and any warnings ("Ignored:
+  application_name"). When a password is already stored, a `Checkbox` "Replace the stored password" is
+  shown, unchecked.
+- **Apply** fills the fields and closes the import panel; nothing is saved before **Save & test**.
+- **Copy as connection string** (`ClipboardButton`) sits under the fields.
+- Read-only viewers don't see Import. A provisioned connection shows an info `Alert`: "Provisioned from a
+  connection string; these are the parsed values", with any conflicts.
+- Fits 1280 px; keyboard-only flow; axe clean (UI-NFR-03).
 
 ### Sample workflow
 
-1. New connection → manifest `postgres-sample` → SQL section → **Connection string**.
-2. Paste `postgres://grafana_ro:pw@db.internal:5432/sales?sslmode=require&application_name=grafana`.
-3. Parse → error on `sslmode=require` with the explanation; user changes it to `verify-full`.
-4. Parse → preview; Apply → fields filled, password stored as secret, string cleared.
-5. Save & test → `Connected: PostgreSQL 16.4 (read-only session)`.
+1. New connection → manifest `postgres-sample` → SQL section → **Import from connection string**.
+2. Paste `postgres://grafana_ro:pw@db.internal:5432/sales?sslmode=require&application_name=x`.
+3. Preview: Host `db.internal`, Port 5432, Database `sales`, User `grafana_ro`, Password from the
+   connection string, TLS Verify full; warnings: "sslmode=require: Entire verifies the certificate…",
+   "Ignored: application_name (Entire sets its own)".
+4. Apply → Save & test → "Connected: PostgreSQL 16.4".
 
-## 7. Observability and audit
+## 7. Observability
 
-- Parse requests log at debug: driver, outcome, count of refused keys, never values.
-- Metric `entire_sql_dsn_parse_total{driver,outcome}` (bounded labels).
-- No audit change: connection settings changes are audited by Grafana.
+- `entire_sql_connection_string_parse_total{driver,outcome}` with `outcome` a closed enum: `ok`,
+  `syntax`, `refused_key`, `tls_refused`, `too_large`, `rate_limited`; and
+  `entire_sql_connection_string_refused_total{driver,key}` where `key` comes from a fixed list of
+  security-relevant keys, anything else counted as `other`.
+- Parse requests log at debug (driver, outcome, refused key count); refusals for security reasons log
+  at info with the user's login and key names only. Never values.
 
-## 8. Testing
+## 8. Testing and documentation
 
-- Table-driven tests per driver: every accepted format, every mapped option, every refused key
-  with its message; TLS mapping table; password handling.
-- **Fuzz** each parser (SEC-NFR-05) and a round-trip property: for every accepted input,
-  `Parse(Format(Parse(x)))` equals `Parse(x)`.
-- Differential tests against the drivers' own parsers on the accepted subset (same host, port,
-  database, user), so we never disagree with the driver on what a string means.
-- Resource handler tests: size limit, permissions, redaction, no network I/O.
-- Jest/RTL: mode switch, preview, error placement, password replace prompt, clearing the input.
-- e2e: paste → apply → save & test against the dev PostgreSQL (SQL-FR-09 containers).
+- **Fixtures:** `pkg/sqlconn/testdata/connstr/<driver>.json` with cases
+  `{input, want | error (exact) , warnings}`, used by the table tests, the handler tests and the fuzz
+  seed corpus. Each format of §4.1, each catalog key and each TLS row of §4.3 has a case.
+- **Round trip:** an unredacted internal `format(Parsed)` satisfies `Parse(format(Parse(x))) == Parse(x)`
+  for every accepted input, and `format` is idempotent. The redacted user-facing format is tested for
+  `password=***`.
+- **Differential tests** against the drivers' parsers, as an oracle only, on the subset both accept
+  (host, port, database, user must agree):
+  - pgx `pgconn.ParseConfig`: reads `PG*` variables, the password and service files, certificate files,
+    and defaults to a Unix socket and the OS user. The test unsets every `PG*`, points `PGPASSFILE` and
+    `PGSERVICEFILE` at missing temp paths, sets `HOME` to a temp dir (`t.Setenv`, not parallel), uses no
+    certificate keys, and compares after pgx's documented defaults.
+  - go-sql-driver `mysql.ParseDSN`: pure, but only the `user:pass@tcp()` form.
+  - go-mssqldb `msdsn.Parse`: reads certificate files and `MSSQL_USE_EPA`; certificate keys excluded,
+    `odbc:` refused by ours.
+  - clickhouse-go `clickhouse.ParseDSN`: pure; only `clickhouse://`.
+- **Fuzz** each parser (`FuzzParsePostgres`, `FuzzParseMySQL`, `FuzzParseMSSQL`, `FuzzParseClickHouse`,
+  in `mise run test:fuzz`): never panics; no output (fields, warnings, errors) contains a substring of
+  the password longer than 3 characters.
+- **Handler:** size limit, role gate, rate limit, redaction, and **no I/O**: a dialer and resolver that
+  fail the test if called. A canary password is absent from logs, errors, metrics output and the
+  response.
+- **Provisioning:** `jsonData.connectionString` refused; conflicts are errors; the parsed password is
+  redacted from errors.
+- **Jest/RTL:** import panel, parse on paste, error list, clearing after success, replace-password
+  checkbox, copy text, read-only and provisioned states.
+- **e2e:** paste → apply → Save & test against the dev PostgreSQL; a refused key shows its error
+  (`getByRole('textbox', { name: 'Connection string' })`).
+- **Docs:** a per-driver table of mapped, ignored and refused keys generated from the catalog; a
+  provisioning example; troubleshooting for `sslmode=require`, `TrustServerCertificate` and self-signed
+  servers.
+- **ADR** (on acceptance): "driver configuration only from validated fields, never from a connection
+  string" — today a code comment only.
 
 ## 9. Alternatives considered
 
-1. **Store the DSN and pass it to the driver.** Rejected: T1–T4.
-2. **Parse in the browser (TypeScript).** Faster feedback and no resource call for unsaved
-   connections, but two parsers to keep identical, and provisioning still needs Go. Rejected as the
-   source of truth; a thin client-side hint (detect the format) is fine.
-3. **Only document how to split a DSN.** Cheapest, but doesn't solve UC-1..UC-5.
-4. **Accept driver options as a free-form key/value table.** Same risks as (1) without the
-   convenience.
+1. **Store the connection string and pass it to the driver.** Rejected: T1–T4.
+2. **Parse in the browser (TypeScript) with shared fixtures.** Instant feedback and no resource call,
+   but two parsers to keep identical and provisioning still needs Go. Rejected as the source of truth; a
+   client-side format hint is fine.
+3. **Only document how to split a connection string.** Doesn't solve UC-1 to UC-5.
+4. **A free-form driver options table.** Same risks as (1).
+5. **Allow a small set of extra options (`jsonData.sqlOptions`).** Considered in revision 1; dropped,
+   because every candidate is already set or capped by Entire.
 
 ## 10. Pros and cons
 
-**Pros:** faster, fewer typos, familiar; keeps the single validated path; makes security choices
-visible (TLS mapping messages teach users); provisioning-friendly; redacted round trip.
+**Pros:** faster, fewer typos, familiar; keeps the single validated path to the drivers; makes security
+choices visible (the TLS messages teach users); provisioning-friendly; safe redacted round trip.
 
-**Cons:** four parsers to maintain against evolving driver formats; refusing common console
-options (`sslmode=require`) may surprise users (mitigated by clear messages); a small new resource
-endpoint; manifest gains two optional settings.
+**Cons:** four parsers to keep current with driver formats; stricter TLS mapping may surprise users of
+self-signed servers (clear messages, CA field); a small new endpoint; provisioning gains one key.
 
-## 11. Rollout
+## 11. Rollout and definition of done
 
-| Phase | Scope                                                                                     | Requirements              |
-| ----- | ----------------------------------------------------------------------------------------- | ------------------------- |
-| 1     | Go parsers + allow-lists + TLS mapping + fuzz/differential tests; parse resource endpoint | SQL-FR-15..17, SQL-NFR-10 |
-| 2     | Config editor mode, preview, apply, password prompt; redacted copy                        | SQL-FR-18, SQL-FR-19      |
-| 3     | Provisioning `connectionString`; manifest `connection.input` / `allowedOptions`           | SQL-FR-20                 |
+| Phase | Scope                                                                                                 | Requirements                              |
+| ----- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 1     | Parsers, key catalogs, TLS mapping, fixtures, fuzz, round-trip and differential tests; parse resource | SQL-FR-15, -16, -17, -21, SQL-NFR-10, -11 |
+| 2     | Import panel, preview, apply, replace-password checkbox; Copy as connection string                    | SQL-FR-18, SQL-FR-19                      |
+| 3     | Provisioning with `secureJsonData.connectionString`                                                   | SQL-FR-20                                 |
+
+**Definition of done for every phase:** requirement rows `Done`; fixtures and fuzz targets in CI;
+differential suite green; new code ≥ 80 % covered; Jest and e2e for UI phases; generated key table and
+troubleshooting docs; CHANGELOG; screenshots refreshed for UI changes.
 
 ## 12. Open questions
 
-1. Should `sslmode=require` map to `verify-full` with a warning instead of an error? (Proposal:
-   error — silently upgrading could break connections to servers with self-signed certificates,
-   and the user should add the CA instead.)
-2. Should allowed options be stored at all in v1, or only the mapped fields? (Proposal: store the
-   small allow-list; it covers real needs like `application_name`.)
-3. Provisioning: keep the string in `secureJsonData` only (it may contain the password), or both?
+1. Should the rate limit of the parse resource be configurable? (Proposal: no; 10 per minute per user.)
+2. Should Import also exist on the manifest editor's Test tab for quick checks? (Proposal: no; it
+   belongs to connections.)
 
 ## 13. Review log
 
-Filled in by the review round.
+Revision 1 was reviewed by the specialist personas in `.github/agents/`. All verdicts were **approve
+with changes**; the system-design review had one blocker. Revision 2 resolves every finding.
+
+| #   | Reviewer                     | Finding                                                                                       | Resolution                                                                                                    |
+| --- | ---------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| 1   | System design (blocker)      | The "allowInsecure confirmation" the RFC relied on doesn't exist                              | A connection string never disables TLS; Disable only in the TLS section (§4.3)                                |
+| 2   | Security, System design      | "Connection editor permission" can't be enforced on resource calls                            | Endpoint designed to be safe for any caller: stateless, no I/O, size, role gate, rate limit (§4.4, SQL-FR-21) |
+| 3   | System design, UX            | The app endpoint for unsaved connections is unnecessary                                       | Datasource resource only (§4.4)                                                                               |
+| 4   | Security                     | Returning the password; error messages leak misparsed password fragments                      | `passwordSpan`; errors name catalog keys or positions only; redaction; fuzz property (§4.2, §4.4, SQL-NFR-11) |
+| 5   | Security, System design      | Provisioning `jsonData.connectionString` stores secrets in plain text; conflicts fail open    | Secure key only; plain key refused; conflicts are errors; parsed password redacted (§4.6)                     |
+| 6   | System design, Observability | `sqlOptions` adds surface; `application_name` already set by Entire                           | No options stored; known keys dropped with a warning; others refused (§4.2)                                   |
+| 7   | System design                | `sslmode=require` is the most common console default; refusing it fails the common paste      | Mapped to `verify-full` with a warning: stricter, never weaker (§4.3)                                         |
+| 8   | UX                           | Fields / string toggle implies a stored mode                                                  | Import action; fields are the single source of truth (§6)                                                     |
+| 9   | UX, Testing                  | When to clear the text; password visible in a text area                                       | Keep text on error; move password and clear on success (§6)                                                   |
+| 10  | UX                           | Errors should be actionable; wrong-driver strings                                             | Error list with inline TLS action; driver detection message (§6)                                              |
+| 11  | Security, UX                 | Copy can be built in the browser; pasting `***` back                                          | Browser-built copy; `***` keeps the stored password (§4.5)                                                    |
+| 12  | System design, UX            | Manifest `connection.input` / `allowedOptions` are YAGNI                                      | Dropped (§2 non-goals)                                                                                        |
+| 13  | Testing                      | Differential tests need named functions and isolation                                         | §8 per driver: functions, environment isolation, accepted subsets                                             |
+| 14  | Testing                      | Round-trip properties contradicted each other                                                 | Unredacted internal `format`, idempotence (§8)                                                                |
+| 15  | Testing                      | Fixtures, TLS gaps (`VERIFY_IDENTITY`, `REQUIRED`, `encrypt=strict`, 9440), parser edge cases | Fixture files; §4.3 table; §4.1 parsing rules                                                                 |
+| 16  | Security                     | `FromSettings` can't run at parse time                                                        | Parse checks host, port and names only; full validation on Save & test (§4.1)                                 |
+| 17  | Security                     | Charset and name rules                                                                        | Only `utf8mb4`/`utf8` (dropped with a warning), others refused (§4.2)                                         |
+| 18  | Observability                | Metric outcome enum; refused-key visibility; canary tests; warnings once per instance         | §7, §8, §4.6                                                                                                  |
+| 19  | Security, System design      | Consistency with RFC 0001                                                                     | §4.8                                                                                                          |
+| 20  | System design                | Record the "validated fields only" decision                                                   | ADR on acceptance (§8)                                                                                        |
