@@ -15,7 +15,17 @@ Each RFC is a file `NNNN-<topic>.md` in this folder; its status (`Draft`, `Accep
 2. **Review.** Open a separate pull request for the RFC alone, targeting `mvp`. The specialist
    personas in `.github/agents/` (system design, security, UX/UI, observability, testing and the
    others that apply) review it; their findings and how the RFC answers them go in the review log.
-3. **Approval.** The repository owner approves and merges the RFC PR. Only the owner merges RFCs.
+3. **Approval.** The repository owner approves and merges the RFC PR. Only the owner merges RFCs, and
+   only when the PR has **no outstanding review**:
+   - every review thread (personas, Codex, Copilot, people) is answered and resolved, and every
+     requested review has been delivered;
+   - **security findings take precedence and block the merge** until there is agreement: either the
+     RFC is changed to fix the finding, or the reviewer and the owner agree in the thread that it is not
+     an issue. A security finding is never closed by deferring it or accepting the risk;
+   - CI is green on the PR's head.
+
+   The PR description keeps a review checklist that says what is still outstanding.
+
 4. **Epic.** After the merge, the next run:
    - sets the RFC's status to `Accepted` in its header table;
    - opens an **epic issue** (labels `epic`, the area label and the priority) whose body has the
