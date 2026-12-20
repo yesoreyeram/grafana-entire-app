@@ -213,8 +213,7 @@ Rules:
   author wrote. `Compare` (breaking changes) compares normalised views, so converting a v1 manifest to
   `services` with its service under `default` reports no change.
 - **Leaf queries** name their `service`; with one service it may be omitted. `request` requires an
-  http service, `sql` a sql service. `internal: true` hides a leaf query from the query editor; it stays
-  selectable in the Test tab.
+  http service, `sql` a sql service. `internal: true` makes a leaf query **pipeline-only, enforced on the server**: a query that names an internal leaf directly is refused (403) for query users; only pipelines run it, and registry editors may run it from the Test tab (CMP-SEC-14). Hiding it in the query editor is a convenience, not the control.
 - **SQL leaf queries used in flows or combine ops declare `columns`** (name and type). They are the
   query's contract: the validator checks references against them statically, and the runtime refuses
   results whose columns don't match (SQL-FR-12 still refuses `frame` on sql queries; `columns` is
@@ -222,8 +221,14 @@ Rules:
 - **Pipeline queries** have `pipeline` and none of `service`, `request`, `sql`, `frame`. Steps refer to
   leaf queries of the same manifest. Pipelines can't call pipelines (v1), so the step graph is one
   level deep.
-- **Hosts (`hosts`)**: an optional per-service allow-list of host patterns or CIDRs that the runtime
-  enforces at dial time after DNS, in addition to the admin's host policy (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
+- **Pins (`hosts`, `networks`)**: `hosts` is a per-service allow-list of **origins**: scheme, host
+  pattern and port (`https://billing.internal`, `https://*.billing.internal:8443`; the port defaults to
+  the scheme's, `http` only where the admin's host policy allows it; for sql services, host pattern and
+  port). A connection editor can therefore move a service neither to another host nor to another
+  listener or scheme on a pinned host. Optional `networks` (CIDRs) constrain the addresses a pinned
+  name may resolve to, checked at dial time after DNS, so a pinned name whose DNS answer points into a
+  disallowed private range is refused. Both are enforced in addition to the admin's host policy
+  (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
 
 ### 5.2 Connection settings
 
@@ -371,8 +376,7 @@ the per-connection limiter (SCL-FR-03), so many pipelines can't multiply load.
 - **Retries (when HTTP-NFR-04 lands):** count against `calls` and the deadline; at most 10 % of a
   pipeline's calls may be retries; fan-out calls retry only on 429/503 with `Retry-After`.
 - **Error source and status (REL-FR-01):** `plugin` if any non-skipped step or the engine failed with
-  a plugin error, else `downstream`. Status: plugin → 503, budget time → 504, caller cancel → 499, data
-  shape (cast failure, duplicate lookup key, union type clash, budget) → 400. The message names the first **failed** (not aborted) step in plan order and lists the other failed and aborted steps by id. With fail-fast cancellation, which independent steps fail can depend on timing; the rule makes the message deterministic for a given set of failures, and tests cover both completion orders.
+  a plugin error, else `downstream`. Status, mutually exclusive and tested one by one: caller cancel → 499; plugin error → 503; `budget=time` → 504 (downstream); every other budget (`steps`, `calls`, `values`, `bytes`, `rows`, `join_rows`, `memory`) → 400 (downstream), the message naming the budget; data shape (cast failure, duplicate lookup key, union type clash, duplicate output names) → 400 (downstream). The message names the first **failed** (not aborted) step in plan order and lists the other failed and aborted steps by id. With fail-fast cancellation, which independent steps fail can depend on timing; the rule makes the message deterministic for a given set of failures, and tests cover both completion orders.
 - **No caching** beyond today's registry cache; per-step caching is SCL-FR-04.
 
 ### 5.6 Validation
@@ -405,9 +409,15 @@ flow carries).
 ### 5.8 Feature flag
 
 `features.compositeManifests` in the app settings: `off` (default), `services`, `pipelines`. It gates **publishing** only, checked by the server-side publish (not only the UI): with the flag off, no new `schemaVersion: 2` manifest of **either** shape can be published, and the editor's templates stay at version 1. The runtime always executes
-what is published, so turning the flag off never breaks a published manifest. Replicas must be upgraded
-before the flag is turned on, because an older replica refuses `schemaVersion: 2` (documented in the
-upgrade notes).
+what is published, so turning the flag off never breaks a published manifest. Replicas must be upgraded before the flag is turned on, because an older replica refuses
+`schemaVersion: 2` (documented in the upgrade notes).
+
+**Emergency disable.** Because the flag is publish-only, a faulty published pipeline is stopped with a
+separate runtime switch: the app setting `disabledQueries` lists `manifest/query` pairs (or a whole
+manifest) that the backend refuses to run, with "disabled by an administrator" (503, plugin), within the
+registry's 30 s refresh. Alert rules on a disabled query go to their **error** state, never to no data,
+so nothing resolves silently. Rolling back is restoring the previous revision (REG-FR-05), which also
+re-triggers destination confirmation if it changes a destination.
 
 ## 6. Security considerations
 
@@ -499,9 +509,12 @@ Nothing relies on `PluginContext.User` during alert evaluation.
   state; template rendering for a step sees only its own service's connection fields (CMP-SEC-10), so
   code can't hand service A's credential to service B by construction, not by convention (CMP-SEC-12).
 - **Placement:** auth is applied by the service's runtime after the URL is built, only in the positions
-  the manifest declares (header, basic auth, API-key header or query param). Templates can't place a
-  secret into a path or another header unless the field is declared for that use (AUTH-NFR-03, a
-  phase-2 prerequisite); step outputs never fill auth positions.
+  the manifest declares (header, basic auth, API-key header or query param). Secret connection fields may appear only in **request headers** that the field declares
+  (`"placement": {"headers": ["X-Tenant-Key"]}`), never in the path, the query string or the body; auth
+  values only where the manifest's `auth` block puts them. This is AUTH-NFR-03, made a **phase-1
+  prerequisite** and enforced for every leaf query of a manifest with `services`; v1-shaped manifests
+  keep today's behaviour with a validator warning. Negative tests cover path, header, query and body.
+  Step outputs never fill auth positions.
 - **Binding to a host:** a secret is sent only to its service's own origin; cross-origin redirects drop
   it (step 4). Because a connection editor can repoint an endpoint and keep its stored secret, the
   enforceable binding is the manifest's `hosts` pin (or a `static` URL): a repointed endpoint outside
@@ -509,8 +522,24 @@ Nothing relies on `PluginContext.User` during alert evaluation.
 - **In output:** every error, log line, span attribute, frame meta and inspector view is redacted with
   the secrets of **all** services and their derived forms (CMP-SEC-02); connection-scoped log lines go
   through a redacting logger (AUTH-NFR-05, a phase-1 prerequisite), so a new log call can't leak one.
-- **Who may run what:** drafts run only for registry editors (SEC-FR-09), so an unreviewed manifest
-  never reaches production credentials; alert evaluation never relies on a user.
+- **Who may run what:** drafts run only for registry editors (SEC-FR-09); alert evaluation never relies
+  on a user. A registry editor is **not** trusted with connection secrets by default: see the next point.
+- **Destination changes need the credential owner (CMP-SEC-13).** For each service that holds secrets,
+  the connection stores the **approved destination** (a fingerprint of the service's pinned origins,
+  `networks` and static URL) when a connection editor saves its secrets. If a published revision **or a
+  draft** changes that destination (a new static URL, a widened pin, another scheme or port), the
+  runtime **refuses to send that service's credentials** until a connection editor confirms the new
+  destination for that connection ("Billing API's destination changed in revision 7; a connection admin
+  must confirm"); draft runs never send credentials to an unconfirmed destination. The check runs in the
+  backend on every request, so it also holds for manifests written straight into app settings.
+  Narrowing a pin needs no confirmation. Tested with a malicious draft and a malicious pin change using
+  canary secrets.
+- **Client certificates stay with their origin.** A service with a TLS client certificate never follows
+  a cross-origin redirect, and its TLS configuration offers the certificate only when the server name
+  matches a pinned origin (`GetClientCertificate` checks it), so another server can't obtain it. SQL
+  driver redirects (SQL Server routing, Azure gateways) are refused for services with client
+  certificates unless the target is pinned. Tested with two HTTPS servers where the second asks for a
+  client certificate.
 
 ## 7. UX
 
@@ -519,10 +548,12 @@ Built from `@grafana/ui` components only; no custom graph renderer.
 ### 7.1 Manifest editor
 
 - **Definition tab:** the JSON editor stays the source of truth; the schema covers `services`,
-  `service`, `columns`, `pipeline`, `flows`, `hosts` with autocomplete and errors at their pointer. A
-  **Convert to multi-service** action rewrites a v1-shaped manifest to `services` with the existing
-  service under the locked key `default` (label editable) and explains that existing connections keep
-  their settings. Hidden for read-only users (UI-FR-11).
+  `service`, `columns`, `pipeline`, `flows`, `hosts` with autocomplete and errors at their pointer. A **Convert to multi-service** action rewrites a v1-shaped manifest to `services` with the existing
+  service under the locked key `default` (label editable). Because services that hold secrets must be
+  pinned, conversion **proposes pins** from the endpoints of the manifest's existing connections (shown
+  to the registry editor, who can edit them) and lists any connection whose endpoint the chosen pins
+  exclude. The non-breaking promise holds only for connections inside the pins; excluded connections are
+  listed as breaking in the publish dialog. Hidden for read-only users (UI-FR-11).
 - **Preview tab:**
   - **Services:** one `Card` per service: label, kind and driver `Badge`, URL mode, `hosts`, auth types,
     fields.
@@ -688,13 +719,13 @@ Code execution in the backend; contradicts "manifests contain no code". **Reject
 
 ## 11. Rollout and definition of done
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                         | Requirements                                                                                                                                       |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09 and AUTH-NFR-05 done                                                                                                                                                                                                                                                                                                                                         | —                                                                                                                                                  |
-| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; **host pins (`static` or `hosts`) validated and enforced for every service that holds secrets, before any multi-service manifest can be published**; config editor sections; Convert to multi-service; per-service metrics; flag `services` | CMP-FR-01..05, CMP-FR-15..16, CMP-FR-18, CMP-SEC-02, CMP-SEC-03, CMP-SEC-07..09, CMP-SEC-11..12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family) |
-| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first)                                                                                    | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-04..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04                    |
-| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                                                                                                        | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                                    |
-| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                                                                                                                | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                                    |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Requirements                                                                                                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09, AUTH-NFR-05 and AUTH-NFR-03 done                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | —                                                                                                                                                                      |
+| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; **host pins (`static` or origin `hosts`, optional `networks`) validated and enforced for every service that holds secrets, destination confirmation, origin-bound client certificates and server-side `internal` enforcement, before any multi-service manifest can be published**; emergency disable; config editor sections; Convert to multi-service; per-service metrics; flag `services` | CMP-FR-01..05, CMP-FR-15..16, CMP-FR-18..19, CMP-SEC-13..15, CMP-SEC-02, CMP-SEC-03, CMP-SEC-07..09, CMP-SEC-11..12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family) |
+| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first)                                                                                                                                                                                                                                      | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-04..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04                                        |
+| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                                                                                                                                                                                                                                                          | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                                                        |
+| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                                                                                                                                                                                                                                                                  | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                                                        |
 
 **Definition of done for every phase:** its requirement rows are `Done` with their acceptance criteria
 met; Go and TS fixtures pass; new code ≥ 80 % covered; fuzz targets in `test:fuzz`; a provisioned
@@ -711,7 +742,7 @@ CHANGELOG are updated; screenshots refreshed for UI changes.
 | OBS-FR-03               | Span structure the pipeline spans hang from                                                                                         | Phase 2   |
 | REL-FR-03 / HTTP-NFR-04 | Retries the retry budget governs                                                                                                    | Phase 3   |
 | AUTH-NFR-05             | Connection-scoped logs redact every service's secrets                                                                               | Phase 1   |
-| AUTH-NFR-03             | Secrets only in declared auth positions                                                                                             | Phase 2   |
+| AUTH-NFR-03             | Secrets only in declared positions; enforced for composite leaf queries                                                             | Phase 1   |
 | REG-FR-10 / REG-NFR-01  | Registry size: a 4 MiB budget fits ~16 maximum-size manifests (draft + current doubles it); composite fixtures join the measurement | Phase 2   |
 
 ## 13. Pros and cons
@@ -800,3 +831,12 @@ first. Revision 2 resolves every finding as below.
 | 51  | Copilot                                | v1 http queries without `request` would be rejected                                                        | Implicit GET of the base URL kept (§5.6)                                                                                                                                    |
 | 52  | Copilot                                | v1-shaped v2 manifests bypass the flag                                                                     | Flag gates every new v2 publication; templates stay v1 (§5.8, CMP-FR-15)                                                                                                    |
 | 53  | Copilot                                | Flat TLS for `default`; rollout table alignment                                                            | Already fixed in 4d9e24d and 47dec83                                                                                                                                        |
+| 54  | Copilot (security, high)               | Drafts and changed pins can redirect stored credentials; registry editors aren't the credential owners     | Destination confirmation by a connection editor, enforced at runtime, drafts included (§6.5, CMP-SEC-13)                                                                    |
+| 55  | Copilot (security, high)               | Host-only pins don't bind scheme, port or DNS answers                                                      | Origin pins (scheme, host, port) and optional `networks` (§5.1, CMP-SEC-03/11)                                                                                              |
+| 56  | Copilot (security, high)               | Client certificates offered on cross-origin redirects                                                      | No cross-origin redirects for mTLS services; certificate offered only to pinned server names; SQL redirects too (§6.5, CMP-SEC-15)                                          |
+| 57  | Copilot (security)                     | Secret placement deferred to phase 2                                                                       | AUTH-NFR-03 a phase-1 prerequisite with exact allowed positions (§6.5)                                                                                                      |
+| 58  | Copilot (security)                     | `internal` was UI-only                                                                                     | Enforced on the server (§5.1, CMP-SEC-14)                                                                                                                                   |
+| 59  | Copilot                                | No way to stop a faulty published pipeline                                                                 | Runtime `disabledQueries` switch; alerts go to error state (§5.8, CMP-FR-19)                                                                                                |
+| 60  | Copilot                                | Budget status mapping not exclusive                                                                        | Explicit mapping per budget (§5.5)                                                                                                                                          |
+| 61  | Codex                                  | Conversion can't satisfy mandatory pins                                                                    | Conversion proposes pins from existing connections and lists excluded ones as breaking (§7.1)                                                                               |
+| 62  | Copilot                                | §14 decisions                                                                                              | Agreed with all five, conditions folded in above                                                                                                                            |
