@@ -237,7 +237,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	if err := checkRequiredParams(qt, params); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
-	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
+	v := vars{params: params, settings: d.settings, query: qt, from: q.TimeRange.From, to: q.TimeRange.To}
 	if m.Kind == manifest.KindSQL {
 		return d.sqlQuery(ctx, q, r, qt, v, qm.Draft)
 	}
@@ -301,6 +301,7 @@ func (d *Datasource) redact(s string) string {
 		if len(v) >= 3 {
 			s = strings.ReplaceAll(s, url.QueryEscape(v), "***")
 			s = strings.ReplaceAll(s, url.PathEscape(v), "***")
+			s = strings.ReplaceAll(s, manifest.EscapeJSONString(v), "***") // as rendered in a JSON body
 			s = strings.ReplaceAll(s, v, "***")
 		}
 	}

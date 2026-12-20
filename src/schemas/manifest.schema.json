@@ -240,7 +240,7 @@
         },
         "body": {
           "type": "string",
-          "description": "Request body (POST)."
+          "description": "JSON request body template (POST). A ${...} reference inside a string is JSON-escaped; one used as a whole value is sent as a JSON value (string, number, boolean, array or null)."
         }
       }
     },

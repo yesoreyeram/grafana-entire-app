@@ -235,7 +235,7 @@ editor shows exactly what publishing would report:
         },
         // Host, Cookie, Content-Length, hop-by-hop and X-Grafana-* headers are rejected.
         "headers": { "X-Tenant": "${config.tenant}" },
-        "body": "", // optional JSON body template
+        "body": "", // optional JSON body template; see Request bodies
       },
       // Optional. Without fields, columns are inferred from the first row.
       "frame": {
@@ -326,6 +326,14 @@ query's own params, `${config.key}` for declared connection fields, and `${__fro
 `${__from:ms}`, `${__to:ms}`. `health` can use connection fields and the time range; a `template`
 base URL only connection fields; a `static` URL none. A sql query's statement may use the same
 references as an http query. Any other reference is a validation error.
+
+**Request bodies:** `body` is a JSON template and is sent as `application/json`. A reference inside
+a JSON string is JSON-escaped (`{"q": "name:${name}"}`), and a reference used as a whole value is
+sent as a JSON value (`{"limit": ${limit}, "tags": ${tags}}`): numbers for `number` inputs and
+`${__from:ms}`, arrays for `multiselect` params, `null` when empty, strings otherwise. A value can
+never close a string or add a field. A body that isn't JSON, or uses a reference anywhere else (as a
+key, or next to other text outside a string), fails validation:
+`query "search": body must be JSON with each ${...} inside a string or used as a whole value`.
 
 **JSON paths:** `$`, `.key`, `['key']`, `[n]` (negative counts from the end), `.*` and `[*]`; an
 empty path means `$`. `frame.rows` is evaluated against the response and each `frame.fields[].path`

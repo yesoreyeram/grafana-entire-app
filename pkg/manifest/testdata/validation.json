@@ -2640,6 +2640,135 @@
         ]
       },
       "error": "query \"a\": frame.fields[0].path: path \"id\" must start with $"
+    },
+    {
+      "name": "body references inside strings and as whole values",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"q\":\"name:${p}\",\"exact\":${p},\"list\":[${p}]}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "body reference as a key is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{${p}: 1}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "body reference glued to other text is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"a\": 1${p}}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "body reference after a backslash is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"a\": \"\\${p}\"}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "body that is not JSON is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "name=${p}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "health body that is not JSON is rejected",
+      "manifest": {
+        "name": "m",
+        "health": {
+          "method": "POST",
+          "path": "/",
+          "body": "{\"a\":}"
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "health: body must be JSON with each ${...} inside a string or used as a whole value"
     }
   ]
 }

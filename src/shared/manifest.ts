@@ -211,9 +211,54 @@ function checkHeader(name: string): string | undefined {
   return undefined;
 }
 
+const BODY_TEMPLATE_ERROR = 'body must be JSON with each ${...} inside a string or used as a whole value';
+
 /**
- * Checks one request template against the same rules as the backend (HTTP-FR-03, SEC-FR-04):
- * GET or POST only, a path that stays under the base URL, and no reserved headers.
+ * Whether a JSON body template can be rendered safely (SEC-FR-10), as checkBodyTemplate in
+ * pkg/manifest/jsonbody.go: with each reference inside a string replaced by nothing and each other
+ * reference by null, it is valid JSON, and no reference follows a backslash inside a string.
+ */
+function checkBody(body: string): string | undefined {
+  if (body === '') {
+    return undefined;
+  }
+  let inString = false;
+  let escaped = false;
+  let rendered = '';
+  let last = 0;
+  const scan = (text: string) => {
+    for (const c of text) {
+      if (escaped) {
+        escaped = false;
+      } else if (inString && c === '\\') {
+        escaped = true;
+      } else if (c === '"') {
+        inString = !inString;
+      }
+    }
+  };
+  for (const m of body.matchAll(/\$\{[^}]+\}/g)) {
+    const literal = body.slice(last, m.index);
+    scan(literal);
+    if (escaped) {
+      return BODY_TEMPLATE_ERROR;
+    }
+    rendered += literal + (inString ? '' : 'null');
+    last = m.index + m[0].length;
+  }
+  rendered += body.slice(last);
+  try {
+    JSON.parse(rendered);
+  } catch {
+    return BODY_TEMPLATE_ERROR;
+  }
+  return undefined;
+}
+
+/**
+ * Checks one request template against the same rules as the backend (HTTP-FR-03, SEC-FR-04, SEC-FR-10):
+ * GET or POST only, a path that stays under the base URL, a body that is JSON with each reference in a
+ * safe position, and no reserved headers.
  */
 export function validateRequest(where: string, request: ManifestRequest | undefined): string | undefined {
   if (!request) {
@@ -225,6 +270,10 @@ export function validateRequest(where: string, request: ManifestRequest | undefi
   const pathError = checkPath(request.path ?? '');
   if (pathError) {
     return `${where}: ${pathError}`;
+  }
+  const bodyError = checkBody(request.body ?? '');
+  if (bodyError) {
+    return `${where}: ${bodyError}`;
   }
   const headerError = Object.keys(request.headers ?? {})
     .sort()

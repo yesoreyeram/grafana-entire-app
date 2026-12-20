@@ -22,6 +22,8 @@ type vars struct {
 	params   map[string]any
 	settings *models.PluginSettings
 	manifest *manifest.Manifest
+	// query declares the params' types; nil for the health request.
+	query    *manifest.QueryType
 	from, to time.Time
 }
 
@@ -59,6 +61,77 @@ func (v vars) render(tmpl string, escape func(string) string) string {
 		}
 		return s
 	})
+}
+
+// value returns a reference's value for a whole JSON value in a request body
+// (SEC-FR-10): epoch milliseconds are numbers, number inputs given as numeric
+// text are numbers, everything else keeps its type. A reference with no value
+// is null.
+func (v vars) value(name string) any {
+	switch name {
+	case "__from:ms":
+		return v.from.UnixMilli()
+	case "__to:ms":
+		return v.to.UnixMilli()
+	case "__from", "__to":
+		return v.lookup(name)
+	}
+	if key, ok := strings.CutPrefix(name, "config."); ok {
+		return typed(inputType(v.connectionFields(), key), v.configValue(key))
+	}
+	return typed(inputType(v.queryParams(), name), v.params[name])
+}
+
+func (v vars) connectionFields() []manifest.Input {
+	if v.manifest == nil {
+		return nil
+	}
+	return v.manifest.Connection.Fields
+}
+
+func (v vars) queryParams() []manifest.Input {
+	if v.query == nil {
+		return nil
+	}
+	return v.query.Params
+}
+
+func inputType(inputs []manifest.Input, key string) string {
+	for _, in := range inputs {
+		if in.Key == key {
+			return in.Type
+		}
+	}
+	return ""
+}
+
+// typed turns the numeric text of a number input into a JSON number; any
+// other value is returned as it is.
+func typed(kind string, x any) any {
+	s, ok := x.(string)
+	if !ok || kind != "number" {
+		return x
+	}
+	if n := strings.TrimSpace(s); isJSONNumber(n) {
+		return json.Number(n)
+	}
+	return x
+}
+
+func isJSONNumber(s string) bool {
+	if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) {
+		return false
+	}
+	return json.Valid([]byte(s))
+}
+
+// renderBody renders a JSON body template by position (SEC-FR-10).
+func (v vars) renderBody(tmpl string) (string, error) {
+	body, err := manifest.RenderJSONBody(tmpl, v.value, stringify)
+	if err != nil {
+		return "", fmt.Errorf("request %w", err)
+	}
+	return body, nil
 }
 
 // stringify turns a param value into text; multi-value params become a comma list.
@@ -104,7 +177,11 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	}
 	var body io.Reader
 	if r.Body != "" {
-		body = strings.NewReader(v.render(r.Body, nil))
+		rendered, err := v.renderBody(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = strings.NewReader(rendered)
 	}
 	req, err := http.NewRequestWithContext(ctx, r.MethodOrDefault(), u.String(), body)
 	if err != nil {
