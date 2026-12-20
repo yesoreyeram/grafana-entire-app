@@ -247,10 +247,22 @@ interface EntireVariableQuery {
      - The total kept bytes, across all rows and columns, are at most **2 MiB**; reading stops when the
        budget is reached (notice).
 
-     So peak memory is the 2 MiB kept, plus the row being read. The **stated residual**: a SQL driver
-     reads one cell completely before the plugin can measure it. That single allocation is bounded only
-     by the database (for example PostgreSQL's 1 GB field limit), as it is for panel queries today.
-     Least-privilege database users and views remain the control for that; the docs say so.
+     - **Driver buffering**, per driver:
+       - PostgreSQL (pgx), MySQL and SQL Server drivers decode one row at a time from the network
+         buffer, so the driver holds about one row;
+       - the ClickHouse driver (`clickhouse-go/v2`) reads whole result **blocks** and decodes every column
+         of a block before `Scan`, unmapped ones included. Variable queries therefore send the statement
+         settings `max_block_size=1024`, `max_result_rows` (the row limit), `max_result_bytes=8388608` and
+         `result_overflow_mode='break'`, beside the read-only settings ClickHouse statements already
+         carry. A user whose profile is `readonly=1` can't change settings, so a variable query on such a
+         connection is refused (400, "this ClickHouse user can't set the limits variable queries need")
+         rather than run without them.
+
+     So peak memory is the 2 MiB kept, plus the row (or, for ClickHouse, the one block of at most 1 024
+     rows) being read. The **stated residual**: a driver reads a cell, or a ClickHouse block, completely
+     before the plugin can measure it. Its size is bounded by the database's limits (for example
+     PostgreSQL's 1 GB field limit, or ClickHouse's `max_result_bytes` checked per block), as for panel
+     queries today. Least-privilege database users and views remain the control; the docs say so.
 
      A result over the row limit is cut, with a notice.
 
@@ -268,7 +280,8 @@ interface EntireVariableQuery {
      - **equals**, in full, any non-empty connection secret, of any length, or a credential form the
        plugin sends: the Basic `Authorization` value with and without its prefix, the `Bearer` form and
        the API key as sent. Each of these is compared raw, query-escaped and path-escaped, so a
-       one-byte secret `/` echoed as `%2F` is caught;
+       secret echoed in escaped form (`p/w1` as `p%2Fw1`) is caught. Secrets under 3 bytes never
+       reach this rule: their connection's variable queries are refused (below);
      - **contains** any of those of 3 bytes or more, in the same three forms.
 
      **Names too:** a source field name or output name that matches the same rule is left out of the
@@ -276,8 +289,11 @@ interface EntireVariableQuery {
 
      The limit of the guarantee: _no option text, value or property, and no field name the plugin
      returns, equals a connection secret or credential the plugin sends in any of the three forms, or
-     contains one of 3 bytes or more._ A secret of one or two bytes is matched only as a whole value,
-     because as a substring it can't be told apart from ordinary text. A value that is sensitive upstream
+     contains one of them._ **Short secrets fail closed:** a secret of one or two bytes can't be told
+     apart from ordinary text as a substring, so instead of accepting that residual, a variable query on
+     a connection that holds any non-empty secret shorter than 3 bytes is **refused** (400, "this
+     connection has a secret too short to protect in variable values; use a longer one"). Panel queries
+     are unaffected; AUTH-NFR-06 (#63) covers their error messages. A value that is sensitive upstream
      but isn't a connection secret (say, another user's token in the response) can't be recognised; that
      is why text and value are explicit and properties opt-in (§5.1). The shared matcher comes from
      AUTH-NFR-06 (#63), a phase 1 prerequisite. Panel frames aren't redacted today (AUTH-NFR-07, #65).
@@ -285,8 +301,7 @@ interface EntireVariableQuery {
   5. **Display normalisation, then a second check:** control characters and bidi overrides are
      stripped from the text only, and the **emitted** text is checked again with the step 4 rule. Step 4
      on the original string catches a multi-line secret (a PEM block, say) before its line breaks are
-     removed; the second check catches a match that normalisation creates, such as a two-byte secret
-     `ab` echoed as `ab\n`, or `demo-credential` echoed as `demo-\u0001credential`. A row failing either
+     removed; the second check catches a match that normalisation creates, such as `demo-credential` echoed as `demo-\u0001credential`. A row failing either
      check is dropped.
   6. **Shape** (the contract verified in §2.1 result 1): an **unnamed** frame; first field **`text`**,
      second **`value`**, then properties under their output names in the chosen order. Every field is a
@@ -402,9 +417,12 @@ Combobox `width={40}`):
    read-only mode (UI-FR-11) doesn't apply.
 6. **Missing references are errors, not warnings.** Grafana turns an unknown property into an empty
    string (§2.1 result 5), so leftover `${…}` can't be detected after interpolation. Instead,
-   `applyTemplateVariables` checks each reference **before** interpolating: the variable must exist,
-   and for `${v.prop}` every selected option must have an own property `prop` (read from the variable's
-   current options with `Object.hasOwn`). A valid empty value passes; a missing variable or property
+   `applyTemplateVariables` checks each reference **before** interpolating, resolving names in Grafana's
+   own order: first the request's `scopedVars` (repeats, `$__interval`, `$__rate_interval` and the
+   like), then the dashboard's variables, then Grafana's built-ins (any name starting `__`, such as
+   `$__from`, `$__to`, `$__dashboard`, `$__user`, which Grafana resolves itself and are never reported).
+   A name found in none of them is missing. For `${v.prop}`, every selected option of the resolved
+   variable (or the `scopedVars` entry) must have an own property `prop` (checked with `Object.hasOwn`). A valid empty value passes; a missing variable or property
    fails the query with a named error ("`$user` has no property `mail`") and nothing is sent. The phase 1
    spike regression test pins how the current options expose properties on every matrix version.
 
@@ -446,7 +464,9 @@ Jest tests cover:
 - `${v.prop}` with a single-value and a multi-value variable, in array and scalar params;
 - a multi-value variable in a scalar param;
 - an unknown variable and an unknown property (query fails, nothing sent), and a valid empty property
-  value (sent).
+  value (sent);
+- `scopedVars` entries (a repeated panel's variable, `$__interval`) and built-ins (`$__from`,
+  `$__dashboard`) that are never reported as missing.
 
 **Server-side param budgets**, for every query (not only variables), checked before any URL or
 statement is built, each a 400 downstream:
@@ -496,14 +516,16 @@ step 4.
     HTTP keys, SQL columns, a zero-row SQL result (columns listed) and a zero-row HTTP result; 100 and 101
     fields; a 257-byte name; exact sources such as `aws-id` and `User Name` mapped and resolved;
     duplicate SQL column names listed as ambiguous and refused as a mapping in both modes;
+  - a connection with a one- or two-byte secret: every variable request refused, panel queries
+    unaffected;
+  - ClickHouse: the statement settings sent with variable queries, a `readonly=1` profile refused, and
+    a wide result whose unmapped columns exceed the kept budget;
   - input limits, asserting peak work: an HTTP body at 4 MiB and one byte over; rows at the limit and
     one over, with the connection's limit lower and higher than 10 001; a 50-column SQL result keeping
     only the mapped columns; many near-limit cells reaching the 2 MiB kept budget; one 64 KiB + 1 cell;
   - conversions: int64, uint64 max, `9007199254740993` from HTTP (`json.Number`) and from SQL, a
     float, an integral float above 2^53 (row dropped), time, bool, null value and null property;
-  - the drop rule with an echo upstream: a secret in text, in value and in a property; one-byte and
-    two-byte secrets as whole values, raw and escaped (`/` as `%2F`); a multi-line secret in the text; a short secret followed by a control character (`ab\n`, dropped by
-    the second check); a control character inside a longer secret (`demo-\u0001credential`); the final
+  - the drop rule with an echo upstream: a secret in text, in value and in a property; escaped whole values (`%2F`-style forms of a secret); a multi-line secret in the text; a control character inside a longer secret (`demo-\u0001credential`); the final
     check after truncation;
     the Basic `Authorization` value with and without its prefix; a `Bearer` token; the API key; a
     secret as a JSON key (left out of the catalogue, refused as a mapping, absent from notices);
@@ -648,3 +670,6 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 43  | Copilot (high)                       | Normalisation can create a match for longer secrets too (`demo-\u0001credential`); truncation is a transformation              | Final check on every emitted string after all transformations (§5.2 steps 5, 7)                                                                                                        |
 | 44  | Copilot                              | Duplicate SQL column names make exact sources ambiguous                                                                        | Listed as ambiguous, refused as mappings; distinct aliases required (§5.2 catalogue)                                                                                                   |
 | 45  | Copilot                              | An unknown property interpolates to an empty string, so leftover `${…}` can't be detected                                      | References checked before interpolation; missing variable or property fails the query (§5.4 item 6, §5.5)                                                                              |
+| 46  | Copilot (high)                       | The ClickHouse driver buffers whole blocks with every column                                                                   | `max_block_size`, `max_result_rows`, `max_result_bytes` with `break`; `readonly=1` profiles refused; residual stated per driver (§5.2 step 2)                                          |
+| 47  | Copilot                              | Embedded one- or two-byte secrets were an accepted residual                                                                    | Fail closed: variable queries refused on connections with a secret under 3 bytes (§5.2 step 4)                                                                                         |
+| 48  | Copilot (design)                     | The missing-reference check must resolve `scopedVars` and built-ins                                                            | Resolution order scopedVars → dashboard variables → `__*` built-ins, with tests (§5.4 item 6)                                                                                          |
