@@ -37,7 +37,8 @@
     },
     {
       "type": "datasource",
-      "name": "Entire connection"
+      "name": "Entire connection",
+      "path": "datasource/plugin.json"
     }
   ],
   "iam": {

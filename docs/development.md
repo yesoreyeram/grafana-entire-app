@@ -81,7 +81,8 @@ to `describeLayout` in `tests/layout.ts`.
 
 `.github/workflows/ci.yml`: frontend, backend (race + fuzz, SQL integration tests against
 PostgreSQL, MySQL, SQL Server and ClickHouse service containers), security (pnpm audit, govulncheck,
-gosec SARIF), build/package/validate, and e2e across supported Grafana versions. `codeql.yml` scans
+gosec SARIF), build/package/validate (every `@grafana/plugin-validator` analyzer on the packaged zip
+and the tracked source; errors fail the job), and e2e across supported Grafana versions. `codeql.yml` scans
 Go, TypeScript and workflows. `copilot-setup-steps.yml` prepares the Copilot coding agent.
 
 ## AI agents

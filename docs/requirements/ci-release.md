@@ -2,13 +2,14 @@
 
 ## Functional requirements
 
-| ID       | Requirement                                                                                          | Priority | Status                           |
-| -------- | ---------------------------------------------------------------------------------------------------- | -------- | -------------------------------- |
-| CI-FR-01 | GitHub Actions on PRs: typecheck, lint, Jest, Go test with race detector, webpack build, mage build. | P0       | Done                             |
-| CI-FR-02 | e2e with `@grafana/plugin-e2e` against the supported Grafana versions (≥ 13.2).                      | P0       | Done                             |
-| CI-FR-03 | `@grafana/plugin-validator` runs on the packaged zip.                                                | P0       | Partial (metadata analyzer only) |
-| CI-FR-04 | Release workflow builds all platforms, signs and publishes a GitHub release with changelog.          | P1       | Todo                             |
-| CI-FR-05 | Screenshots regenerated in CI and attached to the PR when UI files change.                           | P2       | Todo                             |
+| ID       | Requirement                                                                                           | Priority | Status                                 |
+| -------- | ----------------------------------------------------------------------------------------------------- | -------- | -------------------------------------- |
+| CI-FR-01 | GitHub Actions on PRs: typecheck, lint, Jest, Go test with race detector, webpack build, mage build.  | P0       | Done                                   |
+| CI-FR-02 | e2e with `@grafana/plugin-e2e` against the supported Grafana versions (≥ 13.2).                       | P0       | Done                                   |
+| CI-FR-03 | `@grafana/plugin-validator` runs on the packaged zip.                                                 | P0       | Done (all analyzers, with source, #58) |
+| CI-FR-04 | Release workflow builds all platforms, signs and publishes a GitHub release with changelog.           | P1       | Todo                                   |
+| CI-FR-05 | Screenshots regenerated in CI and attached to the PR when UI files change.                            | P2       | Todo                                   |
+| CI-FR-06 | `plugin.json` lists catalog screenshots shipped in the archive, kept in sync with `docs/screenshots`. | P1       | Todo                                   |
 
 ## Non-functional requirements
 

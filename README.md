@@ -6,9 +6,9 @@ Each connection has its own URL, credentials and permissions. You don't write or
 per API.
 
 > **MVP scope.** No guardrails, pagination or AI authoring yet. Requirements live in
-> [`docs/requirements/`](docs/requirements/) and the work is tracked as epics in GitHub issues.
+> [`docs/requirements/`](https://github.com/yesoreyeram/grafana-entire-app/tree/main/docs/requirements) and the work is tracked as epics in GitHub issues.
 
-![Manifests](docs/screenshots/01-manifests.png)
+![Manifests](https://raw.githubusercontent.com/yesoreyeram/grafana-entire-app/main/docs/screenshots/01-manifests.png)
 
 ## Plugins
 
@@ -153,7 +153,7 @@ registry changes made in the UI; remove `provisioning/plugins/app.yaml` to keep 
 Server admins restrict where connections may send requests in `grafana.ini`; loopback, link-local
 and cloud metadata addresses are refused by default, and only `https` is sent unless
 `allow_http = true`. See
-[docs/security/host-policy.md](docs/security/host-policy.md).
+[docs/security/host-policy.md](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/host-policy.md).
 
 ```ini
 [plugin.yesoreyeram-entire-datasource]
@@ -164,7 +164,7 @@ allow_http = false
 
 ## Manifest reference
 
-The format is defined by a JSON Schema, [`src/schemas/manifest.schema.json`](src/schemas/manifest.schema.json)
+The format is defined by a JSON Schema, [`src/schemas/manifest.schema.json`](https://github.com/yesoreyeram/grafana-entire-app/blob/main/src/schemas/manifest.schema.json)
 (also shipped in the plugin as `schemas/manifest.schema.json`). The definition editor uses it for
 autocomplete (Ctrl+Space) and inline errors, and both validators check every manifest against it.
 Point `$schema` at it to get the same help in other editors.
@@ -373,7 +373,7 @@ secret (for example an echoed API key) is refused.
 
 ## Next steps
 
-See the epics in GitHub issues and [`docs/requirements/`](docs/requirements/).
+See the epics in GitHub issues and [`docs/requirements/`](https://github.com/yesoreyeram/grafana-entire-app/tree/main/docs/requirements).
 
 ## Development notes
 

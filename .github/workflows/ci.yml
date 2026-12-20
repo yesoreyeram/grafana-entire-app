@@ -200,10 +200,18 @@ jobs:
           PLUGIN_ID: ${{ steps.metadata.outputs.plugin-id }}
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
+      # Every analyzer the plugin catalog runs (CI-FR-03), on the packaged zip and on the tracked
+      # source (git archive: no node_modules or build output). Errors fail the job; warnings such
+      # as "unsigned plugin" are reported only.
       - name: Validate plugin
         run: |
-          docker run --pull=always -v "$PWD/${ARCHIVE}:/archive.zip" \
-            grafana/plugin-validator-cli -analyzer=metadatavalid /archive.zip
+          source_dir="${RUNNER_TEMP}/plugin-source"
+          mkdir -p "${source_dir}"
+          git archive HEAD | tar -x -C "${source_dir}"
+          docker run --pull=always \
+            -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
+            -v "${source_dir}:/source:ro" \
+            grafana/plugin-validator-cli -sourceCodeUri file:///source /archive.zip
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
