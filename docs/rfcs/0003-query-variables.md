@@ -258,9 +258,21 @@ interface EntireVariableQuery {
          carry. With `throw`, a result past either limit fails the query on the server (shown as "the
          result is too large for a variable; select fewer columns or rows") instead of ending early
          like `break`, so a partial option list is never reported as complete. The reader's own row
-         limit still detects ordinary truncation (step 7). A user whose profile is `readonly=1` can't
-         change settings, so a variable query on such a connection is refused (400, "this ClickHouse
-         user can't set the limits variable queries need") rather than run without them.
+         limit still detects ordinary truncation (step 7). The limits must also be impossible to override from the
+         statement, so eligibility depends on the session's `readonly` level, read on the statement's own
+         connection as today (`pkg/sqlrun/clickhouse.go`):
+         - `readonly=0`: the plugin sends `readonly=1` with the limits in the same request, as ClickHouse
+           statements already do. At `readonly=1` the statement can't change any setting, so a manifest's
+           `SETTINGS max_result_bytes=0` or `result_overflow_mode='break'` fails;
+         - `readonly=1`: the plugin can't send the limits, so variable queries are refused;
+         - `readonly=2`: the plugin can send the limits, but the statement could override them with its
+           own `SETTINGS` clause, and the level can't be raised to 1, so variable queries are **refused**
+           too.
+
+         Both refusals are a 400 ("this ClickHouse user's profile doesn't let the plugin enforce the
+         limits variable queries need; use a profile with readonly=0 so the plugin can apply
+         readonly=1"). Panel queries are unaffected. A ClickHouse integration test runs a statement with
+         an inline `SETTINGS` override at each level.
 
      So peak memory is the 2 MiB kept, plus the row being read (PostgreSQL, MySQL, SQL Server) or the
      block being read (ClickHouse). The **stated residual**, with no hard bound the plugin can enforce:
@@ -567,7 +579,8 @@ step 4.
     duplicate SQL column names listed as ambiguous and refused as a mapping in both modes;
   - a connection with a one- or two-byte secret: every variable request refused, panel queries
     unaffected;
-  - ClickHouse: the statement settings sent with variable queries, a `readonly=1` profile refused, a
+  - ClickHouse: the statement settings sent with variable queries, `readonly=1` and `readonly=2`
+    profiles refused, an inline `SETTINGS max_result_bytes=0` failing at `readonly=0` (elevated), a
     wide result whose unmapped columns exceed the kept budget, and a result past `max_result_bytes`
     failing with the "too large" error rather than returning a partial list;
   - input limits, asserting peak work: an HTTP body at 4 MiB and one byte over; rows at the limit and
@@ -737,3 +750,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 52  | Copilot                              | The options run never reaches the editor's `data`, so zero-options, drop and truncation notices (§12.1) had no data path       | `variables.query()` taps the options run's response and publishes count and notices (no values) per datasource and query; editor's **Last run** summary; spike regression pins the path (§5.4 items 3–4, §8, §12.1) |
 | 53  | Copilot (high, design)               | `max_block_size` is a target, not a cap; `max_result_bytes` is checked per block; `break` hides truncation                     | `result_overflow_mode='throw'` (detectable failure), `preferred_block_size_bytes` target, row limit + 1; single-block residual stated with no claimed bound, and its mitigations (§5.2 step 2)                      |
 | 54  | Copilot                              | The run-summary key omitted the time range and resolved variables; an older run could overwrite a newer one                    | Context digest (time range and resolved params, digest only) marks other contexts stale; start-time generation ignores superseded completions; Jest tests for both (§5.4 item 3, §8)                                |
+| 55  | Copilot (high)                       | `readonly=2` profiles let the statement override the limits with inline `SETTINGS`                                             | Only `readonly=0` sessions (raised to `readonly=1` with the limits) are eligible; `readonly=1` and `readonly=2` refused; inline-override integration test (§5.2 step 2, VAR-SEC-01)                                 |
