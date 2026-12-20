@@ -53,8 +53,7 @@ So a connection string must be **parsed into fields**, never passed through.
 1. Accept exactly the formats in §4.1 for each supported driver.
 2. Parse in the **backend**; fill only validated fields; the password goes to `secureJsonData`.
 3. Map TLS options **onto the existing TLS mode**, only ever to the same or stricter security.
-4. **Refuse** keys that would change security or behaviour, naming the key; keys that Entire already
-   handles are dropped with a visible warning; nothing is dropped silently.
+4. **Refuse** keys that would change security or behaviour: catalog keys by name, anything else by position; keys that Entire already handles are dropped with a visible warning; nothing is dropped silently.
 5. A redacted **Copy as connection string**.
 6. The same parser for the editor and provisioning.
 
@@ -63,7 +62,7 @@ So a connection string must be **parsed into fields**, never passed through.
 - Passing driver options through, or storing extra options (v1 stores only the SQL-FR-02 fields).
 - Multi-host or failover connections, Unix sockets, named pipes, instance names, Windows integrated
   auth, Kerberos, cloud IAM tokens (cloud auth is AUTH-FR-09, later).
-- Manifest-level control of the input method (dropped in review as not needed; §11).
+- Manifest-level control of the input method (dropped in review as not needed; §13).
 - Changing how queries run.
 
 ## 3. Use cases
@@ -100,8 +99,7 @@ Parsing rules for every format:
   so passwords may contain `@`.
 - IPv6 hosts in brackets (`[::1]`); IDN hosts are refused with "enter the punycode form" (the host
   validator accepts ASCII names only).
-- Keys are matched case-insensitively where the driver does (ADO.NET, libpq is case-sensitive) and
-  **duplicate keys are an error**.
+- Key matching follows each driver: ADO.NET keys are case-insensitive; libpq keys and URL query keys are case-sensitive. **Duplicate keys are an error.**
 - Input is at most 4 KiB.
 
 `Parsed` holds exactly the SQL-FR-02 fields that can come from a string — `Host`, `Port`, `Database`,
@@ -122,24 +120,23 @@ docs never drift:
   `connect_timeout` / `timeout` / `dial_timeout` / `connection timeout` (capped at 10 s by Entire),
   MySQL `charset` `utf8mb4` or `utf8`, `parseTime`, `loc=UTC`, ClickHouse `compress`. The preview shows
   "Ignored: application_name (Entire sets its own)".
-- **Refused:** every other key, with a message naming the key and, for known dangerous keys, why
+- **Refused:** every other key. A key in the catalog's refused list is named, with the reason for known dangerous keys
   (`allowAllFiles is not allowed: it lets the database read files of the Grafana server`). Other
   charsets are refused (multi-byte charsets reopen escaping attacks).
 
-Errors name a key only if it is **in the catalog**. Text that isn't a known key is reported by
-position only (`unexpected text at character 42`), so a wrongly quoted password (`Password=ab;cd;`,
+Anything that isn't a catalog key is refused by position only (`unknown key at character 42`), so a wrongly quoted password (`Password=ab;cd;`,
 `password=a b`) never appears in a message.
 
 ### 4.3 TLS stays its own section and can only get stricter
 
-| In the connection string                                                                                                                                                | Result                                                                                                                                                          |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No TLS key                                                                                                                                                              | `verify-full` (today's default)                                                                                                                                 |
-| `sslmode=verify-full`; `encrypt=true` or `strict` with `TrustServerCertificate=false` or absent; MySQL `tls=true`, `ssl-mode=VERIFY_IDENTITY`; ClickHouse `secure=true` | `verify-full`                                                                                                                                                   |
-| `sslmode=require`, `verify-ca`, `prefer`, `allow`; MySQL `tls=preferred`, `ssl-mode=REQUIRED`, `VERIFY_CA`, `PREFERRED`                                                 | `verify-full` with a warning: "Entire verifies the certificate and host name. For a self-signed server, add its CA in the TLS section." Stricter, never weaker. |
-| `TrustServerCertificate=true`; MySQL `tls=skip-verify`; ClickHouse `skip_verify=true`                                                                                   | **Refused**: "Entire only connects with a verified certificate. Remove this and add the server's CA in the TLS section."                                        |
-| `sslmode=disable`; `encrypt=false` or `disable`; MySQL `tls=false`, `ssl-mode=DISABLED`; ClickHouse `secure=false`                                                      | **Refused**: "To connect without TLS, choose Disable in the TLS section." A connection string never turns TLS off.                                              |
-| Certificate or key paths (`sslrootcert`, `sslcert`, `sslkey`, `ssl-ca`, `certificate`, `servercertificate`, `hostnameincertificate`)                                    | **Refused**: "paste the PEM into the TLS section" (paths would read files of the Grafana server).                                                               |
+| In the connection string                                                                                                                                                | Result                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| No TLS key                                                                                                                                                              | `verify-full` (today's default); for MySQL and ClickHouse, whose drivers default to no TLS, with a warning: "TLS is on and verified; choose Disable in the TLS section for a server without TLS" |
+| `sslmode=verify-full`; `encrypt=true` or `strict` with `TrustServerCertificate=false` or absent; MySQL `tls=true`, `ssl-mode=VERIFY_IDENTITY`; ClickHouse `secure=true` | `verify-full`                                                                                                                                                                                    |
+| `sslmode=require`, `verify-ca`, `prefer`, `allow`; MySQL `tls=preferred`, `ssl-mode=REQUIRED`, `VERIFY_CA`, `PREFERRED`                                                 | `verify-full` with a warning: "Entire verifies the certificate and host name. For a self-signed server, add its CA in the TLS section." Stricter, never weaker.                                  |
+| `TrustServerCertificate=true`; MySQL `tls=skip-verify`; ClickHouse `skip_verify=true`                                                                                   | **Refused**: "Entire only connects with a verified certificate. Remove this and add the server's CA in the TLS section."                                                                         |
+| `sslmode=disable`; `encrypt=false` or `disable`; MySQL `tls=false`, `ssl-mode=DISABLED`; ClickHouse `secure=false`                                                      | **Refused**: "To connect without TLS, choose Disable in the TLS section." A connection string never turns TLS off.                                                                               |
+| Certificate or key paths (`sslrootcert`, `sslcert`, `sslkey`, `ssl-ca`, `certificate`, `servercertificate`, `hostnameincertificate`)                                    | **Refused**: "paste the PEM into the TLS section" (paths would read files of the Grafana server).                                                                                                |
 
 ClickHouse on port 9440 without `secure` is `verify-full`, consistent with SQL-FR-14. CA, client
 certificate and client key keep their own fields in `secureJsonData`, as today.
@@ -233,8 +230,7 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 - **On success** the password is moved into the secure Password field and the text area is cleared
   immediately. A **preview** shows what was understood using read-only `Field`s: Host, Port, Database,
   User, Password ("from connection string"), TLS ("Verify full"), and any warnings ("Ignored:
-  application_name"). When a password is already stored, a `Checkbox` "Replace the stored password" is
-  shown, unchecked.
+  application_name"). When a password is already stored and the connection string carries a different one (not `***`), a `Checkbox` "Replace the stored password" is shown, checked; unchecking it discards the pasted password on Apply. A string without a password, or with `***`, keeps the stored one.
 - **Apply** fills the fields and closes the import panel; nothing is saved before **Save & test**.
 - **Copy as connection string** (`ClipboardButton`) sits under the fields.
 - Read-only viewers don't see Import. A provisioned connection shows an info `Alert`: "Provisioned from a
@@ -264,8 +260,7 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 - **Fixtures:** `pkg/sqlconn/testdata/connstr/<driver>.json` with cases
   `{input, want | error (exact) , warnings}`, used by the table tests, the handler tests and the fuzz
   seed corpus. Each format of §4.1, each catalog key and each TLS row of §4.3 has a case.
-- **Round trip:** an unredacted internal `format(Parsed)` satisfies `Parse(format(Parse(x))) == Parse(x)`
-  for every accepted input, and `format` is idempotent. The redacted user-facing format is tested for
+- **Round trip:** an internal, unredacted `format(fields, password)` (the password cut from the input at `passwordSpan`) satisfies: parsing its output gives the same fields, warnings and password as parsing `x` (spans are compared by the text they point at, not their positions), and `format` is idempotent. The redacted user-facing format is tested for
   `password=***`.
 - **Differential tests** against the drivers' parsers, as an oracle only, on the subset both accept
   (host, port, database, user must agree):
@@ -278,8 +273,7 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
     `odbc:` refused by ours.
   - clickhouse-go `clickhouse.ParseDSN`: pure; only `clickhouse://`.
 - **Fuzz** each parser (`FuzzParsePostgres`, `FuzzParseMySQL`, `FuzzParseMSSQL`, `FuzzParseClickHouse`,
-  in `mise run test:fuzz`): never panics; no output (fields, warnings, errors) contains a substring of
-  the password longer than 3 characters.
+  in `mise run test:fuzz`): never panics; no error, warning, log line or metric contains a substring of the password longer than 3 characters (mapped fields are excluded, as host, user and database may legitimately share text with it).
 - **Handler:** size limit, role gate, rate limit, redaction, and **no I/O**: a dialer and resolver that
   fail the test if called. A canary password is absent from logs, errors, metrics output and the
   response.
