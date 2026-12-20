@@ -286,8 +286,8 @@ interface EntireVariableQuery {
      stripped from the text only, and the **emitted** text is checked again with the step 4 rule. Step 4
      on the original string catches a multi-line secret (a PEM block, say) before its line breaks are
      removed; the second check catches a match that normalisation creates, such as a two-byte secret
-     `ab` echoed as `ab\n`. A row failing either check is dropped. Every emitted string (text, value,
-     properties) is the exact string checked last.
+     `ab` echoed as `ab\n`, or `demo-credential` echoed as `demo-\u0001credential`. A row failing either
+     check is dropped.
   6. **Shape** (the contract verified in §2.1 result 1): an **unnamed** frame; first field **`text`**,
      second **`value`**, then properties under their output names in the chosen order. Every field is a
      **string** field with **empty field config**: no display name, links or units, because scenes takes
@@ -300,7 +300,10 @@ interface EntireVariableQuery {
      - at most **20 properties** (more is a 400);
      - the text at most **1 024 runes**, cut with a marker (display only);
      - the value and each property at most 1 024 runes; a longer one **drops the row** (notice), because
-       a truncated value would send a different ID to later queries, or merge distinct rows.
+       a truncated value would send a different ID to later queries, or merge distinct rows;
+     - **final check:** after every transformation (normalisation and truncation), each emitted string
+       (text, value, properties) passes the step 4 rule once more, and the row is dropped if any fails.
+       What leaves the plugin is always exactly the string checked last.
   8. **Output property names** must match `^[a-z][a-z0-9_]{0,63}$`. Scenes lowercases names (§2.1
      result 2), so an uppercase name could never be referenced, and names differing only in case would
      overwrite each other.
@@ -325,7 +328,10 @@ interface EntireVariableQuery {
 
 - **Source field catalogue** (`meta.custom.fields` in both modes; the only output of `fields` mode): at
   most **100** entries `{source, suggestedName, type}` in source order, with a notice when more exist.
-  `source` is the exact source identifier, at most 256 bytes; longer names are listed as unmappable. Names
+  `source` is the exact source identifier, at most 256 bytes; longer names are listed as unmappable.
+  A name that appears more than once in the result (SQL allows `SELECT 1 AS id, 2 AS id`) is listed once
+  as **ambiguous** and can't be mapped: a mapping to it is a 400 ("use distinct column aliases"), in both
+  modes, so a mapping never picks one of two columns by position. Names
   that fail step 4 are left out. Zero-row results still list declared fields and SQL columns (column
   metadata is known without rows); inferred HTTP keys come from the rows read, so a zero-row HTTP
   result with no declared fields lists none, and says so.
@@ -394,8 +400,13 @@ Combobox `width={40}`):
    names on buttons; keyboard-only flow; axe clean (UI-NFR-03); fits 1280 px (UI-NFR-07). Selectors join
    the central selectors file (UI-NFR-04). Editing a variable needs dashboard edit rights, so the app's
    read-only mode (UI-FR-11) doesn't apply.
-6. Unresolved `${…}` left in params after interpolation (for example a property that doesn't exist) is
-   reported as a warning in the summary and in the query editor, instead of being sent silently.
+6. **Missing references are errors, not warnings.** Grafana turns an unknown property into an empty
+   string (§2.1 result 5), so leftover `${…}` can't be detected after interpolation. Instead,
+   `applyTemplateVariables` checks each reference **before** interpolating: the variable must exist,
+   and for `${v.prop}` every selected option must have an own property `prop` (read from the variable's
+   current options with `Object.hasOwn`). A valid empty value passes; a missing variable or property
+   fails the query with a named error ("`$user` has no property `mail`") and nothing is sent. The phase 1
+   spike regression test pins how the current options expose properties on every matrix version.
 
 ### 5.5 Variable values in panel queries (fixing comma-splitting)
 
@@ -417,8 +428,8 @@ and inside mixed text. For each element of a param:
    the author's choice of how to join values. A multi-value variable inside mixed text without an
    explicit format is refused ("a multi-value variable must be a whole element, or use an explicit
    format such as `${v:csv}`"), because joining its values silently would hide them in one string.
-3. **Literal elements** (no reference) are kept as they are; an unresolved reference stays as typed and
-   is reported (§5.4 item 6).
+3. **Literal elements** (no reference) are kept as they are. A reference to a missing variable or
+   property fails the query before anything is sent (§5.4 item 6).
 
 **Where this is enforced.** These refusals happen in `applyTemplateVariables`, the only place that
 still sees the expression and the scoped variables; it returns a query error and sends nothing. The
@@ -434,7 +445,8 @@ Jest tests cover:
 - a value with a comma;
 - `${v.prop}` with a single-value and a multi-value variable, in array and scalar params;
 - a multi-value variable in a scalar param;
-- an unknown variable and an unknown property.
+- an unknown variable and an unknown property (query fails, nothing sent), and a valid empty property
+  value (sent).
 
 **Server-side param budgets**, for every query (not only variables), checked before any URL or
 statement is built, each a 400 downstream:
@@ -483,6 +495,7 @@ step 4.
   - `fields` mode: no row values in the response; works without mappings; declared HTTP fields, inferred
     HTTP keys, SQL columns, a zero-row SQL result (columns listed) and a zero-row HTTP result; 100 and 101
     fields; a 257-byte name; exact sources such as `aws-id` and `User Name` mapped and resolved;
+    duplicate SQL column names listed as ambiguous and refused as a mapping in both modes;
   - input limits, asserting peak work: an HTTP body at 4 MiB and one byte over; rows at the limit and
     one over, with the connection's limit lower and higher than 10 001; a 50-column SQL result keeping
     only the mapped columns; many near-limit cells reaching the 2 MiB kept budget; one 64 KiB + 1 cell;
@@ -490,7 +503,8 @@ step 4.
     float, an integral float above 2^53 (row dropped), time, bool, null value and null property;
   - the drop rule with an echo upstream: a secret in text, in value and in a property; one-byte and
     two-byte secrets as whole values, raw and escaped (`/` as `%2F`); a multi-line secret in the text; a short secret followed by a control character (`ab\n`, dropped by
-    the second check);
+    the second check); a control character inside a longer secret (`demo-\u0001credential`); the final
+    check after truncation;
     the Basic `Authorization` value with and without its prefix; a `Bearer` token; the API key; a
     secret as a JSON key (left out of the catalogue, refused as a mapping, absent from notices);
   - shape: unnamed frame, fields `text`, `value`, then properties, all strings, empty config;
@@ -631,3 +645,6 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 40  | Copilot                              | The sample's `users` query doesn't declare `username`                                                                          | Added to the sample and provisioned manifest in phase 1 (§8)                                                                                                                           |
 | 41  | Copilot                              | Property values aren't stored in dashboard JSON (spike)                                                                        | Wording corrected; least privilege kept for viewers and preview (§1, §2.1, §5.1)                                                                                                       |
 | 42  | Codex (P2)                           | Normalisation can create a short-secret match after step 4 (`ab\n` → `ab`)                                                     | The emitted text is checked again after normalisation (§5.2 step 5)                                                                                                                    |
+| 43  | Copilot (high)                       | Normalisation can create a match for longer secrets too (`demo-\u0001credential`); truncation is a transformation              | Final check on every emitted string after all transformations (§5.2 steps 5, 7)                                                                                                        |
+| 44  | Copilot                              | Duplicate SQL column names make exact sources ambiguous                                                                        | Listed as ambiguous, refused as mappings; distinct aliases required (§5.2 catalogue)                                                                                                   |
+| 45  | Copilot                              | An unknown property interpolates to an empty string, so leftover `${…}` can't be detected                                      | References checked before interpolation; missing variable or property fails the query (§5.4 item 6, §5.5)                                                                              |
