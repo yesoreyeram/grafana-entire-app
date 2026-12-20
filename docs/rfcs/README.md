@@ -52,6 +52,15 @@ are merged by the owner only**.
 
 A scheduled run drafts at most **one** new RFC per run (a feature, design improvement, UX refresh,
 security hardening, tooling or developer-experience upgrade, testing improvement, or anything else that
-adds value), and keeps **at most 20 RFC PRs open**: when 20 are open, the run works on the open ones
-(answering reviews, revising, dismissing) instead of drafting. Every new RFC states its expected value
+adds value), and keeps **at most 20 main RFC PRs open**: when 20 are open, the run works on the open ones
+(answering reviews, revising, dismissing) instead of drafting, and records each new idea as a **draft
+line item** in the `RFC backlog` epic issue (title, expected value, area, the evidence that prompted it)
+so a later run can turn it into an RFC when a slot frees up, oldest and most valuable first. Every new RFC states its expected value
 and checks that no open or merged RFC, epic or requirement already covers it.
+
+## Sub-RFCs
+
+When part of an RFC can evolve independently (its own decision, phasing or reviewers), it is split into
+a **sub-RFC**: its own file and PR titled `RFC NNNN: <title> (sub-RFC of MMMM)`, a `Parent` row in its
+header table, and a link both ways. The parent keeps a short summary and defers to the sub-RFC. Sub-RFCs
+follow the same review, merge and dismissal rules, but **don't count towards the 20-RFC cap**.
