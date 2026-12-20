@@ -264,7 +264,7 @@ Rules:
 
 ### 5.3 Pipeline steps
 
-- A step is `{ id, query, params, each?, onError?, timeout? }`. `params` are templates over the
+- A step is `{ id, query, params, each?, maxCalls?, onError?, onErrorInAlerts?, onTruncate?, timeout? }`. `params` are templates over the
   pipeline's params, the **step's own service's** connection fields, the time range, and step outputs:
   - `${steps.<id>.distinct.<field>}`: the distinct non-null values of a field, as a multi-value, at
     most `maxValues` (default 100, hard limit 1 000); more fails the step with a budget error.
@@ -273,7 +273,7 @@ Rules:
 - **Empty driving set:** when a referenced `distinct` set is empty, the dependent step **does not run**
   and yields zero rows with the declared schema (no `?id=` request that an API might read as "all").
 - **Fan-out (phase 3):** `each: "<step>.<field>"` runs the step once per distinct value, at most
-  `maxCalls` (default 20, hard limit 100), 4 at a time, and adds the driving value as a column. The
+  `maxCalls` (default 20, never more than what remains of the pipeline's calls budget), 4 at a time, and adds the driving value as a column. The
   editor recommends batching through a multi-value param whenever the API allows it.
 - **Data only:** step outputs reach SQL only as bound parameters (never identifiers), and HTTP only as
   encoded path segments, query values or JSON body values. They never change scheme, host or port, never
@@ -338,17 +338,17 @@ QueryData ─▶ resolve manifest (registry cache) ─▶ plan: validate params,
   registry lives in app settings, which `plugins:write` holders can write directly).
 - **Budgets** per pipeline query (defaults; a connection can lower them):
 
-| Budget                      | Default                                   | Hard limit                 |
-| --------------------------- | ----------------------------------------- | -------------------------- |
-| Steps                       | 10                                        | 10                         |
-| Calls (fan-out and retries) | 20                                        | 100                        |
-| Concurrency                 | 4                                         | 4                          |
-| `distinct` values           | 100                                       | 1 000                      |
-| Upstream bytes (all steps)  | 64 MiB                                    | 64 MiB                     |
-| Rows per step               | 50 000                                    | the connection's row limit |
-| Rows after each combine op  | 100 000                                   | 100 000                    |
-| Estimated working set       | 128 MiB                                   | 256 MiB                    |
-| Wall time                   | min(connection timeout, request deadline) | —                          |
+| Budget                                                                        | Default                                   | Hard limit                 |
+| ----------------------------------------------------------------------------- | ----------------------------------------- | -------------------------- |
+| Steps                                                                         | 10                                        | 10                         |
+| Calls (every upstream request or SQL statement, fan-out and retries included) | 30                                        | 100                        |
+| Concurrency                                                                   | 4                                         | 4                          |
+| `distinct` values                                                             | 100                                       | 1 000                      |
+| Upstream bytes (all steps)                                                    | 64 MiB                                    | 64 MiB                     |
+| Rows per step                                                                 | 50 000                                    | the connection's row limit |
+| Rows after each combine op                                                    | 100 000                                   | 100 000                    |
+| Estimated working set                                                         | 128 MiB                                   | 256 MiB                    |
+| Wall time                                                                     | min(connection timeout, request deadline) | —                          |
 
 The working set is estimated incrementally (field length × element size, plus string bytes) while
 steps decode and joins build; crossing it fails with `budget=memory`. A join stops as soon as its
@@ -383,8 +383,8 @@ Both validators, identical messages, every error with its JSON pointer (MAN-FR-1
   fields; budgets within hard limits; `timeseries` only last;
 - flows: every cross-service reference (`distinct`, `first`, `each`) is covered by a flow whose
   `fields` include the field; every flow's receiver is `static` or declares `hosts`, unless it opts out
-  with `acceptsFlowsFromInputUrl: true` (warning);
-- warnings (shown, not blocking): `skip` steps, `first` without ordering, `acceptsFlowsFromInputUrl`.
+  with `acceptsFlowsToUnpinnedHost: true` (warning);
+- warnings (shown, not blocking): `skip` steps, `first` without ordering, `acceptsFlowsToUnpinnedHost`.
 
 ### 5.7 Breaking changes (REG-FR-04)
 
@@ -416,7 +416,7 @@ Roles stay as today: **manifest authors** (`plugins:write`, org admins) describe
 
 Any user who can query a connection can today send `"draft": true` and run the unpublished draft
 (SEC-FR-09, #60). With composite manifests a draft could add services, flows and fan-out that the publish
-review never saw. **SEC-FR-09 must ship before phase 1**: drafts run only for org admins, never without a
+review never saw. **SEC-FR-09 must ship before phase 1**: drafts run only for registry editors, never without a
 user, never from alerting.
 
 ### 6.2 Threats and mitigations
@@ -425,7 +425,7 @@ user, never from alerting.
 | --- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | T1  | **Cross-service exfiltration**: internal data sent to another service.                                                               | Declared flows (§6.3), validated statically and enforced by the planner at runtime; shown in the Preview and publish review; recorded in the audit summary.                                                                                                                                     | CMP-SEC-01             |
 | T2  | **Secret confusion**: service A's credential sent to service B.                                                                      | Secrets namespaced per service; auth applied by the service's own runtime; cross-host redirects drop auth (SEC-FR-07); templates may only use their own service's connection fields.                                                                                                            | CMP-SEC-02, CMP-SEC-10 |
-| T3  | **Receiver repointed** by a connection editor (`input` URL, `template` URL from `${config.*}`, or any SQL host) to an attacker host. | Services that receive flows must use a `static` URL or declare `hosts`, enforced at dial time after DNS, for http and sql alike; the opt-out `acceptsFlowsFromInputUrl` is warned in the editor, the publish dialog and the connection's service section.                                       | CMP-SEC-03             |
+| T3  | **Receiver repointed** by a connection editor (`input` URL, `template` URL from `${config.*}`, or any SQL host) to an attacker host. | Services that receive flows must use a `static` URL or declare `hosts`, enforced at dial time after DNS, for http and sql alike; the opt-out `acceptsFlowsToUnpinnedHost` is warned in the editor, the publish dialog and the connection's service section.                                     | CMP-SEC-03             |
 | T4  | **Secrets follow a changed endpoint**: an editor changes a service's URL or host and keeps its stored secret.                        | Per-service `hosts` is the enforceable control; the config editor offers to clear a secret when its endpoint changes (an aid, not a control). Documented: write access to a composite connection can send **every** service's secret elsewhere unless each service has a static URL or `hosts`. | CMP-SEC-03, CMP-SEC-07 |
 | T5  | **SSRF via step output**.                                                                                                            | Step outputs can't change scheme, host or port (SEC-FR-03); host policy and `hosts` checked after DNS on every request and redirect.                                                                                                                                                            | CMP-SEC-04             |
 | T6  | **SQL injection via step output**.                                                                                                   | Bound parameters only (SQL-FR-03); never identifiers (SQL-FR-04).                                                                                                                                                                                                                               | CMP-SEC-05             |
@@ -479,7 +479,7 @@ Built from `@grafana/ui` components only; no custom graph renderer.
   per step (id, service `Badge`, query, status `Badge`, rows, ms, calls) and one per combine op (op, rows
   in → out). An expanded row shows today's `RequestDetails` and the first 10 rows; a failed step's row
   opens automatically with an `Alert`. The result table follows. While running: "Running 3 steps…" with
-  Cancel (no fake per-step progress). The query `Combobox` groups Pipelines, Queries and Internal.
+  Cancel (no fake per-step progress). The query `Combobox` groups Combined, Queries and Internal.
 - **Connections tab / Connections page:** a **Services** column ("2 of 3 configured", warning `Badge`)
   replaces Calls and Auth for composite manifests; the manifests grid shows "3 services" with a tooltip.
 
@@ -634,13 +634,13 @@ Code execution in the backend; contradicts "manifests contain no code". **Reject
 
 ## 11. Rollout and definition of done
 
-| Phase | Scope                                                                                                                                                                                                                                                                                               | Requirements                                                                                                        |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09, HTTP-FR-07, SCL-FR-03 done                                                                                                                                                                                                        | —                                                                                                                   |
-| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; config editor sections; Convert to multi-service; per-service metrics; flag `services`                            | CMP-FR-01..05, CMP-FR-15..16, CMP-SEC-02, CMP-SEC-07..10, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family)         |
-| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (OBS-FR-03 done first) | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-03..06, CMP-REL-01..03, CMP-NFR-01..05, CMP-UI-02..03, CMP-OBS-01..04 |
-| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                              | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-04                                                                         |
-| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                      | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                     |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                         | Requirements                                                                                                                    |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | RFC accepted; ADRs; epic with this plan; prerequisite SEC-FR-09 done                                                                                                                                                                                                                                                          | —                                                                                                                               |
+| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; config editor sections; Convert to multi-service; per-service metrics; flag `services`                                                      | CMP-FR-01..05, CMP-FR-15..16, CMP-SEC-02, CMP-SEC-07..09, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family)                     |
+| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03 and OBS-FR-03 done first) | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-03..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04 |
+| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                        | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                 |
+| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                 |
 
 **Definition of done for every phase:** its requirement rows are `Done` with their acceptance criteria
 met; Go and TS fixtures pass; new code ≥ 80 % covered; fuzz targets in `test:fuzz`; a provisioned
