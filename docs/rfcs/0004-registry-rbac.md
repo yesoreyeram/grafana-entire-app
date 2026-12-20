@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 8)                                                                                                                             |
+| Status         | Draft (revision 9)                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
 | Created        | 2026-12-20                                                                                                                                     |
 | Area           | security, registry, ui                                                                                                                         |
@@ -457,6 +457,12 @@ is **byte-identity or owner authorization**:
   to edit the connection." This applies whether or not the connection holds secrets. There is no
   "run without credentials" fallback: a silently credential-less run would hide the change.
 - A new descriptive field joins the allow-list only by an RFC amendment; unknown fields are compared.
+- **One snapshot for check and run.** The datasource resolves the registry entry **once** per draft
+  request and keeps an immutable snapshot of both the draft and the published revision (including the
+  selected query); the comparison and the execution use that same snapshot, and nothing re-resolves the
+  draft in between (today `grafanaRegistry.Resolve` fetches drafts afresh, `pkg/plugin/registry.go`). A
+  test changes the stored draft between the check and execution and asserts the changed draft is not
+  run.
 - The check runs **before** any request is built or any secret is read into the request.
 - In practice a delegated author tests changed queries against a connection they own (hold
   `datasources:write` on), such as a test connection; that is the intended workflow, and the Test tab
@@ -609,11 +615,13 @@ permission to both service accounts; the publish API changes shape (the editor i
 **No feature flag:** the default grants make phase 1 behaviour-identical for default installs (apart
 from the publish API, whose only client ships with it), and a flag back to the org-role check would be
 the fallback T2 forbids. **Migration of existing grants:** adding plugin actions doesn't revoke custom roles that already grant
-`plugins:write` on the app to non-admins for authoring (REG-NFR-06's workaround). The phase 1 README
-"Permissions" section has an operator checklist: list custom roles and assignments holding
-`plugins:write` on `plugins:id:yesoreyeram-entire-app` (Grafana's role API, Enterprise/Cloud), assign
-the matching Entire role, then remove `plugins:write` from those authoring-only roles, keeping it for
-people who administer the app. After phase 4, authoring no longer needs it at all. **Version skew:** the publish body is versioned (`v: 2`) and old bodies are
+`plugins:write` on the app to non-admins for authoring (REG-NFR-06's workaround). Until phase 4 those
+grants are still **required** for writing (§6.7), so phase 1 changes nothing for them; the README says
+so and names the direct-settings bypass they carry. **With phase 4**, the README gets the operator
+checklist: list custom roles and assignments holding `plugins:write` on
+`plugins:id:yesoreyeram-entire-app` (Grafana's role API, Enterprise/Cloud), assign the matching Entire
+role, then remove `plugins:write` from those authoring-only roles, keeping it for people who administer
+the app. **Version skew:** the publish body is versioned (`v: 2`) and old bodies are
 refused, so a page left open across an upgrade fails closed and asks for a reload (§6.2).
 **Rollback:** downgrading leaves the roles registered (and assigned, on
 Enterprise) but unused, and restores the org-role check; both directions keep default behaviour.
@@ -696,3 +704,6 @@ Enterprise) but unused, and restores the org-role check; both directions keep de
 | 47  | Copilot round 3 (medium, security)    | Existing custom `plugins:write` grants keep the direct-settings bypass                                                                                                    | Operator migration checklist in the phase 1 README (§12)                                                                                                                                                                                                                                                                                                                                   |
 | 48  | Copilot round 3 (medium, security)    | Stale writes can also restore unrelated app settings                                                                                                                      | Until phase 4, writes also need `plugins:write` on the app (§6.7, SEC-FR-18). Thread left open                                                                                                                                                                                                                                                                                             |
 | 49  | Copilot round 3 (medium)              | UI would enable Save for authors the server refuses                                                                                                                       | UI derives the full-set condition until phase 4 (§6.6, §6.7, UI-FR-16)                                                                                                                                                                                                                                                                                                                     |
+| 50  | Copilot round 4 (high, security)      | Check and execution may use different draft snapshots (`Resolve` refetches drafts)                                                                                        | One immutable snapshot per draft request for comparison and execution; test that a draft changed in between isn't run (§6.8, SEC-FR-19). Thread left open                                                                                                                                                                                                                                  |
+| 51  | Copilot round 4 (medium)              | Phase 1 migration would remove `plugins:write` still needed until phase 4                                                                                                 | Migration checklist moved to phase 4; phase 1 README states the grants stay and the bypass they carry (§12)                                                                                                                                                                                                                                                                                |
+| 52  | Copilot round 4 (low)                 | UI-FR-16 says no action consults `plugins:write` while requiring it                                                                                                       | Qualified as after phase 4; acceptance aligned (UI-FR-16)                                                                                                                                                                                                                                                                                                                                  |
