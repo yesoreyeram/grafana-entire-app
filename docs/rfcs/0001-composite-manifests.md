@@ -253,12 +253,23 @@ Rules:
   namespaced TLS settings (CA, client certificate and key, server name); each sql service its own
   pool. The SDK's `HTTPClientOptions` reads only flat keys, so it is used for the `default` service
   only; other services build `httpclient.Options` from their namespaced fields. Flat TLS keys belong to the `default` service and keep working for it, so a converted v1 manifest (§7.4) changes nothing for existing connections (for example a provisioned `tlsSkipVerify`). They never apply to any other service, and a connection whose manifest has no `default` service refuses them (Save & test names the keys) rather than ignoring them.
-- **Connection-wide settings:** timeout, row limit, response limit and the secure socks proxy (PDC) are
-  per connection; the editor says PDC applies to every service.
+- **Connection-wide settings:** timeout, row limit and response limit are per connection.
+- **Secure socks proxy (PDC):** a connection-wide setting that applies to its **http services only**;
+  sql services dial directly through the host-policy dialer, as today (SQL over PDC is a follow-up with
+  its own tunnel design and tests). Through PDC, the proxy resolves names, so only the hostname check
+  (§6.5 step 2) can run: a pinned http service on a PDC connection must pin by **hostname** (exact or
+  wildcard); `hosts` entries that are IP addresses or CIDRs can't be enforced there, so Save & test and
+  every query **fail closed** for that service ("CIDR pins can't be enforced through the secure socks
+  proxy; pin by host name"). The same rule applies to an admin-configured `HTTPS_PROXY`. The editor
+  says which services PDC applies to.
 - **Pools:** with more than two sql services, each pool defaults to `maxOpenConns: 2` to bound
   connections per database across replicas.
 - **Orphaned secrets:** secrets under service keys that the manifest doesn't declare are ignored by
   the runtime and listed in the config editor with a "Remove" action.
+- **Service keys are never reused:** the registry keeps, per manifest, a durable list of **retired
+  service keys** (never evicted with history). Publishing a manifest that re-adds a retired key, or
+  changes the kind or driver of an existing key, is **refused**: the author picks a new key. So a stored
+  secret is only ever read by the service it was entered for (CMP-SEC-09).
 
 ### 5.3 Pipeline steps
 
@@ -268,8 +279,7 @@ Rules:
     most `maxValues` (default 100, hard limit 1 000); more fails the step with a budget error.
   - `${steps.<id>.first.<field>}`: the first row's value. The validator warns unless the source step's
     query sorts its result (SQL `ORDER BY`, or an API documented as ordered).
-- **Empty driving set:** when a referenced `distinct` set is empty, the dependent step **does not run**
-  and yields zero rows with the declared schema (no `?id=` request that an API might read as "all").
+- **Empty driving input:** when a referenced `distinct` set is empty, a `first` source has zero rows or a null value, or an `each` set is empty, the dependent step **does not run** and yields zero rows with the declared schema (no `?id=` request, and no omitted filter, that an API or database might read as "all"). Tests cover http and sql steps.
 - **Fan-out (phase 3):** `each: "<step>.<field>"` runs the step once per distinct value, at most
   `maxCalls` (default 20, never more than what remains of the pipeline's calls budget), 4 at a time, and adds the driving value as a column. The
   editor recommends batching through a multi-value param whenever the API allows it.
@@ -280,8 +290,7 @@ Rules:
 - **Leaf results in pipelines** must be exactly one table-shaped frame; `format: time_series` leaf
   queries are refused as steps (only the final `timeseries` op produces wide series).
 - **Truncation fails:** a step that hits a row or response limit fails the pipeline (a silently
-  truncated join gives wrong results, and wrong alert results), unless the step declares
-  `"onTruncate": "keep"`, which adds a warning notice.
+  truncated join gives wrong results, and wrong alert results), unless the step declares `"onTruncate": "keep"`, which adds a warning notice. In **alert and recording rule** evaluation truncation always fails; there is no override, because a missing row can resolve an alert.
 - **`onError`:** `fail` (default) or `skip` (zero rows with the declared schema, a warning notice
   naming the step and service, `custom.partial: true`). In **alert and recording rule** evaluation
   (`FromAlert`), `skip` becomes `fail` unless the step declares `"onErrorInAlerts": "skip"`; the
@@ -304,17 +313,17 @@ first op's `left`, or the first step). Without `combine` a pipeline returns its 
 
 **Semantics** (each row of these tables is a golden test):
 
-| Topic           | Rule                                                                                                                                                                                                                                             |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Key cast        | Each key pair declares `cast`: `string`, `number` or `time`. HTTP fields are often strings and SQL columns int64, so the cast is explicit, never guessed.                                                                                        |
-| `string` cast   | Numbers format as shortest decimal (`123`, `1.5`); times as RFC 3339 UTC with ms; booleans `true`/`false`; comparison exact, `caseInsensitive: true` folds Unicode case.                                                                         |
-| `number` cast   | int64 compared exactly; float64 compared by value; int64 beyond ±2^53 compared as int64 when both sides are int64, else refused (precision); NaN never matches; strings parse or the row fails the cast (error, with the count of failing rows). |
-| `time` cast     | Normalised to UTC, truncated to milliseconds.                                                                                                                                                                                                    |
-| Nulls           | Null keys never match (SQL semantics).                                                                                                                                                                                                           |
-| Name collisions | Non-key fields that exist on both sides are renamed to `<step>.<field>` deterministically; the key column appears once; `select` refers to the renamed names.                                                                                    |
-| Union types     | Widening: int64 + float64 → float64; any type + null → nullable; string with number, time or bool → error naming the column and steps. Missing columns become null.                                                                              |
-| Order           | Output order is the left input's order, then right rows in input order (stable). Determinism: identical step results give byte-identical frames regardless of which step finished first.                                                         |
-| Frame meta      | `executedQueryString` is the redacted plan (≤ 4 KiB); `custom.steps[]` per step: id, service, outcome, rows, durationMs, calls; notices concatenated (≤ 20).                                                                                     |
+| Topic           | Rule                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Key cast        | Each key pair declares `cast`: `string`, `number` or `time`. HTTP fields are often strings and SQL columns int64, so the cast is explicit, never guessed.                                                                                                                                                                                                                           |
+| `string` cast   | Numbers format as shortest decimal (`123`, `1.5`); times as RFC 3339 UTC with ms; booleans `true`/`false`; comparison exact, `caseInsensitive: true` folds Unicode case.                                                                                                                                                                                                            |
+| `number` cast   | int64 compared exactly; float64 compared by value; int64 beyond ±2^53 compared as int64 when both sides are int64, else refused (precision); NaN never matches; strings parse or the row fails the cast (error, with the count of failing rows).                                                                                                                                    |
+| `time` cast     | Normalised to UTC, truncated to milliseconds.                                                                                                                                                                                                                                                                                                                                       |
+| Nulls           | Null keys never match (SQL semantics).                                                                                                                                                                                                                                                                                                                                              |
+| Name collisions | Non-key fields that exist on both sides are renamed to `<step>.<field>` deterministically; the key column appears once; `select` refers to the renamed names. If any output names are still duplicated (for example a left field already called `p.name`), the op fails with an error naming them (validation when the fields are declared, else at runtime); golden case included. |
+| Union types     | Widening: int64 + float64 → float64 only when every int64 value is within ±2^53; otherwise an error naming the column (no silent precision loss, golden case `9007199254740993`); any type + null → nullable; string with number, time or bool → error naming the column and steps. Missing columns become null.                                                                    |
+| Order           | Output order is the left input's order, then right rows in input order (stable). Determinism: identical step results give byte-identical frames regardless of which step finished first.                                                                                                                                                                                            |
+| Frame meta      | `executedQueryString` is the redacted plan (≤ 4 KiB); `custom.steps[]` per step: id, service, outcome, rows, durationMs, calls; notices concatenated (≤ 20).                                                                                                                                                                                                                        |
 
 ### 5.5 Execution model
 
@@ -336,20 +345,19 @@ QueryData ─▶ resolve manifest (registry cache) ─▶ plan: validate params,
   registry lives in app settings, which `plugins:write` holders can write directly).
 - **Budgets** per pipeline query (defaults; a connection can lower them):
 
-| Budget                                                                        | Default                                   | Hard limit                 |
-| ----------------------------------------------------------------------------- | ----------------------------------------- | -------------------------- |
-| Steps                                                                         | 10                                        | 10                         |
-| Calls (every upstream request or SQL statement, fan-out and retries included) | 30                                        | 100                        |
-| Concurrency                                                                   | 4                                         | 4                          |
-| `distinct` values                                                             | 100                                       | 1 000                      |
-| Upstream bytes (all steps)                                                    | 64 MiB                                    | 64 MiB                     |
-| Rows per step                                                                 | 50 000                                    | the connection's row limit |
-| Rows after each combine op                                                    | 100 000                                   | 100 000                    |
-| Estimated working set                                                         | 128 MiB                                   | 256 MiB                    |
-| Wall time                                                                     | min(connection timeout, request deadline) | —                          |
+| Budget                                                                        | Default                                   | Hard limit                              |
+| ----------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------- |
+| Steps                                                                         | 10                                        | 10                                      |
+| Calls (every upstream request or SQL statement, fan-out and retries included) | 30                                        | 100                                     |
+| Concurrency                                                                   | 4                                         | 4                                       |
+| `distinct` values                                                             | 100                                       | 1 000                                   |
+| Upstream bytes (all steps)                                                    | 64 MiB                                    | 64 MiB                                  |
+| Rows per step                                                                 | min(50 000, the connection's row limit)   | min(50 000, the connection's row limit) |
+| Rows after each combine op                                                    | 100 000                                   | 100 000                                 |
+| Estimated working set                                                         | 128 MiB                                   | 256 MiB                                 |
+| Wall time                                                                     | min(connection timeout, request deadline) | —                                       |
 
-The working set is estimated incrementally (field length × element size, plus string bytes) while
-steps decode and joins build; crossing it fails with `budget=memory`. A join stops as soon as its
+The working set is estimated incrementally and includes **every intermediate allocation**: raw response bodies (counted as they are read, before decoding), decoded JSON (estimated at a bound measured by benchmark, checked **before** decoding each body), frames (field length × element size, plus string bytes) and join tables; crossing it fails with `budget=memory`. Bodies are read only while the budget allows, so concurrent steps can't overshoot it together. Object-heavy responses are part of the CMP-NFR-02 tests. A join stops as soon as its
 output would exceed the row budget; it never builds the full product. Concurrency also counts against
 the per-connection limiter (SCL-FR-03), so many pipelines can't multiply load.
 
@@ -364,8 +372,7 @@ the per-connection limiter (SCL-FR-03), so many pipelines can't multiply load.
   pipeline's calls may be retries; fan-out calls retry only on 429/503 with `Retry-After`.
 - **Error source and status (REL-FR-01):** `plugin` if any non-skipped step or the engine failed with
   a plugin error, else `downstream`. Status: plugin → 503, budget time → 504, caller cancel → 499, data
-  shape (cast failure, duplicate lookup key, union type clash, budget) → 400. The message names the first
-  failed step **in plan order** (deterministic) and lists the others by id.
+  shape (cast failure, duplicate lookup key, union type clash, budget) → 400. The message names the first **failed** (not aborted) step in plan order and lists the other failed and aborted steps by id. With fail-fast cancellation, which independent steps fail can depend on timing; the rule makes the message deterministic for a given set of failures, and tests cover both completion orders.
 - **No caching** beyond today's registry cache; per-step caching is SCL-FR-04.
 
 ### 5.6 Validation
@@ -373,7 +380,7 @@ the per-connection limiter (SCL-FR-03), so many pipelines can't multiply load.
 Both validators, identical messages, every error with its JSON pointer (MAN-FR-11):
 
 - shape: v1 block xor `services`; keys, count, reserved `default`; per-service kind rules reused;
-- queries: exactly one of `request`, `sql`, `pipeline`; `service` exists and matches the kind;
+- queries: at most one of `request`, `sql`, `pipeline`; an http query without any of them keeps today's meaning (GET of the base URL, `HTTPRequest()`), a sql query needs `sql`; `service` exists and matches the kind;
   sql leaf queries used by pipelines declare `columns`;
 - pipelines: unique step ids; steps refer to leaf queries; references only to earlier steps (acyclic);
   each `${steps.x.*}` and `each` names a step and a field its query declares (`frame.fields` or
@@ -385,7 +392,7 @@ Both validators, identical messages, every error with its JSON pointer (MAN-FR-1
 
 ### 5.7 Breaking changes (REG-FR-04)
 
-Breaking: removing a service or changing its kind or driver; re-adding a removed service key; adding a
+Refused: re-adding a retired service key, or changing a key's kind or driver (§5.2). Breaking: removing a service; adding a
 required connection field to a service; removing or changing a leaf query used as a step; removing,
 renaming or retyping a pipeline's output field; narrowing a service's `hosts`.
 
@@ -397,8 +404,7 @@ flow carries).
 
 ### 5.8 Feature flag
 
-`features.compositeManifests` in the app settings: `off` (default), `services`, `pipelines`. It gates
-**publishing** only, checked by the server-side publish (not only the UI). The runtime always executes
+`features.compositeManifests` in the app settings: `off` (default), `services`, `pipelines`. It gates **publishing** only, checked by the server-side publish (not only the UI): with the flag off, no new `schemaVersion: 2` manifest of **either** shape can be published, and the editor's templates stay at version 1. The runtime always executes
 what is published, so turning the flag off never breaks a published manifest. Replicas must be upgraded
 before the flag is turned on, because an older replica refuses `schemaVersion: 2` (documented in the
 upgrade notes).
@@ -480,10 +486,8 @@ Nothing relies on `PluginContext.User` during alert evaluation.
    (SQL-NFR-06), including SQL Server and Azure gateway redirects.
 4. **Redirects:** at most 3; each hop is a new request and goes through steps 2–3 again; https can't
    downgrade to http; a redirect to another origin drops auth headers and any header carrying a
-   secret, and is refused if its URL carries a secret (SEC-FR-07, AUTH-NFR-02).
-5. **Through an admin-configured proxy** (`HTTPS_PROXY`), the proxy resolves the name, so only step 2
-   applies; the docs say so, and admins who rely on CIDR pins must not route Entire through a proxy
-   (unchanged from today, `docs/security/host-policy.md`).
+   secret, and is refused if its URL carries a secret (SEC-FR-07, AUTH-NFR-02). Every hop is also checked against the service's pin, and a request that carries **flow values** never follows a redirect to another origin (a 307/308 would replay its body there), even to a host the pin allows.
+5. **Through a proxy** (an admin's `HTTPS_PROXY`, or PDC for http services), the proxy resolves the name, so only step 2 applies. A service whose pin needs address checks (IP or CIDR entries) fails closed behind a proxy (§5.2); hostname pins are enforced.
 
 **How credentials are isolated.**
 
@@ -591,13 +595,11 @@ publish: not breaking; existing connections show Billing API as New and "Not con
   `entire_service_request_duration_seconds{manifest,service}`,
   `entire_service_response_bytes{manifest,service}`, `entire_service_retries_total{manifest,service}`.
 - **Pipeline metrics** (fixed enums, counters only, no per-step histograms):
-  `entire_pipeline_steps_total{manifest,query,step,outcome=ok|failed|skipped|aborted}`,
+  `entire_pipeline_steps_total{manifest,service,outcome=ok|failed|skipped|aborted}` (no `query` or `step` label),
   `entire_pipeline_calls_total{manifest,service}`,
   `entire_pipeline_budget_exceeded_total{manifest,query,budget=steps|calls|values|bytes|rows|join_rows|time|memory}`,
   `entire_pipeline_partial_total{manifest,query}`, `entire_pipeline_flow_values_total{manifest,from,to}`,
-  and the histogram `entire_pipeline_rows{manifest,query,stage=input|output}`. Labels come from the
-  published manifest only (OBS-NFR-01); a test computes the series count of a maximal manifest and
-  asserts it stays within the budget.
+  and the histogram `entire_pipeline_rows{manifest,stage=input|output}` (no `query` label). Labels come from the published manifest only (OBS-NFR-01). **Series budget:** the new families may add at most **3 000 series per manifest** at the format maxima (8 services, 200 queries, 56 service pairs), counting every label combination and histogram bucket (about 2 300 by the label sets above); a test computes the exact maximum from the label sets and asserts it.
 - **Logs:** one summary line per pipeline query (`stepsTotal`, `stepsFailed`, `stepsSkipped`,
   `calls`, `rowsOut`, `budgetHit`, `errorSource`, level per OBS-NFR-02) and one debug line per step
   (`step`, `service`, `serviceKind`, `calls`, `rows`, `durationMs`); no line per fan-out call; never
@@ -686,13 +688,13 @@ Code execution in the backend; contradicts "manifests contain no code". **Reject
 
 ## 11. Rollout and definition of done
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                         | Requirements                                                                                                                            |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09 and AUTH-NFR-05 done                                                                                                                                                                                                                                                                                                                                         | —                                                                                                                                       |
-| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; **host pins (`static` or `hosts`) validated and enforced for every service that holds secrets, before any multi-service manifest can be published**; config editor sections; Convert to multi-service; per-service metrics; flag `services` | CMP-FR-01..05, CMP-FR-15..16, CMP-SEC-02, CMP-SEC-03, CMP-SEC-07..09, CMP-SEC-11..12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family) |
-| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first)                                                                                    | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-04..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04         |
-| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                                                                                                        | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                         |
-| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                                                                                                                | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                         |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                         | Requirements                                                                                                                                       |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09 and AUTH-NFR-05 done                                                                                                                                                                                                                                                                                                                                         | —                                                                                                                                                  |
+| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; **host pins (`static` or `hosts`) validated and enforced for every service that holds secrets, before any multi-service manifest can be published**; config editor sections; Convert to multi-service; per-service metrics; flag `services` | CMP-FR-01..05, CMP-FR-15..16, CMP-FR-18, CMP-SEC-02, CMP-SEC-03, CMP-SEC-07..09, CMP-SEC-11..12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family) |
+| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first)                                                                                    | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-04..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04                    |
+| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                                                                                                        | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                                    |
+| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                                                                                                                | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                                    |
 
 **Definition of done for every phase:** its requirement rows are `Done` with their acceptance criteria
 met; Go and TS fixtures pass; new code ≥ 80 % covered; fuzz targets in `test:fuzz`; a provisioned
@@ -782,3 +784,19 @@ first. Revision 2 resolves every finding as below.
 | 35  | Owner (PR #61), Codex                  | How are SSRF and credential boundaries enforced, and who controls them?                                    | §6.5 consolidated; CMP-SEC-11 (effective host policy), CMP-SEC-12 (per-service state); AUTH-NFR-05 and AUTH-NFR-03 as prerequisites                                         |
 | 36  | Open question 1                        | Pin only flow receivers, or every service with secrets?                                                    | Every service with secrets or inbound flows is pinned, no opt-out (§5.1, §14, CMP-SEC-03)                                                                                   |
 | 37  | Codex (PR #61, security)               | Phase 1 allowed publishing services with secrets before pins were enforced (phase 2)                       | Pin validation and enforcement (CMP-SEC-03, CMP-SEC-11) moved to phase 1; the flag `services` can't be turned on before they ship (§11)                                     |
+| 38  | Codex, Copilot (security)              | PDC and proxies bypass address checks; SQL isn't routed through PDC                                        | PDC applies to http services only; IP/CIDR pins fail closed behind PDC or `HTTPS_PROXY`; hostname pins enforced (§5.2, §6.5, CMP-FR-16)                                     |
+| 39  | Copilot (security)                     | A cross-origin 307/308 replays flow values in the body                                                     | Every redirect hop checked against the pin; flow-bearing requests never follow cross-origin redirects (§6.5, CMP-SEC-03)                                                    |
+| 40  | Copilot (security)                     | Re-added keys or kind changes expose stale secrets; history eviction hides re-additions                    | Durable retired-key list; re-adding or re-kinding a key is refused (§5.2, §5.7, CMP-SEC-09)                                                                                 |
+| 41  | Copilot (security)                     | Empty `first`/`each` could broaden a request to "all"                                                      | No-call rule extended to `first` and `each`, http and sql tests (§5.3, CMP-FR-06)                                                                                           |
+| 42  | Copilot (security)                     | `onTruncate: keep` can resolve alerts                                                                      | Truncation always fails in rule evaluation (§5.3)                                                                                                                           |
+| 43  | Copilot (security)                     | Memory estimate ignores raw bodies and decoded JSON                                                        | All intermediate allocations counted before decoding (§5.5, CMP-NFR-02)                                                                                                     |
+| 44  | Copilot                                | Service breaking changes needed in phase 1                                                                 | New CMP-FR-18 (phase 1); CMP-FR-10 keeps pipelines and flows                                                                                                                |
+| 45  | Copilot                                | CMP-SEC-08 acceptance needed pipelines in phase 1                                                          | Phase-1 acceptance on leaf queries; pipeline draft case in CMP-FR-06                                                                                                        |
+| 46  | Copilot                                | No numeric series budget; query/step labels multiply                                                       | ≤ 3 000 new series per manifest; no `step` or per-query histogram labels (§8, CMP-OBS-03)                                                                                   |
+| 47  | Copilot                                | Renamed columns can still collide                                                                          | Remaining duplicates are an error, golden case (§5.4)                                                                                                                       |
+| 48  | Copilot                                | int64 → float64 union widening loses precision                                                             | Widening only within ±2^53, else error (§5.4)                                                                                                                               |
+| 49  | Copilot                                | Rows-per-step cap contradicted the connection limit                                                        | min(50 000, connection row limit) everywhere                                                                                                                                |
+| 50  | Copilot                                | First failed step not deterministic with fail-fast                                                         | First failed (not aborted) step in plan order; both completion orders tested (§5.5)                                                                                         |
+| 51  | Copilot                                | v1 http queries without `request` would be rejected                                                        | Implicit GET of the base URL kept (§5.6)                                                                                                                                    |
+| 52  | Copilot                                | v1-shaped v2 manifests bypass the flag                                                                     | Flag gates every new v2 publication; templates stay v1 (§5.8, CMP-FR-15)                                                                                                    |
+| 53  | Copilot                                | Flat TLS for `default`; rollout table alignment                                                            | Already fixed in 4d9e24d and 47dec83                                                                                                                                        |
