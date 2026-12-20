@@ -76,15 +76,19 @@ type queryRecord struct {
 }
 
 // logQuery writes one structured line per query at the level its outcome
-// calls for (OBS-NFR-02): debug when it succeeded, error when the runtime
-// itself failed (a plugin error), warn for every other failure: the upstream,
-// the user's input or the connection's settings.
+// calls for (OBS-NFR-02): debug when it succeeded or its caller cancelled it
+// (REL-FR-05), error when the runtime itself failed (a plugin error), warn
+// for every other failure: the upstream, the user's input or the
+// connection's settings.
 func (d *Datasource) logQuery(ctx context.Context, rec *queryRecord, res backend.DataResponse, elapsed time.Duration) {
 	fields := rec.fields(d.uid, res, elapsed)
 	logger := d.log(ctx)
 	switch {
 	case res.Error == nil:
 		logger.Debug("Query succeeded", fields...)
+	case isCancelled(res):
+		// The caller went away (REL-FR-05): nothing to act on.
+		logger.Debug("Query cancelled", fields...)
 	case res.ErrorSource == backend.ErrorSourcePlugin:
 		// Plugin errors carry the runtime's own messages, not upstream text.
 		logger.Error("Query failed", append(fields, "error", d.redact(res.Error.Error()))...)

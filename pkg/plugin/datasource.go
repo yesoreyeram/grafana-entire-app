@@ -198,7 +198,7 @@ func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res ba
 		d.logQuery(ctx, rec, res, elapsed)
 		d.observer().observeQuery(rec, res, elapsed)
 	}()
-	return d.query(ctx, q, rec)
+	return d.runCancellable(ctx, q, rec)
 }
 
 // query runs one query, noting in rec what the log line reports as it

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { lastValueFrom } from 'rxjs';
+import React, { useEffect, useRef, useState } from 'react';
+import { Subscription } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import { Alert, Button, Combobox, EmptyState, Field, Input, RadioButtonGroup, Stack } from '@grafana/ui';
 import { Manifest } from '../../shared/manifest';
@@ -47,6 +47,10 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
   const [params, setParams] = useState<Record<string, string>>({});
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RunResult>();
+  // The run in flight. Unsubscribing aborts its HTTP request, and Grafana then
+  // cancels the query in the backend (REL-FR-05).
+  const inFlight = useRef<Subscription | undefined>(undefined);
+  useEffect(() => () => inFlight.current?.unsubscribe(), []);
 
   if (connections.length === 0) {
     return (
@@ -70,12 +74,14 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
 
   const query = draft?.queries.find((q) => q.id === queryId) ?? draft?.queries[0];
 
-  const runQuery = async () => {
+  const runQuery = () => {
     if (!query || !uid) {
       return;
     }
+    inFlight.current?.unsubscribe();
     setRunning(true);
     const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
     const values: Record<string, string | string[]> = {};
     for (const p of query.params ?? []) {
       const v = params[p.key];
@@ -83,44 +89,48 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
         values[p.key] = p.type === 'multiselect' ? v.split(',').map((x) => x.trim()) : v;
       }
     }
-    try {
-      const res = await lastValueFrom(
-        getBackendSrv().fetch<{ results: Record<string, QueryResult> }>({
-          url: '/api/ds/query',
-          method: 'POST',
-          showErrorAlert: false,
-          data: {
-            from: 'now-6h',
-            to: 'now',
-            queries: [
-              {
-                refId: 'A',
-                datasource: { uid, type: DATASOURCE_TYPE },
-                queryId: query.id,
-                params: values,
-                draft: target === 'draft',
-                // Ask for the response headers and body start, which dashboards don't get (OBS-FR-05).
-                inspect: true,
-              },
-            ],
-          },
-        })
-      );
-      const a = res.data.results.A;
-      setResult({ frame: a.frames?.[0], error: a.error, ms: Math.round(performance.now() - started) });
-    } catch (e) {
-      // Grafana answers a failed query with an HTTP error whose body still holds the
-      // result, including the frame that describes the request that was sent.
-      const err = e as { data?: { results?: Record<string, QueryResult>; message?: string } };
-      const a = err.data?.results?.A;
-      setResult({
-        frame: a?.frames?.[0],
-        error: a?.error ?? err.data?.message ?? String(e),
-        ms: Math.round(performance.now() - started),
+    inFlight.current = getBackendSrv()
+      .fetch<{ results: Record<string, QueryResult> }>({
+        url: '/api/ds/query',
+        method: 'POST',
+        showErrorAlert: false,
+        data: {
+          from: 'now-6h',
+          to: 'now',
+          queries: [
+            {
+              refId: 'A',
+              datasource: { uid, type: DATASOURCE_TYPE },
+              queryId: query.id,
+              params: values,
+              draft: target === 'draft',
+              // Ask for the response headers and body start, which dashboards don't get (OBS-FR-05).
+              inspect: true,
+            },
+          ],
+        },
+      })
+      .subscribe({
+        next: (res) => {
+          const a = res.data.results.A;
+          setResult({ frame: a.frames?.[0], error: a.error, ms: elapsed() });
+        },
+        error: (e) => {
+          // Grafana answers a failed query with an HTTP error whose body still holds the
+          // result, including the frame that describes the request that was sent.
+          const err = e as { data?: { results?: Record<string, QueryResult>; message?: string } };
+          const a = err.data?.results?.A;
+          setResult({ frame: a?.frames?.[0], error: a?.error ?? err.data?.message ?? String(e), ms: elapsed() });
+          setRunning(false);
+        },
+        complete: () => setRunning(false),
       });
-    } finally {
-      setRunning(false);
-    }
+  };
+
+  const cancelRun = () => {
+    inFlight.current?.unsubscribe();
+    setRunning(false);
+    setResult(undefined);
   };
 
   const meta = result?.frame?.schema?.meta;
@@ -184,6 +194,11 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
           <Button icon={running ? 'spinner' : 'play'} disabled={running || !query} onClick={runQuery}>
             Run
           </Button>
+          {running && (
+            <Button variant="secondary" icon="times" onClick={cancelRun}>
+              Cancel
+            </Button>
+          )}
         </Stack>
         {dirty && target === 'draft' && onSaveDraft && (
           <Alert severity="info" title="The editor has unsaved changes" style={{ marginTop: 16, marginBottom: 0 }}>

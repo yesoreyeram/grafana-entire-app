@@ -94,6 +94,44 @@ describe('TestTab request view (UI-FR-06)', () => {
   });
 });
 
+describe('TestTab cancellation (REL-FR-05)', () => {
+  // A run that never answers; aborted() tells whether its request was cancelled.
+  const pendingRun = () => {
+    let aborted = false;
+    mockFetch(new Observable(() => () => (aborted = true)));
+    return () => aborted;
+  };
+
+  it('cancels the run in flight from the Cancel button', async () => {
+    const aborted = pendingRun();
+    render(<TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />);
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+
+    fireEvent.click(await screen.findByRole('button', { name: /cancel/i }));
+
+    expect(aborted()).toBe(true);
+    expect(screen.queryByRole('button', { name: /cancel/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /run/i })).toBeEnabled();
+  });
+
+  it('cancels the run in flight when the tab closes', () => {
+    const aborted = pendingRun();
+    const { unmount } = render(
+      <TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+
+    unmount();
+
+    expect(aborted()).toBe(true);
+  });
+
+  it('has no Cancel button when nothing runs', () => {
+    render(<TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />);
+    expect(screen.queryByRole('button', { name: /cancel/i })).not.toBeInTheDocument();
+  });
+});
+
 describe('RequestDetails (UI-FR-06)', () => {
   it('lists headers and body when expanded', () => {
     render(<RequestDetails request={request} response={{ status: 200, durationMs: 3.4, bytes: 10 }} totalMs={9} />);
