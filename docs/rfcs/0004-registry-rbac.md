@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 5)                                                                                                                             |
+| Status         | Draft (revision 6)                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
 | Created        | 2026-12-20                                                                                                                                     |
 | Area           | security, registry, ui                                                                                                                         |
@@ -99,7 +99,8 @@ can draft but not publish, and zero direct settings writes needed by any documen
 - G1. Registry writes and draft access are checked against plugin actions on the server, per action.
 - G2. Default behaviour is unchanged: org admins hold every action through role grants; viewers and
   editors hold none.
-- G3. UI and server agree: the UI shows an action exactly when the server would allow it.
+- G3. UI and server agree at page load: the UI shows an action exactly when the server would allow it;
+  a grant changed mid-session is caught by the server and the UI asks for a reload.
 - G4. Fail closed on every error path, with a clear, value-free message.
 - G5. The plugins' service accounts stay least-privilege; any added `iam` permission is justified.
 
@@ -193,10 +194,28 @@ can draft but not publish, and zero direct settings writes needed by any documen
 **Publish promotes, it doesn't write.** `publish` no longer takes a manifest. With `{etag}` it
 publishes the entry's **stored draft**; the `etag` (which changes on every write, REG-FR-07) proves the
 publisher saw exactly that draft, and a changed draft is a `409`. With `{etag, revision}` it restores
-that revision from `history` (it was published, so reviewed, before). An entry without a draft, or an
-unknown revision, is a `400`. Creating a manifest is therefore always a `draft` write (`etag: null`,
-which `checkEtag` already turns into an atomic conflict if the entry exists), so no action depends on
-reading the registry outside the write's transaction.
+that revision from `history` (it was published, so reviewed, before). `{etag}` on an entry without a
+draft is a `400` `no_draft`; `{etag, revision}` needs only a valid history revision (no draft, no
+`drafts:write`) and an unknown revision is a `400` `unknown_revision`. Creating a manifest is always a
+`draft` write (`etag: null`, which `checkEtag` turns into a conflict if the entry exists — within one
+process; across replicas see §6.7), so no action depends on reading the registry outside the write.
+
+- **Draft lifecycle.** Promoting a draft clears it (it became current). A `{etag, revision}` restore
+  **keeps** any pending draft: a publish-only caller can't discard someone else's work by restoring.
+- **Re-validation inside the write.** The promoted draft or restored revision is re-validated with the
+  current rules (`manifest.Parse`, the same validation a draft save runs) inside the write, because
+  stored content may come from a direct settings write or an older build; an invalid one is a `400`
+  `invalid` and nothing is published.
+- **Discarding a never-published draft removes the entry.** `discard-draft` on an entry with no current
+  revision and no history deletes the entry (`drafts:write` is enough: nothing was ever published, so
+  no reviewed content is lost), unless connections reference the name (looked up as for delete), in
+  which case the empty entry stays and the response lists them. An author can then recreate the name.
+- **Versioned publish body.** The new body carries `"v": 2` and never a `manifest` field. The new
+  backend refuses a body without `v: 2` or with a `manifest` field with `400`
+  `unsupported_publish_request` ("This page is out of date. Reload it to publish.") and publishes
+  nothing, so an old editor open during an upgrade can't publish unreviewed text. An old backend given
+  a new body fails to parse the (absent) manifest and publishes nothing; the editor shows the error.
+  Both directions fail closed during a rolling upgrade.
 
 - **Breaking-change confirmation moves to the server** (today it is client-only,
   `src/pages/ManifestPage.tsx`): the server computes the breaking changes (REG-FR-04) of the stored
@@ -204,7 +223,11 @@ reading the registry outside the write's transaction.
   it answers `409` `breaking_unconfirmed` with the summary and saves nothing. The editor shows the
   summary and resends with `confirmBreaking: true`. A publisher can't skip the review the UI shows.
 - **Add samples** becomes a `draft` write per sample followed by a `publish` of it, so it needs both
-  actions; a user with only one sees the button disabled (§8).
+  actions; a user with only one sees the button disabled (§8). It is resumable without overwriting
+  anyone's work: a sample whose entry doesn't exist is drafted and published; an entry with **no
+  current revision** whose stored draft is byte-identical to the sample (a previous run stopped between
+  the two writes) is published; any other existing entry is skipped and listed ("already exists" or
+  "has a pending draft to review"). A failure stops the run and the summary lists what was done.
 - **History "Restore" / "Load into editor"** in the UI keeps loading a revision into the editor (a
   draft write); the server-side `{etag, revision}` restore is for publishers and API clients.
 - **Order of checks:** the route's action is checked **before** the body is read, so a refused request
@@ -239,8 +262,11 @@ type Identity struct {
   with `Token` from `GrafanaConfigFromContext(ctx).PluginAppClientSecret()` and `JWKsURL` =
   `<appURL>/api/signing-keys/keys`, following Grafana's
   [Implement RBAC in app plugins](https://grafana.com/developers/plugin-tools/how-to-guides/app-plugins/implement-rbac-in-app-plugins)
-  guide (Grafana ≥ 11.6; the plugin requires 13.2). Built lazily per plugin instance and rebuilt when
-  the app URL or token changes.
+  guide (Grafana ≥ 11.6; the plugin requires 13.2). Clients are **process-wide**, shared by plugin ID,
+  app URL and a hash of the service-account token, not per instance: Grafana recreates the app instance
+  when its settings (the registry) change, and datasource instances are per connection, so per-instance
+  clients would rebuild after every write and split caches per connection. A changed URL or token gets
+  a new shared client.
 - **Two clients, two cache policies.** `WithCache` applies to a whole client and a prefix search
   caches every action together, so there are two clients: an **uncached** one for writes
   (`drafts:write`, `manifests:publish`, `manifests:delete`), so a revoked role is refused on the very
@@ -249,18 +275,35 @@ type Identity struct {
   on each.
 - **Identity binding.** The token's subject must be the same user as `PluginContext.User` (login or
   UID claim, whichever the spike shows Grafana puts in the token) and its namespace must be
-  `PluginContext.OrgID`'s; a mismatch is refused. The audit line and `publishedBy` (from
+  `PluginContext.OrgID`'s, and both must equal the **service account's org** (read once per shared
+  client with the service-account token and kept with it), because writes land in that org's settings;
+  any mismatch is refused. Phase 0 and the production-checker tests cover a validly signed token from
+  another org. The audit line and `publishedBy` (from
   `PluginContext.User`) can then never name someone other than the user who was authorized.
 - **ID token source:** the `X-Grafana-Id` header of the resource or query request only — never a
   request body or query string. No user or no token is refused. Requests from alert evaluation
   (`FromAlert` header) are refused for `drafts:run` before any authz call (SEC-FR-09).
-- **Bounds:** each authz call has a **5 s** timeout and at most **16** calls are in flight per process;
-  waiting beyond the timeout or the bound is an `authz_unavailable` refusal.
-- **Errors (app):** a refusal answers `403` `forbidden` naming the missing action and the built-in role
-  that grants it (§8); an authz failure answers `503` `authz_unavailable` ("Permissions could not be
-  checked. Try again; the server log has details.") and logs the error class without any token.
-  `respondError` already marks every 4xx as a downstream error, so the `403` is downstream and the
-  `503` stays a plugin error (REL-FR-01).
+- **Bounds and fairness:** the token is verified locally (JWKS signature, expiry, identity binding)
+  **before** a call slot is taken, so unverified callers never take one. Each authz call has a **5 s**
+  timeout; at most **16** calls are in flight per process (one limiter for the whole process) and at
+  most **2** per verified user; identical concurrent checks (same user, action, scope) are coalesced
+  into one call; a **denial** is cached for 5 s per user and action (caching a refusal can only refuse
+  more). A caller over the per-user bound gets `429` `too_many_checks`; waiting beyond the timeout or the
+  process bound is `503` `authz_unavailable`. A flood of denied requests from one user therefore holds
+  at most 2 slots and is answered from the denial cache.
+- **Errors (app)**, all value-free and never containing a token:
+
+  | Class                                                         | Status | Code                  | Message                                                                                             | Error source |
+  | ------------------------------------------------------------- | ------ | --------------------- | --------------------------------------------------------------------------------------------------- | ------------ |
+  | Verified user lacks the action                                | 403    | `forbidden`           | "You need permission to publish manifests (role: Manifest publisher or Registry admin)." per action | downstream   |
+  | Token invalid, expired, or identity/org mismatch              | 403    | `identity_unverified` | "Your sign-in could not be verified for this request. Reload the page and sign in again."           | downstream   |
+  | No `X-Grafana-Id` on a request with a user (misconfiguration) | 503    | `authz_unavailable`   | "Permissions could not be checked. Try again; the server log has details."                          | plugin       |
+  | Authz API error, timeout or process bound reached             | 503    | `authz_unavailable`   | same                                                                                                | plugin       |
+  | Per-user bound reached                                        | 429    | `too_many_checks`     | "Too many requests. Try again in a moment."                                                         | downstream   |
+
+  Role names in messages are the **declared** plugin roles that contain the action (from `plugin.json`),
+  never the user's own grants. `respondError` marks 4xx downstream and 5xx plugin (REL-FR-01).
+
 - **No org-role fallback.** `CanEditRegistry`'s `Role == "Admin"` check is removed, not kept as a
   fallback: a fallback would make every authz outage silently re-grant org admins and hide
   misconfiguration. The default grants give admins the same result through RBAC.
@@ -309,9 +352,31 @@ interface Permissions {
 }
 ```
 
-computed with `hasPermission` from `@grafana/runtime`. The UI shows an action exactly when the server
-would allow it, and the server never trusts the UI (G3). Permissions are fixed for the page load; a
-`403 forbidden` reply refreshes them once and shows the server's message.
+computed with `hasPermission` from `@grafana/runtime`. At page load the UI shows an action exactly when
+the server would allow it, and the server never trusts the UI (G3). `hasPermission` reads the page-load
+snapshot, so grants changed during a session can't be refreshed in place: a `403 forbidden` disables
+that action locally and shows "Your permissions changed. Reload the page to update them."
+
+**Publish publishes what was reviewed.** Today the editor publishes its unsaved text
+(`src/shared/registry.ts` `publish(name, manifest, …)`). With publish-by-`etag`:
+
+- **Publish** is enabled only when a stored draft exists **and** the editor has no unsaved changes; its
+  confirmation shows the server-computed summary of the **stored** draft against the current manifest.
+- A user with `drafts:write` and `manifests:publish` gets **Save and publish**: two explicit calls (save,
+  then publish with the returned `etag`), shown as one button only to users who hold both.
+- A publish-only user with unsaved changes (e.g. after History "Load into editor") sees Publish
+  disabled with "Save the draft first. Saving needs permission to draft manifests."; the UI never saves
+  implicitly for them.
+- A new manifest is published by saving it first (Create needs `drafts:write`).
+- Tests: new manifest, dirty draft, history-loaded edit, publish-only and publish-and-draft users.
+
+**Connections for unpublished manifests.** `ConfigEditor` builds its form from `entry.current`, so a
+manifest that was never published can't be configured. In phase 1 the editor builds the form from the
+**draft** when there is no current revision and the user holds `drafts:run`; creating or editing the
+connection still needs Grafana's `datasources:create`/`datasources:write`, so whoever configures it is
+its owner, and running drafts on it (no published revision) needs `datasources:write` on it (§6.8). A
+connection whose manifest is still unpublished runs **only** drafts until the manifest is published.
+Tests: a never-published manifest that needs URL, auth and fields.
 
 ### 6.7 Partial roles wait for a compare-and-swap store
 
@@ -457,7 +522,9 @@ wait for a compare-and-swap store (T13); a draft can't move credentials without 
   within 30 s.
 - **Jest/RTL:** `permissionsFrom` for every combination of the four actions; buttons hidden (no
   action), enabled, or `aria-disabled` with an accessible description; keyboard focus reaches a
-  disabled Publish; refresh after `403`; Retry on `authz_unavailable`; axe. The existing
+  disabled Publish; after a `403` the action is disabled locally with the reload message; Retry on
+  `authz_unavailable`; a flood of denied writes from one user while another user's write succeeds (Go);
+  axe. The existing
   `permissions.test.ts`, `ManifestsPage.test.tsx` and `ManifestPage.permissions.test.tsx` move from
   `editRegistry` to the new flags in phase 1.
 - **e2e (OSS, CI matrix):** admin sees and uses every action (`tests/app.spec.ts`), so a missing grant
@@ -517,7 +584,9 @@ permission to both service accounts; the publish API changes shape (the editor i
 
 **No feature flag:** the default grants make phase 1 behaviour-identical for default installs (apart
 from the publish API, whose only client ships with it), and a flag back to the org-role check would be
-the fallback T2 forbids. **Rollback:** downgrading leaves the roles registered (and assigned, on
+the fallback T2 forbids. **Version skew:** the publish body is versioned (`v: 2`) and old bodies are
+refused, so a page left open across an upgrade fails closed and asks for a reload (§6.2).
+**Rollback:** downgrading leaves the roles registered (and assigned, on
 Enterprise) but unused, and restores the org-role check; both directions keep default behaviour.
 
 ## 13. Dependencies
@@ -576,3 +645,17 @@ Enterprise) but unused, and restores the org-role check; both directions keep de
 | 25  | Codex (P1, security)                  | SQL drafts can select a bound secret connection field (`sqlValue`, unredacted frames) without changing destination or placement                                           | Secret-field queries must be byte-identical to the published query, else `datasources:write` on the connection; also covers HTTP echoes (§6.8, T14, SEC-FR-19). Thread left open for the reviewer or owner                                                                                                                                                                                 |
 | 26  | Codex (P2)                            | Phase 3 author e2e would fail while SEC-FR-18 refuses partial roles                                                                                                       | Phase 3 asserts the refusal and a `drafts:run`-only run before phase 4; the author save scenario moves after phase 4 (§9)                                                                                                                                                                                                                                                                  |
 | 27  | Codex (P1, security)                  | Same-origin path or frame-mapping changes still expose runtime-injected credentials (echo endpoints, tenant paths; `setAuth`, unredacted `toFrame`)                       | Replaced the shape rule with byte-identity: on a credential-bearing connection a draft query runs with `drafts:run` only if the connection-level definition and the query are byte-identical to the published revision; anything else needs `datasources:write` on the connection (§6.8, T14, SEC-FR-19); Test tab marks such connections (§8). Thread left open for the reviewer or owner |
+| 28  | Copilot (high, security)              | One caller can hold all 16 authz slots with denied requests                                                                                                               | Local verification before a slot; per-user bound of 2; coalescing; 5 s denial cache; `429` (§6.3, T11, SEC-FR-12). Thread left open                                                                                                                                                                                                                                                        |
+| 29  | Copilot (high, security)              | Token org is not compared with the service account's (registry) org                                                                                                       | Token namespace, `PluginContext.OrgID` and the service account's org must all match; cross-org tests (§6.3, T1, SEC-FR-12). Thread left open                                                                                                                                                                                                                                               |
+| 30  | Copilot (high, security)              | Cross-replica stale save; atomicity claims in §6.2 and row 2                                                                                                              | Already fixed by §6.7 (SEC-FR-18); §6.2 and row 2 now say "within one process". Thread left open                                                                                                                                                                                                                                                                                           |
+| 31  | Copilot (high, security)              | Draft execution sends credentials to an author's host, including legacy manifests                                                                                         | Already fixed by §6.8 byte-identity (applies to every manifest, legacy included). Thread left open                                                                                                                                                                                                                                                                                         |
+| 32  | Copilot (medium)                      | Authors can't configure a connection for a never-published manifest                                                                                                       | ConfigEditor uses the draft when nothing is published; owner-configured, drafts-only until published (§6.6)                                                                                                                                                                                                                                                                                |
+| 33  | Copilot (medium)                      | Discarding a never-published draft leaves an undeletable placeholder                                                                                                      | Discard removes a never-published entry unless connections reference it (§6.2)                                                                                                                                                                                                                                                                                                             |
+| 34  | Copilot (medium)                      | Missing-draft error would reject a valid restore                                                                                                                          | `no_draft` only for `{etag}`; restore needs only a valid revision (§6.2)                                                                                                                                                                                                                                                                                                                   |
+| 35  | Copilot (medium)                      | Add samples can't resume after a failure between draft and publish                                                                                                        | Resumable rule that never overwrites a draft (§6.2)                                                                                                                                                                                                                                                                                                                                        |
+| 36  | Copilot (medium, security)            | Restore would clear someone's pending draft; stored content not re-validated                                                                                              | Restore keeps the draft; promoted and restored content re-validated in the write (§6.2)                                                                                                                                                                                                                                                                                                    |
+| 37  | Copilot (medium)                      | Per-instance clients rebuild on every write and split per connection                                                                                                      | Process-wide clients and limiter (§6.3)                                                                                                                                                                                                                                                                                                                                                    |
+| 38  | Copilot (medium)                      | Error mapping undefined per identity class; role naming                                                                                                                   | Error table with status, code, message and source; declared role names (§6.3, SEC-FR-12, SEC-FR-17)                                                                                                                                                                                                                                                                                        |
+| 39  | Copilot (medium)                      | `hasPermission` can't refresh after a `403`                                                                                                                               | Disable locally and ask to reload; G3 qualified to page load (§6.6, §9)                                                                                                                                                                                                                                                                                                                    |
+| 40  | Copilot (medium, security)            | Publish-by-`etag` vs the editor publishing unsaved text                                                                                                                   | Publish needs a stored draft and no unsaved changes; explicit Save and publish; no implicit save (§6.6)                                                                                                                                                                                                                                                                                    |
+| 41  | Copilot (medium, security)            | Old/new editor and backend mismatch during upgrades                                                                                                                       | Versioned publish body (`v: 2`), old bodies refused; both directions fail closed (§6.2, §12)                                                                                                                                                                                                                                                                                               |
