@@ -136,9 +136,18 @@ and `current` holds the selected text and value.
 **Goals:** any leaf query (http or sql) can populate a Query variable; a Grafana-consistent editor;
 multi-property options; chained variables; the same security, limits, logs and metrics as panel queries.
 
-**Non-goals:** ad-hoc filters and tag keys/values (later RFC); variables from pipeline queries before
-RFC 0001 ships (they work automatically after); changing how variables are interpolated (UI-FR-09), apart
-from the comma-splitting fix in §5.5.
+**Non-goals:** ad-hoc filters and tag keys/values (later RFC); **variables from pipeline queries**
+(RFC 0001); changing how variables are interpolated (UI-FR-09), apart from the comma-splitting fix in
+§5.5.
+
+Pipeline variables are **not** automatic. RFC 0001 §6.5 already replaces secret-bearing string cells
+with `[redacted]` and other such cells with null before the frame leaves the pipeline, so §5.2 step 4
+would no longer see the original secret: the option would get `[redacted]` or the text fallback as its
+value. Until a follow-up RFC defines the integration, the server **refuses** `variable` on a pipeline
+query (400, "pipeline queries can't populate variables yet"), and the editor doesn't offer them. That
+follow-up must pass a per-cell **redacted** flag from the pipeline to the variable reader (never in the
+frame), drop any row whose text, value or property cell was redacted, and add a pipeline-variable echo
+test.
 
 ## 4. Use cases
 
@@ -829,3 +838,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 62  | Copilot (security)                   | Failed-run messages can echo chained option values into the shared channel                                                                      | Only a fixed, value-free error class is published; the full error still reaches scenes (§5.4 item 3)                                                                                                                                                                                             |
 | 63  | Copilot                              | Frontend refusals sent nothing, so an earlier success stayed displayed                                                                          | Refusals publish `failed` with a class; `unresolved` context when the digest can't be computed (§5.4 item 3)                                                                                                                                                                                     |
 | 64  | Copilot                              | Fixed DOM ids collide when two editors are mounted                                                                                              | `useId()` prefixes; two-editor axe test (§5.4 item 5)                                                                                                                                                                                                                                            |
+| 65  | Copilot (high)                       | RFC 0001 redacts pipeline output first, so the drop rule can't see the secret and `[redacted]` becomes an option value                          | Pipeline variables refused (400) and not offered until a follow-up passes per-cell redacted flags and drops those rows (§3)                                                                                                                                                                      |
