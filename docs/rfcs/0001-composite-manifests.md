@@ -455,6 +455,63 @@ service as today on SQL Server (SQL-NFR-08) and ClickHouse (SQL-NFR-09). Each se
 auth types it needs. No new permissions for the app or the datasource; no access to other datasources.
 Nothing relies on `PluginContext.User` during alert evaluation.
 
+### 6.5 SSRF and credential boundaries at a glance
+
+**Who controls which boundary.** Each layer can only narrow what the layer above allows.
+
+| Layer          | Who                                                  | Controls                                                                                           | Where it is stored                                                       | Can't do                                                         |
+| -------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| 1. Host policy | Grafana **server admin**                             | Allowed and denied hosts and CIDRs, internal-network exemptions, plain http (SEC-FR-01, SEC-FR-02) | `grafana.ini` / `GF_PLUGIN_*`, read once per process                     | —                                                                |
+| 2. Manifest    | **Registry editor** (org admin), reviewed at publish | Services, their URL mode, `hosts` pins, auth types and where auth goes, flows                      | App settings (registry), audited (AUD-*)                                 | Widen layer 1                                                    |
+| 3. Connection  | **Connection editor** (`datasources:write`)          | Each service's endpoint within its `hosts` pin, each service's secrets                             | Datasource `jsonData`; secrets in `secureJsonData`, encrypted by Grafana | Widen layers 1–2; read secrets back (Grafana never returns them) |
+| 4. Query       | **Query user** (`datasources:query`)                 | Which declared query, its params                                                                   | The query                                                                | Change any endpoint, see any secret, run drafts (SEC-FR-09)      |
+
+**How SSRF is stopped at runtime**, for every request of every step, http and sql alike:
+
+1. **Build:** scheme, host and port come only from the service's configured endpoint. Params,
+   connection fields and step outputs are encoded as data into path segments, query values or JSON
+   body values; they can't change scheme, host or port (SEC-FR-03, CMP-SEC-04). Paths can't contain
+   `..`, `?`, `#` or `\` (MAN-FR-17).
+2. **Before sending:** the request's hostname and scheme are checked against the **effective
+   policy** = admin host policy ∩ the service's `hosts` (CMP-SEC-11). Refused requests fail with 403
+   naming the host and rule.
+3. **When dialing:** the plugin resolves the name itself and connects only to an address the
+   effective policy allows, after the built-in deny list (loopback, link-local and cloud metadata,
+   unspecified, multicast; IPv4-mapped and NAT64 forms unwrapped). The checked address is the address
+   connected to, so DNS rebinding can't get through. SQL services dial through the same dialer
+   (SQL-NFR-06), including SQL Server and Azure gateway redirects.
+4. **Redirects:** at most 3; each hop is a new request and goes through steps 2–3 again; https can't
+   downgrade to http; a redirect to another origin drops auth headers and any header carrying a
+   secret, and is refused if its URL carries a secret (SEC-FR-07, AUTH-NFR-02).
+5. **Through an admin-configured proxy** (`HTTPS_PROXY`), the proxy resolves the name, so only step 2
+   applies; the docs say so, and admins who rely on CIDR pins must not route Entire through a proxy
+   (unchanged from today, `docs/security/host-policy.md`).
+
+**How credentials are isolated.**
+
+- **At rest:** Grafana encrypts `secureJsonData`; each secret is stored under its service's key
+  (`services.<key>.<name>`). Grafana never returns secrets to the browser, and Entire's resources never
+  return them either.
+- **In the process:** each service's decrypted secrets live only in that service's state
+  (`serviceState`), next to its own client or pool. A service's runtime receives **only its own**
+  state; template rendering for a step sees only its own service's connection fields (CMP-SEC-10), so
+  code can't hand service A's credential to service B by construction, not by convention (CMP-SEC-12).
+- **Placement:** auth is applied by the service's runtime after the URL is built, only in the positions
+  the manifest declares (header, basic auth, API-key header or query param). Templates can't place a
+  secret into a path or another header unless the field is declared for that use (AUTH-NFR-03, a
+  phase-2 prerequisite); step outputs never fill auth positions.
+- **Binding to a host:** a secret is sent only to its service's own origin; cross-origin redirects drop
+  it (step 4). Because a connection editor can repoint an endpoint and keep its stored secret, the
+  enforceable binding is the manifest's `hosts` pin (or a `static` URL): a repointed endpoint outside
+  the pin fails at steps 2–3 **before any credential is sent**. Without a pin, write access to the
+  connection is trusted with its secrets, as for every Grafana datasource; the config editor and docs
+  say so (CMP-SEC-07).
+- **In output:** every error, log line, span attribute, frame meta and inspector view is redacted with
+  the secrets of **all** services and their derived forms (CMP-SEC-02); connection-scoped log lines go
+  through a redacting logger (AUTH-NFR-05, a phase-1 prerequisite), so a new log call can't leak one.
+- **Who may run what:** drafts run only for registry editors (SEC-FR-09), so an unreviewed manifest
+  never reaches production credentials; alert evaluation never relies on a user.
+
 ## 7. UX
 
 Built from `@grafana/ui` components only; no custom graph renderer.
@@ -633,13 +690,13 @@ Code execution in the backend; contradicts "manifests contain no code". **Reject
 
 ## 11. Rollout and definition of done
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                         | Requirements                                                                                                                    |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | RFC accepted; ADRs; epic with this plan; prerequisite SEC-FR-09 done                                                                                                                                                                                                                                                          | —                                                                                                                               |
-| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; config editor sections; Convert to multi-service; per-service metrics; flag `services`                                                      | CMP-FR-01..05, CMP-FR-15..16, CMP-SEC-02, CMP-SEC-07..09, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family)                     |
-| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03 and OBS-FR-03 done first) | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-03..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04 |
-| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                        | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                 |
-| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                 |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                      | Requirements                                                                                                                        |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09 and AUTH-NFR-05 done                                                                                                                                                                                                                                                      | —                                                                                                                                   |
+| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; config editor sections; Convert to multi-service; per-service metrics; flag `services`                                                                   | CMP-FR-01..05, CMP-FR-15..16, CMP-SEC-02, CMP-SEC-07..09, CMP-SEC-12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family)             |
+| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first) | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-03..06, CMP-SEC-10..11, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04 |
+| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                     | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                     |
+| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                             | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                     |
 
 **Definition of done for every phase:** its requirement rows are `Done` with their acceptance criteria
 met; Go and TS fixtures pass; new code ≥ 80 % covered; fuzz targets in `test:fuzz`; a provisioned
@@ -655,6 +712,8 @@ CHANGELOG are updated; screenshots refreshed for UI changes.
 | SCL-FR-03               | Per-connection concurrency limit                                                                                                    | Phase 2   |
 | OBS-FR-03               | Span structure the pipeline spans hang from                                                                                         | Phase 2   |
 | REL-FR-03 / HTTP-NFR-04 | Retries the retry budget governs                                                                                                    | Phase 3   |
+| AUTH-NFR-05             | Connection-scoped logs redact every service's secrets                                                                               | Phase 1   |
+| AUTH-NFR-03             | Secrets only in declared auth positions                                                                                             | Phase 2   |
 | REG-FR-10 / REG-NFR-01  | Registry size: a 4 MiB budget fits ~16 maximum-size manifests (draft + current doubles it); composite fixtures join the measurement | Phase 2   |
 
 ## 13. Pros and cons
