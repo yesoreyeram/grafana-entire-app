@@ -434,14 +434,23 @@ Combobox `width={40}`):
    stand in for it: it reads no option rows, and a second run could see different data. So the
    datasource's `variables.query()` taps the options run's own response on its way back to scenes and
    publishes a **run summary** on a module-level channel keyed by datasource uid and the canonical JSON of
-   the query (`refId`, query id, params, mappings):
+   the query (`refId`, query id, params, mappings). Each summary also carries its **execution context**
+   and a **generation**:
+   - the context is a SHA-256 digest of the request's time range and the **resolved** param values
+     (after `applyTemplateVariables`, so chained `$user` and `scopedVars` are included). Only the digest
+     is kept, never the resolved values;
+   - the generation is a counter taken when the run **starts**. A completion whose generation is lower
+     than the one already published for its key is ignored, so a slower older run can't overwrite a
+     newer summary;
    - the summary holds only the option count and the response's notices (counts and output names, never
      values, §5.2), so the channel carries no option text, value or property;
    - only the latest summary per key is kept, at most 20 keys (least recently used dropped), in memory;
      nothing is persisted;
    - the editor subscribes for its datasource and current query, and shows the latest matching summary
      under **Last run**: "N options", the notices, or the zero-options state (item 4). A change of query,
-     params or mappings marks it **stale** until the next **Run query** or **Apply**. Two editors with an
+     params or mappings, or of the editor's time range or any resolved variable value (the editor
+     recomputes the context digest and compares), marks it **stale** until the next **Run query** or
+     **Apply**. Two editors with an
      identical query see the same run, which is the same result by definition; different queries never
      share a summary;
    - the response passed to scenes is unchanged. The spike regression tests (§8) pin that **Run query**
@@ -594,6 +603,9 @@ step 4.
   - **Check fields**: works for a new variable; summary, notices and catalogue; editable output names
     with inline validation;
   - a superseded run is cancelled and marked stale (fake timers);
+  - **Last run** context and order: identical stored queries run with a different time range or a
+    different chained `$user` value produce different digests, and the older summary shows as stale; two
+    runs completing in reverse order leave the newer summary; the channel never holds resolved values;
   - **Last run**: a tapped options response publishes count and notices (no values) under its datasource
     uid and query key; zero options, drop and truncation notices shown; a query change marks it stale; a
     different query never shows another's summary; the 20-key bound; the response reaching scenes is
@@ -724,3 +736,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 51  | Copilot                              | The hint example used plain strings for properties                                                                             | Example uses `{source, name}` pairs (§5.3)                                                                                                                                                                          |
 | 52  | Copilot                              | The options run never reaches the editor's `data`, so zero-options, drop and truncation notices (§12.1) had no data path       | `variables.query()` taps the options run's response and publishes count and notices (no values) per datasource and query; editor's **Last run** summary; spike regression pins the path (§5.4 items 3–4, §8, §12.1) |
 | 53  | Copilot (high, design)               | `max_block_size` is a target, not a cap; `max_result_bytes` is checked per block; `break` hides truncation                     | `result_overflow_mode='throw'` (detectable failure), `preferred_block_size_bytes` target, row limit + 1; single-block residual stated with no claimed bound, and its mitigations (§5.2 step 2)                      |
+| 54  | Copilot                              | The run-summary key omitted the time range and resolved variables; an older run could overwrite a newer one                    | Context digest (time range and resolved params, digest only) marks other contexts stale; start-time generation ignores superseded completions; Jest tests for both (§5.4 item 3, §8)                                |
