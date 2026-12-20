@@ -58,6 +58,11 @@ line item** in the `RFC backlog` epic issue (title, expected value, area, the ev
 so a later run can turn it into an RFC when a slot frees up, oldest and most valuable first. Every new RFC states its expected value
 and checks that no open or merged RFC, epic or requirement already covers it.
 
+Runs can overlap when one overruns the hour. Before resuming or revising an RFC branch, a run fetches
+it and lists its PRs: if the branch got a push or its PR got an author comment in the last 45 minutes,
+another run owns it and this run leaves it alone. A draft branch without a PR is finished (PR opened)
+by the next run that finds it idle.
+
 ## Sub-RFCs
 
 When part of an RFC can evolve independently (its own decision, phasing or reviewers), it is split into
