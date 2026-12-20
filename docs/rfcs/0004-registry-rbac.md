@@ -1,0 +1,494 @@
+# RFC 0004: Least-privilege registry roles — plugin RBAC actions for authoring, publishing and drafts
+
+| Field          | Value                                                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status         | Draft (revision 2)                                                                                                                             |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
+| Created        | 2026-12-20                                                                                                                                     |
+| Area           | security, registry, ui                                                                                                                         |
+| Requirements   | [security.md](../requirements/security.md) `SEC-FR-11`…`SEC-FR-17`, [ui-ux.md](../requirements/ui-ux.md) `UI-FR-16`, all `Proposed (RFC 0004)` |
+| Related        | REG-NFR-04, REG-NFR-06, SEC-FR-05, SEC-FR-09, UI-FR-11, UI-FR-12; RFC 0001 (#61) §6.5, RFC 0002 (#62) §4.4                                     |
+| Decision owner | Repository owner                                                                                                                               |
+
+## 1. Summary
+
+Today one coarse check decides everything about the manifest registry: the app backend lets a request
+change the registry, and the datasource backend lets it run a draft, only when the signed-in user's
+**org role is `Admin`** (`pkg/access/access.go`, `CanEditRegistry`). The UI shows write actions to
+users who hold **`plugins:write`** on the app (`src/shared/permissions.ts`). The two disagree, neither
+can express "may draft but not publish", and anyone who can author a manifest also holds
+`plugins:write` — the permission that lets them write the app's settings **directly** through
+Grafana's settings API, bypassing the backend's validation, `etag` check, author attribution and audit
+line (REG-FR-08, AUD-FR-04).
+
+This RFC gives the registry its **own RBAC actions**, declared as **plugin roles** in
+`src/plugin.json` and checked on the server through Grafana's authorization API:
+
+| Action                                     | Allows                                                                                       |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `yesoreyeram-entire-app.drafts:write`      | Create a manifest, save and discard drafts                                                   |
+| `yesoreyeram-entire-app.drafts:run`        | Run unpublished drafts (Test tab, draft queries and `manifest?draft=true` on the datasource) |
+| `yesoreyeram-entire-app.manifests:publish` | Publish the **stored** draft, restore a published revision, add sample manifests             |
+| `yesoreyeram-entire-app.manifests:delete`  | Delete a manifest; force-delete one that connections use                                     |
+
+Three fixed roles bundle them — **Manifest author** (`drafts:write`, `drafts:run`), **Manifest
+publisher** (author + `manifests:publish`) and **Registry admin** (all four) — and every role is
+**granted to the `Admin` basic role by default**, so an install that does nothing keeps today's
+behaviour exactly. Grafana Enterprise and Cloud can then assign the roles to editors or teams: an
+author no longer needs `plugins:write`, and drafting can be separated from publishing.
+
+Every check **fails closed**: no ID token, an unreachable authorization API or an unknown answer is a
+refusal, never a fallback to the org role.
+
+Publishing changes shape to make the roles mean something: **publish promotes the stored draft** (named
+by its `etag`) or a revision from history, instead of storing whatever manifest the request body
+carries (`pkg/registry/service.go`, `Publish(raw)` today). Otherwise `manifests:publish` alone would be
+a full write and "authors propose, publishers publish" would not hold (§6.2).
+
+Drafts stay **readable by every user who can read the app's settings** (the browser loads the whole
+`jsonData.registry`, `src/shared/registry.ts`). `drafts:run` governs running a draft, not reading it;
+manifests and drafts hold no secrets (AUTH-FR-03).
+
+## 2. Glossary
+
+- **Action** — a Grafana RBAC permission string, here prefixed with the app's plugin ID.
+- **Plugin role** — a role a plugin declares in `plugin.json` `roles`, with `grants` naming the basic
+  roles (`Viewer`, `Editor`, `Admin`) that receive it by default.
+- **ID token** — the signed JWT Grafana forwards to plugins in the `X-Grafana-Id` header, identifying the
+  signed-in user; the plugin verifies it against Grafana's signing keys.
+- **Enforcement client** — `authz.NewEnforcementClient` from `github.com/grafana/authlib/authz`, which
+  asks Grafana whether the user in an ID token holds an action.
+- **Direct settings write** — `POST /api/plugins/yesoreyeram-entire-app/settings` by a user, which
+  replaces `jsonData.registry` without passing through the app backend.
+
+## 3. Motivation
+
+1. **Least privilege.** Authoring a manifest lets the Grafana server call a new host or database
+   (subject to the host policy, SEC-FR-01). That power is today tied to the org-admin role, which also
+   manages users, datasources and every plugin. Organisations that want a platform team to curate
+   manifests must make that team org admins.
+2. **The bypass population.** The UI gates authoring on `plugins:write`, so every author can also write
+   the settings directly. Direct writes skip the backend's validation (the datasource re-parses at
+   resolve time, so an invalid manifest fails queries rather than being refused), `etag` conflict
+   detection, `publishedBy` attribution, the breaking-change confirmation and the audit line. With
+   plugin actions, authors don't need `plugins:write`; only org admins keep it.
+3. **The check and the UI disagree.** A custom role granting `plugins:write` to an editor shows write
+   buttons that the backend then refuses with "You need permission … (plugins:write)", which is wrong
+   (`pkg/app/app.go`, `write`). REG-NFR-06 records this gap; this RFC is its design.
+4. **Separation of duties is a recurring dependency.** RFC 0001 (#61) §6.5 relies on independent
+   credential owners and publishers "once REG-NFR-06 is done"; RFC 0002 (#62) defers custom RBAC on its
+   `sql/parse` gate to REG-NFR-06. This RFC settles the registry side. RFC 0002's gates check Grafana's
+   core `datasources:*` actions, which a client searching by the app's prefix can't answer; they need
+   their own client (§6.3) and are out of scope here.
+
+**Expected value.** Org admins and platform teams (who) can delegate manifest authoring and publishing
+without handing out org admin or `plugins:write` (how), shrinking both the set of users who can steer
+server-side requests and the set who can bypass audit. We'd know by: the backend and UI agreeing in
+every role combination (tests in §9), an Enterprise e2e run where an `Editor` with **Manifest author**
+can draft but not publish, and zero direct settings writes needed by any documented workflow.
+
+## 4. Goals and non-goals
+
+**Goals**
+
+- G1. Registry writes and draft access are checked against plugin actions on the server, per action.
+- G2. Default behaviour is unchanged: org admins hold every action through role grants; viewers and
+  editors hold none.
+- G3. UI and server agree: the UI shows an action exactly when the server would allow it.
+- G4. Fail closed on every error path, with a clear, value-free message.
+- G5. The plugins' service accounts stay least-privilege; any added `iam` permission is justified.
+
+**Non-goals**
+
+- Restricting who can **read** manifests. Manifests hold no secrets; reads stay as REG-NFR-04 says.
+- Per-manifest (object-scoped) permissions, e.g. a team owning some manifests. Actions here are
+  unscoped. Scoping needs the App Platform store (REG-FR-10), where manifests become resources with
+  their own scopes; recorded as a follow-up in §14.
+- A two-person publish rule (approver ≠ author). Separate roles make it possible; enforcing it is a
+  later RFC.
+- Stopping org admins. Org admins hold `plugins:write` and can always write the settings directly;
+  they remain trusted, as for every Grafana app. §6 documents this boundary rather than hiding it.
+- Changing who can create, edit or query **connections**; that stays Grafana's datasource RBAC.
+
+## 5. Use cases
+
+1. **Platform team curates manifests.** An Enterprise admin assigns **Manifest publisher** to the
+   `platform` team (basic role `Editor`). They draft, test and publish; they can't manage users or
+   write plugin settings directly.
+2. **Contributors propose, owners publish.** Application teams get **Manifest author**: they create
+   manifests and test drafts against their own connections, and a publisher reviews and publishes.
+3. **OSS install.** Nothing is assigned. Org admins see and do exactly what they do today; editors see
+   read-only pages.
+4. **Locked-down org (Enterprise/Cloud only; OSS can't change basic-role grants).** An admin removes the **Registry admin** grant from the `Admin` basic role and
+   gives it only to a break-glass service account team, so even org admins don't delete manifests
+   through the app (they still could through direct settings writes; §6, T6).
+
+## 6. Proposal
+
+### 6.1 Roles in `src/plugin.json`
+
+```json
+"roles": [
+  {
+    "role": {
+      "name": "Manifest author",
+      "description": "Create manifests, edit and test drafts. Cannot publish or delete.",
+      "permissions": [
+        { "action": "yesoreyeram-entire-app.drafts:write" },
+        { "action": "yesoreyeram-entire-app.drafts:run" }
+      ]
+    },
+    "grants": ["Admin"]
+  },
+  {
+    "role": {
+      "name": "Manifest publisher",
+      "description": "Everything a Manifest author can do, plus publish and restore revisions.",
+      "permissions": [
+        { "action": "yesoreyeram-entire-app.drafts:write" },
+        { "action": "yesoreyeram-entire-app.drafts:run" },
+        { "action": "yesoreyeram-entire-app.manifests:publish" }
+      ]
+    },
+    "grants": ["Admin"]
+  },
+  {
+    "role": {
+      "name": "Registry admin",
+      "description": "Every registry action, including deleting manifests that connections use.",
+      "permissions": [
+        { "action": "yesoreyeram-entire-app.drafts:write" },
+        { "action": "yesoreyeram-entire-app.drafts:run" },
+        { "action": "yesoreyeram-entire-app.manifests:publish" },
+        { "action": "yesoreyeram-entire-app.manifests:delete" }
+      ]
+    },
+    "grants": ["Admin"]
+  }
+]
+```
+
+- The plugin ID and type don't change; only `roles` is added. Pages keep no `action` gate (reads are
+  open, §4).
+- **Why `drafts:run` is its own action:** running a draft sends requests the publish review hasn't
+  seen (SEC-FR-09). Today it is the same check as writing; keeping it separate lets an organisation
+  give it out without write access later, but the shipped roles keep the two together.
+- **Restore and samples:** see §6.2 — a server-side restore publishes a reviewed revision; the UI's
+  "Load into editor" is a draft write; Add samples needs both actions.
+
+### 6.2 Endpoint to action mapping (app backend, `pkg/app/app.go`)
+
+| Endpoint                              | Body                                                               | Action              |
+| ------------------------------------- | ------------------------------------------------------------------ | ------------------- |
+| `POST manifests/{name}/draft`         | `{manifest, etag}` (`etag: null` creates)                          | `drafts:write`      |
+| `POST manifests/{name}/discard-draft` | `{etag}`                                                           | `drafts:write`      |
+| `POST manifests/{name}/publish`       | `{etag, confirmBreaking?}` or `{etag, revision, confirmBreaking?}` | `manifests:publish` |
+| `POST manifests/{name}/delete`        | `{etag, force}`                                                    | `manifests:delete`  |
+
+**Publish promotes, it doesn't write.** `publish` no longer takes a manifest. With `{etag}` it
+publishes the entry's **stored draft**; the `etag` (which changes on every write, REG-FR-07) proves the
+publisher saw exactly that draft, and a changed draft is a `409`. With `{etag, revision}` it restores
+that revision from `history` (it was published, so reviewed, before). An entry without a draft, or an
+unknown revision, is a `400`. Creating a manifest is therefore always a `draft` write (`etag: null`,
+which `checkEtag` already turns into an atomic conflict if the entry exists), so no action depends on
+reading the registry outside the write's transaction.
+
+- **Breaking-change confirmation moves to the server** (today it is client-only,
+  `src/pages/ManifestPage.tsx`): the server computes the breaking changes (REG-FR-04) of the stored
+  draft or revision against the current manifest; if there are any and `confirmBreaking` is not `true`,
+  it answers `409` `breaking_unconfirmed` with the summary and saves nothing. The editor shows the
+  summary and resends with `confirmBreaking: true`. A publisher can't skip the review the UI shows.
+- **Add samples** becomes a `draft` write per sample followed by a `publish` of it, so it needs both
+  actions; a user with only one sees the button disabled (§8).
+- **History "Restore" / "Load into editor"** in the UI keeps loading a revision into the editor (a
+  draft write); the server-side `{etag, revision}` restore is for publishers and API clients.
+- **Order of checks:** the route's action is checked **before** the body is read, so a refused request
+  never parses a body; then decoding, the `etag` check and the write, as today.
+- **Route table:** routes are declared as `[]route{pattern, action, handler}` and the mux is built only
+  from that table; registering a route with an empty action panics at start-up, and a test walks the
+  table (Go's `ServeMux` can't be enumerated).
+
+### 6.3 Server-side check (`pkg/access`)
+
+`pkg/access` becomes an interface with one production implementation and a fake for tests
+(TST-NFR-02):
+
+```go
+type Action string // one of the four constants; never built from request data
+
+type Checker interface {
+    // Allowed reports whether the request's user holds action. Any error
+    // (no ID token, invalid token, identity mismatch, authz API failure or
+    // timeout) is a refusal.
+    Allowed(ctx context.Context, req Identity, action Action) (bool, error)
+}
+
+type Identity struct {
+    IDToken string        // X-Grafana-Id header only
+    User    *backend.User // PluginContext.User
+    OrgID   int64         // PluginContext.OrgID
+}
+```
+
+- **Production checker:** `authz.NewEnforcementClient(authz.Config{APIURL, Token, JWKsURL}, authz.WithSearchByPrefix("yesoreyeram-entire-app"), …)`,
+  with `Token` from `GrafanaConfigFromContext(ctx).PluginAppClientSecret()` and `JWKsURL` =
+  `<appURL>/api/signing-keys/keys`, following Grafana's
+  [Implement RBAC in app plugins](https://grafana.com/developers/plugin-tools/how-to-guides/app-plugins/implement-rbac-in-app-plugins)
+  guide (Grafana ≥ 11.6; the plugin requires 13.2). Built lazily per plugin instance and rebuilt when
+  the app URL or token changes.
+- **Two clients, two cache policies.** `WithCache` applies to a whole client and a prefix search
+  caches every action together, so there are two clients: an **uncached** one for writes
+  (`drafts:write`, `manifests:publish`, `manifests:delete`), so a revoked role is refused on the very
+  next write, and one cached for **30 s** for `drafts:run`, the same window as registry propagation
+  (REG-NFR-02). Caches are per replica and nothing invalidates them across replicas; the bound is 30 s
+  on each.
+- **Identity binding.** The token's subject must be the same user as `PluginContext.User` (login or
+  UID claim, whichever the spike shows Grafana puts in the token) and its namespace must be
+  `PluginContext.OrgID`'s; a mismatch is refused. The audit line and `publishedBy` (from
+  `PluginContext.User`) can then never name someone other than the user who was authorized.
+- **ID token source:** the `X-Grafana-Id` header of the resource or query request only — never a
+  request body or query string. No user or no token is refused. Requests from alert evaluation
+  (`FromAlert` header) are refused for `drafts:run` before any authz call (SEC-FR-09).
+- **Bounds:** each authz call has a **5 s** timeout and at most **16** calls are in flight per process;
+  waiting beyond the timeout or the bound is an `authz_unavailable` refusal.
+- **Errors (app):** a refusal answers `403` `forbidden` naming the missing action and the built-in role
+  that grants it (§8); an authz failure answers `503` `authz_unavailable` ("Permissions could not be
+  checked. Try again; the server log has details.") and logs the error class without any token.
+  `respondError` already marks every 4xx as a downstream error, so the `403` is downstream and the
+  `503` stays a plugin error (REL-FR-01).
+- **No org-role fallback.** `CanEditRegistry`'s `Role == "Admin"` check is removed, not kept as a
+  fallback: a fallback would make every authz outage silently re-grant org admins and hide
+  misconfiguration. The default grants give admins the same result through RBAC.
+- **Single org.** Managed service accounts are single-org, so — as for registry writes today — the
+  checks work only in the service account's org; elsewhere they fail closed. Not a regression; stated
+  in README.
+
+### 6.4 Datasource backend (drafts)
+
+`pkg/plugin/drafts.go` keeps its shape and asks the checker for `drafts:run` instead of
+`access.CanUseDrafts`. The datasource is its own plugin with its own service account, evaluating the
+**app's** actions; phase 0 confirms this works and that `X-Grafana-Id` arrives on `QueryDataRequest`
+and `CallResourceRequest` headers. `drafts:run` also keeps gating the datasource's draft read `manifest?draft=true` (SEC-FR-09 is not weakened, even though drafts are readable through the app settings). `draftRefusedMessage` is rewritten to "Only users allowed to run drafts can use unpublished drafts. Run the published manifest instead." (downstream); authz failures
+are plugin errors with a value-free message. Published queries make **no** authz call, so dashboards
+and alerts are unaffected. The datasource change ships in **phase 1** with the app's, so an author who
+can save drafts can also test them.
+
+### 6.5 Service account permissions (`iam`)
+
+| Plugin     | Today                                                                | Proposed                                                                                                                              |
+| ---------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| App        | `plugins.app:access`, `plugins:write` (this app), `datasources:read` | unchanged, plus the permission the enforcement client needs to search users' permissions, at the narrowest scope that works           |
+| Datasource | `plugins.app:access`, `plugins:write` (this app)                     | `plugins.app:access`, the **least** permission that reads the app's `jsonData`, plus the same permission-search permission as the app |
+
+- Grafana's guide uses `users.permissions:read` on `users:*`, which lets a holder of the token list every
+  org user's permissions. The token never leaves the backend, but it sits in both plugin processes. The
+  phase 0 spike **gates** phase 1: it records the narrowest working scope, and README and SEC-FR-16
+  record the residual risk.
+- The datasource's `plugins:write` on the app is **write access it never uses** (it only reads,
+  `pkg/plugin/registry.go`); a compromised datasource process could rewrite every manifest. Phase 0
+  measures whether Grafana returns an app's `jsonData` to a token without `plugins:write`; if yes, the
+  datasource drops it (SEC-FR-16).
+
+### 6.6 Frontend (`src/shared/permissions.ts`)
+
+`ACTIONS.editRegistry` (`plugins:write`) is **deleted**, so nothing in the registry UI consults it,
+and `Permissions` becomes:
+
+```ts
+interface Permissions {
+  canWriteDrafts: boolean; // New manifest, Save/Discard draft, History "Restore"/"Load into editor"
+  canRunDrafts: boolean; // Test tab on drafts (TestTab canTestDrafts)
+  canPublish: boolean; // Publish; Add samples also needs canWriteDrafts
+  canDelete: boolean; // Delete and "Delete anyway" (force)
+  canCreateConnections: boolean; // unchanged: datasources:create
+}
+```
+
+computed with `hasPermission` from `@grafana/runtime`. The UI shows an action exactly when the server
+would allow it, and the server never trusts the UI (G3). Permissions are fixed for the page load; a
+`403 forbidden` reply refreshes them once and shows the server's message.
+
+### 6.7 What changes elsewhere
+
+- **Requirements:** REG-NFR-04's "only users with `plugins:write`" becomes "users holding the registry
+  actions (RFC 0004)"; UI-FR-12 is superseded by UI-FR-16; REG-NFR-06 is done by SEC-FR-11 and SEC-FR-14. These rows
+  change when the RFC is accepted.
+- **README** "allows only org admins" and the `iam` lists (lines 52 and 59) are rewritten in phase 1.
+- **Unchanged:** registry storage, the `etag` protocol, validation, the audit line's fields (actor is
+  still the server-side user, AUD-NFR-01), the 30 s registry cache, and who can read manifests and
+  connections. Writes are still saved by the app's service account.
+
+## 7. Security considerations
+
+| #   | Threat                                                                                                             | Mitigation                                                                                                                                                                                                   | Requirement         |
+| --- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| T1  | **Forged or mismatched identity**: a crafted token, or a valid token for another user or org than `PluginContext`. | Signature and expiry verified against Grafana's JWKS by authlib; only the `X-Grafana-Id` header is read; subject must match `PluginContext.User` and namespace `PluginContext.OrgID`, else refused.          | SEC-FR-12           |
+| T2  | **Authz outage re-grants access** through a fallback.                                                              | No fallback; every error, timeout or saturation is a refusal (`503`, value-free); tests inject each failure.                                                                                                 | SEC-FR-12           |
+| T3  | **Stale grants** after a role is revoked.                                                                          | Uncached client for writes; 30 s cache per replica for `drafts:run`.                                                                                                                                         | SEC-FR-13           |
+| T4  | **Route without a check** added later.                                                                             | Routes registered only from a table with a non-empty action; start-up panic otherwise; test walks the table.                                                                                                 | SEC-FR-11           |
+| T5  | **Draft runs from alerts or without a user** bypass review.                                                        | `FromAlert` and missing user refused before the authz call (SEC-FR-09 unchanged).                                                                                                                            | SEC-FR-14           |
+| T6  | **Direct settings writes** by `plugins:write` holders bypass validation and audit.                                 | Authors no longer need `plugins:write`; docs tell admins not to grant it for authoring; runtime re-validates on resolve (unchanged). Org admins remain trusted (§4).                                         | SEC-FR-15, UI-FR-16 |
+| T7  | **Publisher writes unreviewed content**: `manifests:publish` used as a write.                                      | Publish promotes the stored draft at an `etag`, or a history revision; it takes no manifest.                                                                                                                 | SEC-FR-11           |
+| T8  | **Over-privileged service accounts**: the datasource can write the registry; new permission-search permission.     | Datasource drops `plugins:write` if the spike allows; narrowest permission-search scope is a phase 0 gate; residual risk in README.                                                                          | SEC-FR-16           |
+| T9  | **Information disclosure** in refusals.                                                                            | Messages name only the missing action and the built-in role granting it; the UI already exposes the user's own actions through `hasPermission`, so this reveals nothing new; never other users' permissions. | SEC-FR-17           |
+| T10 | **Token leakage** in logs, traces or errors.                                                                       | ID and service-account tokens never logged or put in spans or errors; authz client spans record host and path only.                                                                                          | SEC-FR-17           |
+| T11 | **Resource exhaustion** through authz calls.                                                                       | 5 s timeout, 16 in flight per process; refused body is never parsed (check first); draft-run answers cached.                                                                                                 | SEC-FR-12           |
+| T12 | **Lockout** (Enterprise/Cloud only: OSS can't change grants): every grant removed.                                 | Org admins re-grant roles in Grafana's role UI; documented. No plugin-side override (it would be T2).                                                                                                        | docs                |
+
+**Stricter-option decisions taken:** no org-role fallback (T2); writes never cached (T3); unmapped
+routes refused (T4); publish can't carry content (T7); the datasource loses write access it doesn't
+need if Grafana allows, and the permission-search scope is a gate, not a hope (T8).
+
+## 8. UX
+
+- **Unchanged for most users.** OSS admins see what they see today.
+- **Hide or disable.** A user holding **no** registry action keeps today's read-only page with no write
+  actions (UI-FR-11, `tests/readOnly.spec.ts`). A user holding **some** sees the others **disabled**, so
+  they know the step exists and whom to ask.
+- **Accessible disabled buttons.** A natively `disabled` button can't take focus, so its tooltip never
+  reaches keyboard or screen-reader users. Unavailable actions use `aria-disabled="true"`, stay
+  focusable, ignore clicks, and carry the reason through `aria-describedby`, also shown in a `Tooltip`.
+- **Copy** (sentence case; works on OSS, where roles can't be assigned):
+  - read-only banner: "You can view and test published manifests. Ask an administrator for permission
+    to draft manifests.";
+  - Publish tooltip: "You need permission to publish (Manifest publisher role)."; Delete: "You need
+    permission to delete manifests (Registry admin role)."; Add samples: "You need permission to draft
+    and publish manifests.";
+  - server errors show in the page's existing `Alert` with the server's message, which carries the raw
+    action ID (e.g. `yesoreyeram-entire-app.manifests:publish`); `authz_unavailable` shows with a
+    **Retry** button.
+- **Delete** lives in the History tab; its `ConfirmModal` "Delete anyway" (force) uses `canDelete`
+  too, and a `403` inside the modal closes it and shows in the page `Alert`.
+- Components: `@grafana/ui` `Button`, `Tooltip`, `Alert`, `ConfirmModal`; no custom components.
+
+## 9. Observability, testing and docs
+
+**Observability**
+
+- Counter `entire_authz_checks_total{plugin, action, outcome}` with `outcome` in
+  `allowed | denied | error` (bounded labels, OBS-NFR-01); a rising `error` count means
+  misconfiguration (no ID forwarding, missing service-account token).
+- A `warn` log per `error` outcome with the error class (`no_id_token`, `invalid_token`,
+  `identity_mismatch`, `authz_unreachable`, `authz_timeout`, `authz_saturated`), never a token; a
+  `debug` line per denial with action and user login.
+
+**Testing**
+
+- **Go unit:** route × action × outcome (allowed, denied, error, timeout, saturation, no token,
+  identity mismatch, alert header) with the fake `Checker`; refused requests never read the body; `403`
+  marked downstream and `503` not; publish promotes the draft at the `etag` and refuses a changed
+  draft, a missing draft and an unknown revision; `etag: null` drafts create atomically; the route
+  table test. The production checker against an `httptest` Grafana serving JWKS and permission search:
+  expired token, other-org token with a valid signature, other-user token, API `500`, slow API.
+  Cache tests with an injected clock: a revoked write is refused on the very next call; draft runs
+  within 30 s.
+- **Jest/RTL:** `permissionsFrom` for every combination of the four actions; buttons hidden (no
+  action), enabled, or `aria-disabled` with an accessible description; keyboard focus reaches a
+  disabled Publish; refresh after `403`; Retry on `authz_unavailable`; axe. The existing
+  `permissions.test.ts`, `ManifestsPage.test.tsx` and `ManifestPage.permissions.test.tsx` move from
+  `editRegistry` to the new flags in phase 1.
+- **e2e (OSS, CI matrix):** admin sees and uses every action (`tests/app.spec.ts`), so a missing grant
+  fails CI; an `Editor` fixture user next to the `Viewer` one is read-only; `tests/readOnly.spec.ts`
+  copy updated. Any toggle phase 0 needs is added to `docker-compose.yaml`, which CI uses.
+- **e2e (Enterprise, phase 3):** a separate workflow (`schedule` and `workflow_dispatch`, never a
+  required check) that runs only when the `GRAFANA_ENTERPRISE_LICENSE` secret exists and skips at job
+  level otherwise; a setup fixture assigns **Manifest author** to an `Editor` through
+  `/api/access-control/users/:id/roles`; the editor saves a draft, runs it, and is refused publish by
+  the server even when calling the endpoint directly.
+
+**Docs:** README "Permissions" section (actions, roles, defaults, the direct-write boundary, single-org
+limit, Enterprise/Cloud assignment, lockout recovery, residual service-account risk);
+`docs/development.md` (testing roles locally); requirement rows.
+
+## 10. Alternatives
+
+1. **Honour `plugins:write` through the authz API (REG-NFR-06 as written).** Fixes the UI/server
+   mismatch but keeps authoring tied to the permission that bypasses the backend (T6) and can't
+   separate drafting from publishing. Rejected as the end state.
+2. **Keep the org-role check and add an app setting listing "author" teams.** Reinvents RBAC in
+   `jsonData`, which `plugins:write` holders can edit; no Grafana UI or audit for assignments. Rejected.
+3. **Gate pages with `includes[].action`.** Useful only if reads were restricted, which is a non-goal.
+   Deferred.
+4. **Object-scoped actions now** (`manifests:publish` on `manifests:name:x`). Needs a scope resolver
+   and storage that knows manifests as resources; deferred to REG-FR-10.
+5. **Keep publish-with-body and require `drafts:write` on every publish.** Simpler, but then publish
+   always includes write and no role can only publish reviewed drafts. Rejected (T7).
+6. **The datasource asks the app backend for draft decisions**, so only the app's service account needs
+   the permission-search permission. It would have to pass the user's ID token in a request body
+   between plugins, which §6.3 forbids, and adds a hop to every draft run. Rejected; revisit if the
+   phase 0 scope is broad.
+
+## 11. Pros and cons
+
+**Pros:** least privilege for the most powerful capability in the app; authoring no longer needs
+`plugins:write`; publish becomes a real review step; fixes the UI/server mismatch; gives RFC 0001's
+separation of duties a checkable model; zero change for default installs.
+
+**Cons:** an authz call per write and per uncached draft request; depends on Grafana's ID forwarding
+and managed service accounts (the latter already required); custom assignment needs Enterprise or
+Cloud, so OSS gains only the corrected check and the publish change; adds a permission-search
+permission to both service accounts; the publish API changes shape (the editor is its only client).
+
+## 12. Rollout
+
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                               | Definition of done                                                                                                                                                                                       |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | Spike on Grafana 13.2 and newest with `docker-compose.yaml`: `X-Grafana-Id` on app resource calls and datasource query and resource calls; which claim identifies the user; role `grants` effective on OSS and visible to `hasPermission` in boot data; the datasource's service account can evaluate the app's actions; narrowest permission-search scope; whether a read permission returns the app's `jsonData`. | Results table in this RFC; §14 decisions updated; no product code. **Gate:** if ID tokens aren't forwarded by default or no acceptable scope exists, phase 1 doesn't start and the RFC is revised.       |
+| 1     | Roles in `plugin.json`; `pkg/access.Checker` with two clients; route table; publish promotes drafts with server-side breaking-change confirmation; datasource draft check; the permission-search `iam` permission at the phase 0 scope on both plugins; frontend `Permissions` per action with accessible disabled states; metrics and logs; README and requirement rows of §6.7.                                   | SEC-FR-11…15, SEC-FR-17, UI-FR-16 and the permission-search part of SEC-FR-16 done; OSS e2e (admin all including a draft run, editor and viewer read-only) green on the matrix; Go and Jest tests of §9. |
+| 2     | Datasource drops `plugins:write` on the app if phase 0 found a read permission that returns `jsonData`.                                                                                                                                                                                                                                                                                                             | SEC-FR-16 done; registry reads and draft runs still green in e2e.                                                                                                                                        |
+| 3     | Optional Enterprise e2e workflow.                                                                                                                                                                                                                                                                                                                                                                                   | Runs when the licence secret exists, skips cleanly otherwise.                                                                                                                                            |
+
+**No feature flag:** the default grants make phase 1 behaviour-identical for default installs (apart
+from the publish API, whose only client ships with it), and a flag back to the org-role check would be
+the fallback T2 forbids. **Rollback:** downgrading leaves the roles registered (and assigned, on
+Enterprise) but unused, and restores the org-role check; both directions keep default behaviour.
+
+## 13. Dependencies
+
+- Grafana ≥ 11.6 for the enforcement client (the plugin already requires 13.2).
+- `externalServiceAccounts` (already required by the registry, `docker-compose.yaml`); single-org.
+- ID forwarding to plugins (phase 0 gate).
+- `github.com/grafana/authlib` as a new Go dependency (pinned, `govulncheck` clean, SEC-NFR-01).
+
+## 14. Open questions and decisions
+
+1. **Fallback when ID tokens are missing?** Decided: **none** (fail closed, T2). If phase 0 finds them
+   missing by default, the RFC is revised rather than adding a fallback.
+2. **Cache window?** Decided: 30 s per replica for `drafts:run`; writes uncached (T3).
+3. **Is `drafts:run` in the Manifest author role?** Decided: yes. Running a draft against a connection
+   still needs query access to that connection (Grafana's datasource RBAC), so an author can't reach
+   connections they couldn't already query.
+4. **Separate role for restore?** Decided: no; a server-side restore is a publish of a reviewed
+   revision, and the UI's "Load into editor" is a draft write.
+5. **Publish with a body?** Decided: no; publish promotes the stored draft (T7, alternative 5).
+6. **Should drafts become unreadable to non-authors?** Decided: not in this RFC. Drafts hold no
+   secrets and reads stay open (§4); moving drafts out of `jsonData` is a backlog item.
+7. **Per-manifest ownership** (object scopes) — follow-up after REG-FR-10, in the `RFC backlog` epic.
+8. **Two-person publish rule** — follow-up RFC; publish-by-`etag` (T7) is its foundation.
+
+## 15. Review log
+
+| #   | Reviewer                              | Finding                                                                                                                                                                   | Resolution                                                                                                                                                                         |
+| --- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Security, System design (high)        | Publish stores the request body, so `manifests:publish` is a full write and separation of duties isn't enforced                                                           | Publish promotes the stored draft at an `etag` or a history revision (§6.2, T7, decision 5)                                                                                        |
+| 2   | Security, System design (high)        | "Publish creates needs `drafts:write`" reads the registry outside the write transaction (race across replicas)                                                            | Creation is always a `draft` write with `etag: null`, atomic via `checkEtag` (§6.2)                                                                                                |
+| 3   | Security, System design (high/medium) | `WithCache` is client-wide; "writes bypass the cache" not buildable; per-replica caches                                                                                   | Two clients, uncached for writes; per-replica bound stated (§6.3, T3)                                                                                                              |
+| 4   | Security (high)                       | Drafts are readable through app settings; "read drafts" claim false                                                                                                       | Claim removed; drafts stated as org-readable; decision 6 and backlog item (§1, §6.4, SEC-FR-14)                                                                                    |
+| 5   | UX/UI, System design (high)           | UI folds `drafts:run` into `canWriteDrafts`, breaking G3                                                                                                                  | `canRunDrafts` wired to `TestTab` (§6.6, UI-FR-16)                                                                                                                                 |
+| 6   | UX/UI (high)                          | History "Restore" only loads into the editor; gating it on publish blocks authors                                                                                         | Gated on `canWriteDrafts`; server-side restore is a publish (§6.2, §6.6, decision 4)                                                                                               |
+| 7   | UX/UI (high)                          | Disabled buttons with tooltips are not accessible                                                                                                                         | `aria-disabled`, focusable, `aria-describedby` (§8, UI-FR-16)                                                                                                                      |
+| 8   | Security (medium)                     | Authorized identity (token) and attributed identity (`PluginContext.User`) not bound                                                                                      | Subject and namespace must match `PluginContext` (§6.3, T1)                                                                                                                        |
+| 9   | Security (medium)                     | `users.permissions:read` on `users:*` in both processes                                                                                                                   | Narrowest scope is a phase 0 gate; residual risk documented; alternative 6 considered (§6.5, T8)                                                                                   |
+| 10  | Security (medium)                     | No timeout or concurrency bound on authz calls                                                                                                                            | 5 s timeout, 16 in flight, mapped to `503` (§6.3, T11)                                                                                                                             |
+| 11  | Security (medium)                     | `ServeMux` can't be enumerated                                                                                                                                            | Route table with start-up panic (§6.2, T4)                                                                                                                                         |
+| 12  | System design (medium)                | Phase 1/2 split leaves authors unable to test drafts                                                                                                                      | Datasource draft check moved to phase 1 (§6.4, §12)                                                                                                                                |
+| 13  | System design (medium)                | Datasource evaluates the app's actions; ID token on query headers unverified; error mapping                                                                               | Phase 0 checks; refusals downstream, failures plugin errors (§6.4, §12)                                                                                                            |
+| 14  | System design (medium)                | REG-NFR-04 and UI-FR-12 drift                                                                                                                                             | Listed in §6.7; UI-FR-12 marked superseded on acceptance                                                                                                                           |
+| 15  | System design (medium)                | Separation of duties overstated                                                                                                                                           | Fixed by finding 1; RFC 0002 core-action gates declared out of scope (§3)                                                                                                          |
+| 16  | UX/UI (medium)                        | Hide vs disable rule ambiguous against UI-FR-11                                                                                                                           | No action → hidden; some → others disabled (§8)                                                                                                                                    |
+| 17  | UX/UI (medium)                        | Copy unusable on OSS; role naming incomplete                                                                                                                              | New sentence-case copy naming permissions first (§8)                                                                                                                               |
+| 18  | Testing (medium)                      | Breaking tests and e2e prerequisites missing                                                                                                                              | Migration listed; `editRegistry` deleted; Editor fixture; admin-all e2e; boot-data check in phase 0 (§6.6, §9, §12)                                                                |
+| 19  | Testing (low)                         | Enterprise job design                                                                                                                                                     | Separate scheduled workflow, skip guard, role assignment fixture, not required (§9)                                                                                                |
+| 20  | Security, System design (low)         | Lockout and UC4 are Enterprise/Cloud only; single-org limit; downstream wording; README lines; T9 rationale; check order; rollback                                        | All stated (§5, §6.3, §6.7, §7, §12)                                                                                                                                               |
+| 21  | UX/UI (low)                           | Force delete and `403` in the modal; refresh after `403`; Retry                                                                                                           | §6.6, §8, §9                                                                                                                                                                       |
+| 22  | Consistency check                     | `confirmBreaking` "as today" was false; draft message still says "read"; metric labels differ; SEC-FR-16 phase split; REG-NFR-06 also needs SEC-FR-14; log row cited §6.1 | Server-side confirmation added (§6.2, SEC-FR-11); message rewritten (§6.4); labels aligned; SEC-FR-16 split across phases 1 and 2 (§12); fixed (§6.7, registry.md); citation fixed |
