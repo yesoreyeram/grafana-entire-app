@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                             |
+| Status         | Draft (revision 7)                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
 | Created        | 2026-12-20                                                                                                                                     |
 | Area           | security, registry, ui                                                                                                                         |
@@ -267,12 +267,18 @@ type Identity struct {
   when its settings (the registry) change, and datasource instances are per connection, so per-instance
   clients would rebuild after every write and split caches per connection. A changed URL or token gets
   a new shared client.
-- **Two clients, two cache policies.** `WithCache` applies to a whole client and a prefix search
-  caches every action together, so there are two clients: an **uncached** one for writes
-  (`drafts:write`, `manifests:publish`, `manifests:delete`), so a revoked role is refused on the very
-  next write, and one cached for **30 s** for `drafts:run`, the same window as registry propagation
-  (REG-NFR-02). Caches are per replica and nothing invalidates them across replicas; the bound is 30 s
-  on each.
+- **Two paths, two freshness policies.** `WithCache` applies to a whole client, a prefix search caches
+  every action together, and authlib's search client also **coalesces** concurrent searches and defaults
+  to a five-minute cache. So:
+  - **Write and core-action path** (`drafts:write`, `manifests:publish`, `manifests:delete`, and the
+    `datasources:write` check of §6.8): **no allow cache and no coalescing**. Each request starts its own
+    permission lookup **after** it arrives, so a request that starts after a revocation can't reuse an
+    answer computed before it. If authlib can't be configured that way (phase 0 checks), this path calls
+    Grafana's permission API directly with the service-account token instead of through the search
+    client.
+  - **Draft-run path** (`drafts:run`): cached for at most **30 s measured from when the lookup started**
+    (not when it completed), the same window as registry propagation (REG-NFR-02). Caches are per
+    replica and nothing invalidates them across replicas; the bound is 30 s on each.
 - **Identity binding.** The token's subject must be the same user as `PluginContext.User` (login or
   UID claim, whichever the spike shows Grafana puts in the token) and its namespace must be
   `PluginContext.OrgID`'s, and both must equal the **service account's org** (read once per shared
@@ -286,8 +292,8 @@ type Identity struct {
 - **Bounds and fairness:** the token is verified locally (JWKS signature, expiry, identity binding)
   **before** a call slot is taken, so unverified callers never take one. Each authz call has a **5 s**
   timeout; at most **16** calls are in flight per process (one limiter for the whole process) and at
-  most **2** per verified user; identical concurrent checks (same user, action, scope) are coalesced
-  into one call; a **denial** is cached for 5 s per user and action (caching a refusal can only refuse
+  most **2** per verified user; on the draft-run path only, identical concurrent checks (same user,
+  action, scope) are coalesced into one call; a **denial** is cached for 5 s per user and action (caching a refusal can only refuse
   more). A caller over the per-user bound gets `429` `too_many_checks`; waiting beyond the timeout or the
   process bound is `503` `authz_unavailable`. A flood of denied requests from one user therefore holds
   at most 2 slots and is answered from the denial cache.
@@ -402,7 +408,7 @@ Grafana's plugin settings API offers no conditional write, so this RFC takes the
 - The roles ship in phase 1 anyway, so assignments can be prepared and the UI and server already agree
   per action; the UI shows the partial-role message instead of enabling buttons the server refuses.
 
-### 6.8 Draft runs can't redirect or expose a connection's credentials
+### 6.8 Draft runs can't redirect or expose a connection
 
 A draft run uses a connection's stored secrets however the **draft** says
 (`pkg/plugin/urlbuild.go` `baseURL` takes a static URL from the manifest; `pkg/plugin/runtime.go`
@@ -415,28 +421,31 @@ connection could otherwise:
   origin), since response values aren't redacted (`toFrame`, AUTH-NFR-07 is open);
 - change a SQL statement to `SELECT` a bound secret field, returned unredacted.
 
-Comparing destinations or placements can't rule these out: any change to a request, statement, param
-or frame mapping can change what comes back. Query access is not the right boundary, so the rule is
-**byte-identity or owner authorization**:
+Comparing destinations or placements can't rule these out: any change to a request, statement, param,
+frame mapping or execution setting can change what is sent or what comes back. And a connection with
+no stored secret can still be privileged: a passwordless database or an HTTP service may trust
+Grafana's network identity. Query access is not the right boundary for **any** connection, so the rule
+is **byte-identity or owner authorization**:
 
-- A connection is **credential-bearing** if its settings hold any secret: auth (password, token, API
-  key, client certificate) or a secret connection field.
-- On a credential-bearing connection, a draft query runs with `drafts:run` alone only if the draft's
-  **connection-level definition** (URL mode and base URL, auth type and placement, declared fields) and
-  that **query** (request or statement, params, frame mapping) are **byte-identical** to the published
-  revision's. Such a run sends exactly what the published query sends, which the user can already run.
-- **Anything else** on a credential-bearing connection — a changed or new query, a changed
-  connection-level definition, or a manifest with no published revision — additionally requires
-  `datasources:write` on **that connection** (`datasources:uid:<uid>`), checked through Grafana's authz
-  API with a second, uncached client that evaluates core actions. Without it the run is refused with
-  `403` `credential_binding`: "This draft changes how the connection's credentials are used. Running it
-  needs permission to edit the connection." There is no "run without credentials" fallback: a silently
-  credential-less run would hide the change from the author.
-- On a connection with **no** secrets, `drafts:run` is enough (there is nothing to expose beyond what
-  the host policy already allows).
+- A draft query runs with `drafts:run` alone only if the draft's **execution-relevant manifest** and
+  that **query** are **byte-identical** to the published revision's. The execution-relevant manifest is
+  the whole manifest **except** the other queries and an explicit allow-list of descriptive fields
+  (`title`, `description`, docs and display hints, listed in the manifest schema); so `kind`, SQL
+  `driver`, URL mode and base URL, auth types and placement, declared fields, limits and every other
+  field are compared. The query is its request or statement, params, defaults and frame mapping. Such a
+  run sends exactly what the published query sends, which the user can already run.
+- **Anything else** — a changed or new query, any change to the execution-relevant manifest (a
+  driver-only change included), or a manifest with no published revision — additionally requires
+  `datasources:write` on **that connection** (`datasources:uid:<uid>`), checked on the write and
+  core-action path (no cache, no coalescing). Without it the run is refused with `403`
+  `connection_owner_required`: "This draft changes what the connection runs. Running it needs permission
+  to edit the connection." This applies whether or not the connection holds secrets. There is no
+  "run without credentials" fallback: a silently credential-less run would hide the change.
+- A new descriptive field joins the allow-list only by an RFC amendment; unknown fields are compared.
 - The check runs **before** any request is built or any secret is read into the request.
-- In practice a delegated author tests changed queries against a credential-less connection or one they
-  own (hold `datasources:write` on); that is the intended workflow, and the Test tab says so (§8).
+- In practice a delegated author tests changed queries against a connection they own (hold
+  `datasources:write` on), such as a test connection; that is the intended workflow, and the Test tab
+  says so (§8).
 - This is phase 1, together with the datasource's `drafts:run` check: delegating `drafts:run` without it
   would widen today's exposure.
 
@@ -452,22 +461,22 @@ or frame mapping can change what comes back. Query access is not the right bound
 
 ## 7. Security considerations
 
-| #   | Threat                                                                                                                                                                                   | Mitigation                                                                                                                                                                                                                                                          | Requirement         |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| T1  | **Forged or mismatched identity**: a crafted token, or a valid token for another user or org than `PluginContext`.                                                                       | Signature and expiry verified against Grafana's JWKS by authlib; only the `X-Grafana-Id` header is read; subject must match `PluginContext.User` and namespace `PluginContext.OrgID`, else refused.                                                                 | SEC-FR-12           |
-| T2  | **Authz outage re-grants access** through a fallback.                                                                                                                                    | No fallback; every error, timeout or saturation is a refusal (`503`, value-free); tests inject each failure.                                                                                                                                                        | SEC-FR-12           |
-| T3  | **Stale grants** after a role is revoked.                                                                                                                                                | Uncached client for writes; 30 s cache per replica for `drafts:run`.                                                                                                                                                                                                | SEC-FR-13           |
-| T4  | **Route without a check** added later.                                                                                                                                                   | Routes registered only from a table with a non-empty action; start-up panic otherwise; test walks the table.                                                                                                                                                        | SEC-FR-11           |
-| T5  | **Draft runs from alerts or without a user** bypass review.                                                                                                                              | `FromAlert` and missing user refused before the authz call (SEC-FR-09 unchanged).                                                                                                                                                                                   | SEC-FR-14           |
-| T6  | **Direct settings writes** by `plugins:write` holders bypass validation and audit.                                                                                                       | Authors no longer need `plugins:write`; docs tell admins not to grant it for authoring; runtime re-validates on resolve (unchanged). Org admins remain trusted (§4).                                                                                                | SEC-FR-15, UI-FR-16 |
-| T7  | **Publisher writes unreviewed content**: `manifests:publish` used as a write.                                                                                                            | Publish promotes the stored draft at an `etag`, or a history revision; it takes no manifest.                                                                                                                                                                        | SEC-FR-11           |
-| T8  | **Over-privileged service accounts**: the datasource can write the registry; new permission-search permission.                                                                           | Datasource drops `plugins:write` if the spike allows; narrowest permission-search scope is a phase 0 gate; residual risk in README.                                                                                                                                 | SEC-FR-16           |
-| T9  | **Information disclosure** in refusals.                                                                                                                                                  | Messages name only the missing action and the built-in role granting it; the UI already exposes the user's own actions through `hasPermission`, so this reveals nothing new; never other users' permissions.                                                        | SEC-FR-17           |
-| T10 | **Token leakage** in logs, traces or errors.                                                                                                                                             | ID and service-account tokens never logged or put in spans or errors; authz client spans record host and path only.                                                                                                                                                 | SEC-FR-17           |
-| T11 | **Resource exhaustion** through authz calls.                                                                                                                                             | 5 s timeout, 16 in flight per process; refused body is never parsed (check first); draft-run answers cached.                                                                                                                                                        | SEC-FR-12           |
-| T13 | **Cross-replica lost update undoes a publish or delete** by a user without those actions.                                                                                                | Partial-role writes refused until a compare-and-swap store exists (REG-FR-10); phase 4 lifts it with a two-backend test.                                                                                                                                            | SEC-FR-18           |
-| T14 | **Credential exfiltration through a draft**: an author redirects or reshapes a draft (new host, echoing path, `SELECT` of a secret) and runs it against a credential-bearing connection. | On a credential-bearing connection, only draft queries byte-identical to the published ones (with an identical connection-level definition) run with query access; anything else needs `datasources:write` on that connection, checked before any request is built. | SEC-FR-19           |
-| T12 | **Lockout** (Enterprise/Cloud only: OSS can't change grants): every grant removed.                                                                                                       | Org admins re-grant roles in Grafana's role UI; documented. No plugin-side override (it would be T2).                                                                                                                                                               | docs                |
+| #   | Threat                                                                                                                                                                                              | Mitigation                                                                                                                                                                                                                                    | Requirement         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| T1  | **Forged or mismatched identity**: a crafted token, or a valid token for another user or org than `PluginContext`.                                                                                  | Signature and expiry verified against Grafana's JWKS by authlib; only the `X-Grafana-Id` header is read; subject must match `PluginContext.User` and namespace `PluginContext.OrgID`, else refused.                                           | SEC-FR-12           |
+| T2  | **Authz outage re-grants access** through a fallback.                                                                                                                                               | No fallback; every error, timeout or saturation is a refusal (`503`, value-free); tests inject each failure.                                                                                                                                  | SEC-FR-12           |
+| T3  | **Stale grants** after a role is revoked.                                                                                                                                                           | Uncached client for writes; 30 s cache per replica for `drafts:run`.                                                                                                                                                                          | SEC-FR-13           |
+| T4  | **Route without a check** added later.                                                                                                                                                              | Routes registered only from a table with a non-empty action; start-up panic otherwise; test walks the table.                                                                                                                                  | SEC-FR-11           |
+| T5  | **Draft runs from alerts or without a user** bypass review.                                                                                                                                         | `FromAlert` and missing user refused before the authz call (SEC-FR-09 unchanged).                                                                                                                                                             | SEC-FR-14           |
+| T6  | **Direct settings writes** by `plugins:write` holders bypass validation and audit.                                                                                                                  | Authors no longer need `plugins:write`; docs tell admins not to grant it for authoring; runtime re-validates on resolve (unchanged). Org admins remain trusted (§4).                                                                          | SEC-FR-15, UI-FR-16 |
+| T7  | **Publisher writes unreviewed content**: `manifests:publish` used as a write.                                                                                                                       | Publish promotes the stored draft at an `etag`, or a history revision; it takes no manifest.                                                                                                                                                  | SEC-FR-11           |
+| T8  | **Over-privileged service accounts**: the datasource can write the registry; new permission-search permission.                                                                                      | Datasource drops `plugins:write` if the spike allows; narrowest permission-search scope is a phase 0 gate; residual risk in README.                                                                                                           | SEC-FR-16           |
+| T9  | **Information disclosure** in refusals.                                                                                                                                                             | Messages name only the missing action and the built-in role granting it; the UI already exposes the user's own actions through `hasPermission`, so this reveals nothing new; never other users' permissions.                                  | SEC-FR-17           |
+| T10 | **Token leakage** in logs, traces or errors.                                                                                                                                                        | ID and service-account tokens never logged or put in spans or errors; authz client spans record host and path only.                                                                                                                           | SEC-FR-17           |
+| T11 | **Resource exhaustion** through authz calls.                                                                                                                                                        | 5 s timeout, 16 in flight per process; refused body is never parsed (check first); draft-run answers cached.                                                                                                                                  | SEC-FR-12           |
+| T13 | **Cross-replica lost update undoes a publish or delete** by a user without those actions.                                                                                                           | Partial-role writes refused until a compare-and-swap store exists (REG-FR-10); phase 4 lifts it with a two-backend test.                                                                                                                      | SEC-FR-18           |
+| T14 | **Exfiltration through a draft**: an author redirects or reshapes a draft (new host, echoing path, `SELECT` of a secret, another driver) and runs it against a connection, with or without secrets. | Only draft queries byte-identical to the published query, with a byte-identical execution-relevant manifest, run with query access; anything else needs `datasources:write` on that connection, checked uncached before any request is built. | SEC-FR-19           |
+| T12 | **Lockout** (Enterprise/Cloud only: OSS can't change grants): every grant removed.                                                                                                                  | Org admins re-grant roles in Grafana's role UI; documented. No plugin-side override (it would be T2).                                                                                                                                         | docs                |
 
 **Stricter-option decisions taken:** no org-role fallback (T2); writes never cached (T3); unmapped
 routes refused (T4); publish can't carry content (T7); the datasource loses write access it doesn't
@@ -494,7 +503,7 @@ wait for a compare-and-swap store (T13); a draft can't move credentials without 
     **Retry** button.
 - **Delete** lives in the History tab; its `ConfirmModal` "Delete anyway" (force) uses `canDelete`
   too, and a `403` inside the modal closes it and shows in the page `Alert`.
-- **Test tab on credential-bearing connections:** connections the user can't run a changed draft on are
+- **Test tab:** connections the user can't run a changed draft on are
   marked in the connection picker ("Needs edit permission for changed queries") instead of failing
   only after **Run**; the server still decides.
 - Components: `@grafana/ui` `Button`, `Tooltip`, `Alert`, `ConfirmModal`; no custom components.
@@ -535,7 +544,7 @@ wait for a compare-and-swap store (T13); a draft can't move credentials without 
   level otherwise; a setup fixture assigns roles through `/api/access-control/users/:id/roles`. **Before
   phase 4** (SEC-FR-18 in force): an `Editor` with **Manifest author** is refused a draft save with
   `partial_role_unsupported`; an `Editor` granted only `drafts:run` (custom role) runs a draft with the
-  byte-identical draft query on a credential-bearing connection and is refused (`credential_binding`)
+  byte-identical draft query and is refused (`connection_owner_required`)
   a changed one. **After phase 4:** the author saves a draft, runs it, and is refused publish by the
   server even when calling the endpoint directly.
 
@@ -659,3 +668,6 @@ Enterprise) but unused, and restores the org-role check; both directions keep de
 | 39  | Copilot (medium)                      | `hasPermission` can't refresh after a `403`                                                                                                                               | Disable locally and ask to reload; G3 qualified to page load (§6.6, §9)                                                                                                                                                                                                                                                                                                                    |
 | 40  | Copilot (medium, security)            | Publish-by-`etag` vs the editor publishing unsaved text                                                                                                                   | Publish needs a stored draft and no unsaved changes; explicit Save and publish; no implicit save (§6.6)                                                                                                                                                                                                                                                                                    |
 | 41  | Copilot (medium, security)            | Old/new editor and backend mismatch during upgrades                                                                                                                       | Versioned publish body (`v: 2`), old bodies refused; both directions fail closed (§6.2, §12)                                                                                                                                                                                                                                                                                               |
+| 42  | Copilot round 2 (high, security)      | `kind` and SQL `driver` are outside the compared fragments; a driver-only change can send the password to another protocol/port                                           | Byte-identity now covers the whole manifest except other queries and an explicit descriptive allow-list; driver-only test (§6.8, SEC-FR-19). Thread left open                                                                                                                                                                                                                              |
+| 43  | Copilot round 2 (high, security)      | Secret-less connections can still be privileged (network trust)                                                                                                           | Owner authorization for changed drafts on every connection, secrets or not; passwordless test (§6.8, SEC-FR-19). Thread left open                                                                                                                                                                                                                                                          |
+| 44  | Copilot round 2 (medium, security)    | Coalesced or cached checks can outlive revocation; authlib coalesces and caches 5 min by default                                                                          | Write and core-action path: no allow cache, no coalescing, direct API if authlib can't be configured (phase 0); draft cache measured from lookup start; delayed pre-revocation lookup test (§6.3, SEC-FR-13). Thread left open                                                                                                                                                             |
