@@ -223,8 +223,7 @@ Rules:
   leaf queries of the same manifest. Pipelines can't call pipelines (v1), so the step graph is one
   level deep.
 - **Hosts (`hosts`)**: an optional per-service allow-list of host patterns or CIDRs that the runtime
-  enforces at dial time after DNS, in addition to the admin's host policy (SEC-FR-01). Required for any
-  service that **receives** a flow unless its URL is `static` (§6.2, T3).
+  enforces at dial time after DNS, in addition to the admin's host policy (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
 
 ### 5.2 Connection settings
 
@@ -381,9 +380,8 @@ Both validators, identical messages, every error with its JSON pointer (MAN-FR-1
   `columns`); required params of each step's query are provided; combine ops refer to known steps and
   fields; budgets within hard limits; `timeseries` only last;
 - flows: every cross-service reference (`distinct`, `first`, `each`) is covered by a flow whose
-  `fields` include the field; every flow's receiver is `static` or declares `hosts`, unless it opts out
-  with `acceptsFlowsToUnpinnedHost: true` (warning);
-- warnings (shown, not blocking): `skip` steps, `first` without ordering, `acceptsFlowsToUnpinnedHost`.
+  `fields` include the field; every service that holds secrets or receives a flow is pinned (`static` URL or `hosts`);
+- warnings (shown, not blocking): `skip` steps, `first` without ordering.
 
 ### 5.7 Breaking changes (REG-FR-04)
 
@@ -424,7 +422,7 @@ user, never from alerting.
 | --- | ------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
 | T1  | **Cross-service exfiltration**: internal data sent to another service.                                                               | Declared flows (§6.3), validated statically and enforced by the planner at runtime; shown in the Preview and publish review; recorded in the audit summary.                                                                                                                                     | CMP-SEC-01             |
 | T2  | **Secret confusion**: service A's credential sent to service B.                                                                      | Secrets namespaced per service; auth applied by the service's own runtime; cross-host redirects drop auth (SEC-FR-07); templates may only use their own service's connection fields.                                                                                                            | CMP-SEC-02, CMP-SEC-10 |
-| T3  | **Receiver repointed** by a connection editor (`input` URL, `template` URL from `${config.*}`, or any SQL host) to an attacker host. | Services that receive flows must use a `static` URL or declare `hosts`, enforced at dial time after DNS, for http and sql alike; the opt-out `acceptsFlowsToUnpinnedHost` is warned in the editor, the publish dialog and the connection's service section.                                     | CMP-SEC-03             |
+| T3  | **Receiver repointed** by a connection editor (`input` URL, `template` URL from `${config.*}`, or any SQL host) to an attacker host. | Every service that holds secrets or receives flows must be pinned (`static` URL or `hosts`), enforced before sending and at dial time after DNS, for http and sql alike; no opt-out.                                                                                                            | CMP-SEC-03             |
 | T4  | **Secrets follow a changed endpoint**: an editor changes a service's URL or host and keeps its stored secret.                        | Per-service `hosts` is the enforceable control; the config editor offers to clear a secret when its endpoint changes (an aid, not a control). Documented: write access to a composite connection can send **every** service's secret elsewhere unless each service has a static URL or `hosts`. | CMP-SEC-03, CMP-SEC-07 |
 | T5  | **SSRF via step output**.                                                                                                            | Step outputs can't change scheme, host or port (SEC-FR-03); host policy and `hosts` checked after DNS on every request and redirect.                                                                                                                                                            | CMP-SEC-04             |
 | T6  | **SQL injection via step output**.                                                                                                   | Bound parameters only (SQL-FR-03); never identifiers (SQL-FR-04).                                                                                                                                                                                                                               | CMP-SEC-05             |
@@ -503,9 +501,7 @@ Nothing relies on `PluginContext.User` during alert evaluation.
 - **Binding to a host:** a secret is sent only to its service's own origin; cross-origin redirects drop
   it (step 4). Because a connection editor can repoint an endpoint and keep its stored secret, the
   enforceable binding is the manifest's `hosts` pin (or a `static` URL): a repointed endpoint outside
-  the pin fails at steps 2–3 **before any credential is sent**. Without a pin, write access to the
-  connection is trusted with its secrets, as for every Grafana datasource; the config editor and docs
-  say so (CMP-SEC-07).
+  the pin fails at steps 2–3 **before any credential is sent**. In composite manifests every service that holds secrets must be pinned, so every credential is bound to hosts the registry editor chose. Only v1-shaped manifests, kept as they are for compatibility, trust write access to the connection with its secrets, as every Grafana datasource does; the config editor and docs say so (CMP-SEC-07).
 - **In output:** every error, log line, span attribute, frame meta and inspector view is redacted with
   the secrets of **all** services and their derived forms (CMP-SEC-02); connection-scoped log lines go
   through a redacting logger (AUTH-NFR-05, a phase-1 prerequisite), so a new log call can't leak one.
@@ -726,15 +722,20 @@ can be rendered as tables, cards and traces; backwards compatible.
 complex (mitigated by the trace, templates, cookbook); more upstream load per query (budgets, metrics);
 more secrets per connection; larger validators and fixtures to keep in parity; registry size pressure.
 
-## 14. Open questions
+## 14. Decisions on the open questions
 
-1. Should service keys be renamable through an explicit migration that rewrites connection settings?
-   (Proposal: no; immutable in v1, add a new service and remove the old one.)
-2. Are the defaults right: `maxValues` 100, `maxCalls` 20, 64 MiB upstream bytes, 128 MiB working set?
-   (Proposal: yes for v1; revisit with the bundled dashboard's budget-hit panel.)
-3. Should pipelines call pipelines later? (Proposal: not before phase 4.)
-4. Should step frames be exposed as extra frames to dashboards in a debug mode? (Proposal: no; Test tab
-   and query inspector only.)
+The questions were put to the repository owner and to the Codex reviewer on PR #61; Codex's reviews
+raised no objection, and the owner asked for decisions to be taken without waiting. Where security was
+involved, the stricter option was taken.
+
+1. **Pin every service that holds secrets?** Yes, in manifests with `services`: every service that
+   holds secrets or receives a flow must use a `static` URL or `hosts`, with no opt-out (§5.1,
+   CMP-SEC-03). v1-shaped manifests are unchanged.
+2. **Renaming service keys?** No; keys are immutable in v1: add a new service and remove the old one.
+3. **Budget defaults** (`maxValues` 100, `maxCalls` 20 per step and 30 per pipeline, 64 MiB upstream
+   bytes, 128 MiB working set): kept for v1; revisited with the bundled dashboard's budget-hit panel.
+4. **Pipelines calling pipelines?** Not before phase 4.
+5. **Step frames for dashboards in a debug mode?** No; the Test tab and the query inspector only.
 
 ## 15. Review log
 
@@ -778,3 +779,5 @@ first. Revision 2 resolves every finding as below.
 | 32  | Testing                                | Static field checks impossible for SQL steps                                                               | `columns` on sql leaf queries used by pipelines (§5.1)                                                                                                                      |
 | 33  | Testing                                | Fixture files, mock API changes, fuzz targets, e2e scope, DoD, docs, glossary                              | §9, §11 DoD, §2 glossary                                                                                                                                                    |
 | 34  | Testing                                | Inconsistencies (2–8 services, phase placement, undefined "usable defaults")                               | 1–8; phases re-cut; "usable defaults" removed (adding a service is not breaking)                                                                                            |
+| 35  | Owner (PR #61), Codex                  | How are SSRF and credential boundaries enforced, and who controls them?                                    | §6.5 consolidated; CMP-SEC-11 (effective host policy), CMP-SEC-12 (per-service state); AUTH-NFR-05 and AUTH-NFR-03 as prerequisites                                         |
+| 36  | Open question 1                        | Pin only flow receivers, or every service with secrets?                                                    | Every service with secrets or inbound flows is pinned, no opt-out (§5.1, §14, CMP-SEC-03)                                                                                   |
