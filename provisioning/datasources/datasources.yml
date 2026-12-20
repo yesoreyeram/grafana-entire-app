@@ -45,10 +45,11 @@ datasources:
     access: proxy
     orgId: 1
     editable: true
-    url: https://jsonplaceholder.typicode.com
+    url: $ENTIRE_MOCK_API_URL
     jsonData:
       manifest: "jsonplaceholder"
       authType: "none"
+      tlsSkipVerify: true
       config: {"pageSize":"10"}
   - name: 'PostgreSQL (dev)'
     uid: postgres-dev

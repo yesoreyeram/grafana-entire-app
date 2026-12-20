@@ -54,6 +54,25 @@ export ENTIRE_TEST_CLICKHOUSE_HOST=127.0.0.1 ENTIRE_TEST_CLICKHOUSE_PORT=9000 \
 mise run test:backend
 ```
 
+### Mock API for e2e tests
+
+The e2e data checks run against a local mock API (`pkg/mockapi`, command `tests/mockapi`), not a
+public one (TST-FR-05). It serves the JSONPlaceholder endpoints the jsonplaceholder sample calls
+(`/users`, `/users/{id}`, `/posts`, `/todos` with `userId`, `completed` and `_limit`) with fixed
+data, over https with a self-signed certificate made at start, so the default host policy (https
+only) applies. The provisioned `JSONPlaceholder` connection takes its URL from
+`$ENTIRE_MOCK_API_URL` and skips verifying that certificate (development only).
+
+- `mise run grafana` builds it and serves it on `127.0.0.2:8443` (`ENTIRE_MOCK_API_ADDR`); only that
+  address is exempted from the loopback deny list, so `localhost` stays refused.
+- `docker-compose.yaml` runs it as the `mockapi` service (`https://mockapi:8443`); Grafana starts
+  once it is healthy.
+- Run it alone with `go run ./tests/mockapi -addr 127.0.0.1:8443`.
+
+`pkg/plugin` runs the jsonplaceholder sample against it, so a change to either that would break
+the e2e data fails the unit tests first. The httpbin Test tab check still names `httpbin.org`; it
+asserts only the redacted request, so it passes whether or not httpbin answers.
+
 `tests/layout.light.spec.ts` and `tests/layout.dark.spec.ts` open every page at 1280 px, the
 narrowest supported width, in each theme and fail on horizontal scroll (UI-NFR-02). Add new pages
 to `describeLayout` in `tests/layout.ts`.

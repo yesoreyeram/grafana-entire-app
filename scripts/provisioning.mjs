@@ -98,12 +98,16 @@ const datasources = [
     jsonData: { authType: 'apiKey' },
     secure: { apiKey: 'demo-api-key' },
   }),
+  // Follows the jsonplaceholder sample but calls the local mock API (TST-FR-05), so e2e data checks
+  // don't depend on a public API. Grafana expands $ENTIRE_MOCK_API_URL when it reads this file:
+  // docker-compose.yaml and scripts/local-grafana.sh set it. The mock's certificate is self-signed
+  // and made at start, so this dev-only connection skips verifying it.
   connection({
     name: 'JSONPlaceholder',
     uid: 'jsonplaceholder',
-    url: 'https://jsonplaceholder.typicode.com',
+    url: '$ENTIRE_MOCK_API_URL',
     manifest: samples.jsonplaceholder,
-    jsonData: { authType: 'none', config: { pageSize: '10' } },
+    jsonData: { authType: 'none', tlsSkipVerify: true, config: { pageSize: '10' } },
   }),
 ];
 

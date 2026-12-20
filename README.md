@@ -131,6 +131,10 @@ Provisioning (`pnpm run provisioning` regenerates it from `src/samples/`) seeds 
 | `httpbin (API key)`      | Header `X-API-Key: demo-api-key` | **Request headers**                            |
 | `JSONPlaceholder`        | None                             | **Users**, **Posts by user**, **Todos**        |
 
+`JSONPlaceholder` follows the jsonplaceholder manifest but calls a local mock API with fixed data
+(`tests/mockapi`), which `mise run grafana` and `docker-compose.yaml` start, so the e2e tests never
+depend on a public API. Point a connection at `https://jsonplaceholder.typicode.com` for the real one.
+
 The sql samples need no sample data: **Generated time series** builds three series over the
 dashboard's time range (bound parameters, `$__timeGroup`, `format: time_series`), **Tables** lists
 tables matching a `LIKE` pattern and **Sessions** counts the server's sessions. `mise run server`
@@ -364,6 +368,7 @@ secret (for example an echoed API key) is refused.
 | `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests; a sql sample per driver                                     |
 | `docs/`                    | Requirements, security notes (host policy) and screenshots                                                              |
 | `pkg/`                     | Go backend: `plugin` (datasource runtime), `app` + `registry` (registry writes), `router`, `manifest`, `netguard`       |
+| `tests/mockapi/`           | Local mock API for e2e tests and development (`pkg/mockapi`)                                                            |
 | `scripts/provisioning.mjs` | Generates dev provisioning from the samples                                                                             |
 
 ## Next steps

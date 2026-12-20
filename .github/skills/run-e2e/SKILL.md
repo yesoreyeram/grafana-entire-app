@@ -18,4 +18,4 @@ description: Start a local Grafana with this plugin and run the @grafana/plugin-
 - Import `test`/`expect` from `@grafana/plugin-e2e`. Use fixtures (`gotoDataSourceConfigPage`, `readProvisionedDataSource`, `panelEditPage`, `selectors`) and `getByGrafanaSelector`.
 - Use provisioned data (`provisioning/datasources/datasources.yml`, uids `jsonplaceholder`, `httpbin-*`). Tests must not depend on each other.
 - Selects need `inputId` so `getByRole('combobox', { name })` works.
-- Public APIs may be unreachable; prefer assertions on UI that doesn't need upstream data, and use JSONPlaceholder for data checks.
+- Never depend on public APIs. Data checks use the `JSONPlaceholder` connection, which calls the local mock API (`tests/mockapi`, fixed data; see docs/development.md). Extend `pkg/mockapi` when a test needs another endpoint.

@@ -7,9 +7,13 @@ VERSION="${GRAFANA_VERSION:-13.4.0}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 HOME_DIR="${GF_LOCAL_HOME:-/tmp/gf}"
 INSTALL="/opt/grafana-dl/grafana-${VERSION}"
+# The local mock API (TST-FR-05) listens on its own loopback address, so the host policy can exempt
+# it while localhost and 127.0.0.1 stay refused (the SEC-FR-01 e2e test relies on that).
+MOCK_ADDR="${ENTIRE_MOCK_API_ADDR:-127.0.0.2:8443}"
 
 # Started by absolute path so stop matches only this Grafana; its plugin processes exit with it.
 stop() {
+  pkill -f "${HOME_DIR}/mockapi -addr" 2>/dev/null || true
   pkill -f "${INSTALL}/bin/grafana server" 2>/dev/null || true
   for _ in $(seq 1 20); do pgrep -f "${INSTALL}/bin/grafana server" >/dev/null || return 0; sleep 0.5; done
 }
@@ -30,6 +34,10 @@ rm -rf "${HOME_DIR:?}/prov/"*
 cp -r "${REPO}/provisioning/"* "${HOME_DIR}/prov/"
 mkdir -p "${HOME_DIR}/prov/alerting" "${HOME_DIR}/prov/dashboards"
 
+(cd "${REPO}" && go build -o "${HOME_DIR}/mockapi" ./tests/mockapi)
+setsid "${HOME_DIR}/mockapi" -addr "${MOCK_ADDR}" -hosts "${MOCK_ADDR%:*}" >"${HOME_DIR}/mockapi.log" 2>&1 &
+for _ in $(seq 1 20); do "${HOME_DIR}/mockapi" -probe "${MOCK_ADDR}" 2>/dev/null && break; sleep 0.5; done
+
 (
   cd "${INSTALL}"
   export GF_PATHS_DATA="${HOME_DIR}/data" GF_PATHS_PLUGINS="${HOME_DIR}/plugins" \
@@ -38,9 +46,11 @@ mkdir -p "${HOME_DIR}/prov/alerting" "${HOME_DIR}/prov/dashboards"
     GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=yesoreyeram-entire-app,yesoreyeram-entire-datasource \
     GF_FEATURE_TOGGLES_ENABLE=externalServiceAccounts GF_AUTH_MANAGED_SERVICE_ACCOUNTS_ENABLED=true \
     GF_PLUGINS_FORWARD_HOST_ENV_VARS=yesoreyeram-entire-datasource \
+    ENTIRE_MOCK_API_URL="https://${MOCK_ADDR}" \
+    GF_PLUGIN_ALLOWED_INTERNAL_NETWORKS="${MOCK_ADDR%:*}/32" \
     GF_ANALYTICS_REPORTING_ENABLED=false GF_ANALYTICS_CHECK_FOR_UPDATES=false \
     GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false GF_NEWS_NEWS_FEED_ENABLED=false \
-    NO_PROXY=localhost,127.0.0.1 no_proxy=localhost,127.0.0.1
+    NO_PROXY="localhost,127.0.0.1,${MOCK_ADDR%:*}" no_proxy="localhost,127.0.0.1,${MOCK_ADDR%:*}"
   setsid "${INSTALL}/bin/grafana" server --homepath "${INSTALL}" >"${HOME_DIR}/grafana.log" 2>&1 &
 )
 
