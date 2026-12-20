@@ -20,8 +20,7 @@ mode, CA, client certificate and key (SQL-FR-02). Database consoles and DBAs usu
 This RFC proposes an **Import from connection string** action in the connection editor, and a
 provisioning key, that parse a connection string **in the backend** with a strict per-driver
 catalog of keys and fill the **same validated fields** as today. The password goes to
-`secureJsonData`, TLS stays in its own section, and the connection string itself is **never stored,
-never passed to a driver and never logged**. Drivers keep building their configuration from the
+`secureJsonData`, TLS stays in its own section, and the connection string itself is **never passed to a driver and never logged**. A string imported in the editor is **never stored**; a provisioned string is kept only where the admin put it, in `secureJsonData`, encrypted by Grafana (§4.6). Drivers keep building their configuration from the
 validated `Endpoint` in `pkg/sqlconn` only, so every security property of the current design holds.
 
 ## 2. Motivation
@@ -103,9 +102,7 @@ Parsing rules for every format:
 - Input is at most 4 KiB.
 
 `Parsed` holds exactly the SQL-FR-02 fields that can come from a string — `Host`, `Port`, `Database`,
-`Username`, `TLSMode` — plus `PasswordSpan *{Start, End}` (§4.4) and `Warnings []string`. After
-parsing, `Host`, `Port`, `Database` and `Username` go through the same checks as `FromSettings`
-(`checkHost`, `portOrDefault`, `checkName`); the TLS material isn't available at parse time, so the full
+`Username`, `TLSMode` — plus `PasswordSpan *{Start, End}` (§4.4) and `Warnings []string`. After parsing, `Host`, `Port`, `Database` and `Username` go through the same rules as `FromSettings` (`checkHost`, `portOrDefault`, `checkDatabase`, `checkUsername`), but their errors are **translated into value-free messages** naming the field and position only (`host at character 3 is not a valid host name`): a misparsed string such as `host=db;password=rosebud user=ro` would otherwise quote the password inside the host error; the TLS material isn't available at parse time, so the full
 `FromSettings` validation still runs on Save & test, as today.
 
 ### 4.2 Key catalog per driver
@@ -129,16 +126,17 @@ Anything that isn't a catalog key is refused by position only (`unknown key at c
 
 ### 4.3 TLS stays its own section and can only get stricter
 
-| In the connection string                                                                                                                                                | Result                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| No TLS key                                                                                                                                                              | `verify-full` (today's default); for MySQL and ClickHouse, whose drivers default to no TLS, with a warning: "TLS is on and verified; choose Disable in the TLS section for a server without TLS" |
-| `sslmode=verify-full`; `encrypt=true` or `strict` with `TrustServerCertificate=false` or absent; MySQL `tls=true`, `ssl-mode=VERIFY_IDENTITY`; ClickHouse `secure=true` | `verify-full`                                                                                                                                                                                    |
-| `sslmode=require`, `verify-ca`, `prefer`, `allow`; MySQL `tls=preferred`, `ssl-mode=REQUIRED`, `VERIFY_CA`, `PREFERRED`                                                 | `verify-full` with a warning: "Entire verifies the certificate and host name. For a self-signed server, add its CA in the TLS section." Stricter, never weaker.                                  |
-| `TrustServerCertificate=true`; MySQL `tls=skip-verify`; ClickHouse `skip_verify=true`                                                                                   | **Refused**: "Entire only connects with a verified certificate. Remove this and add the server's CA in the TLS section."                                                                         |
-| `sslmode=disable`; `encrypt=false` or `disable`; MySQL `tls=false`, `ssl-mode=DISABLED`; ClickHouse `secure=false`                                                      | **Refused**: "To connect without TLS, choose Disable in the TLS section." A connection string never turns TLS off.                                                                               |
-| Certificate or key paths (`sslrootcert`, `sslcert`, `sslkey`, `ssl-ca`, `certificate`, `servercertificate`, `hostnameincertificate`)                                    | **Refused**: "paste the PEM into the TLS section" (paths would read files of the Grafana server).                                                                                                |
+| In the connection string                                                                                                                                    | Result                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No TLS key                                                                                                                                                  | `verify-full` (today's default); for MySQL and ClickHouse, whose drivers default to no TLS, with a warning: "TLS is on and verified; choose Disable in the TLS section for a server without TLS"                                                                                                        |
+| `sslmode=verify-full`; `encrypt=true` with `TrustServerCertificate=false` or absent; MySQL `tls=true`, `ssl-mode=VERIFY_IDENTITY`; ClickHouse `secure=true` | `verify-full`                                                                                                                                                                                                                                                                                           |
+| `sslmode=require`, `verify-ca`, `prefer`, `allow`; MySQL `tls=preferred`, `ssl-mode=REQUIRED`, `VERIFY_CA`, `PREFERRED`                                     | `verify-full` with a warning: "Entire verifies the certificate and host name. For a self-signed server, add its CA in the TLS section." Stricter, never weaker.                                                                                                                                         |
+| SQL Server `encrypt=strict` (TDS 8)                                                                                                                         | **Refused** until a strict mode exists in the TLS fields and the driver configuration: today's `verify-full` uses `EncryptionRequired` (`pkg/sqlrun/mssql.go`), which would silently lose the TDS 8 guarantee. "Strict (TDS 8) encryption isn't supported yet; remove it to connect with verified TLS." |
+| `TrustServerCertificate=true`; MySQL `tls=skip-verify`; ClickHouse `skip_verify=true`                                                                       | **Refused**: "Entire only connects with a verified certificate. Remove this and add the server's CA in the TLS section."                                                                                                                                                                                |
+| `sslmode=disable`; `encrypt=false` or `disable`; MySQL `tls=false`, `ssl-mode=DISABLED`; ClickHouse `secure=false`                                          | **Refused**: "To connect without TLS, choose Disable in the TLS section." A connection string never turns TLS off.                                                                                                                                                                                      |
+| Certificate or key paths (`sslrootcert`, `sslcert`, `sslkey`, `ssl-ca`, `certificate`, `servercertificate`, `hostnameincertificate`)                        | **Refused**: "paste the PEM into the TLS section" (paths would read files of the Grafana server).                                                                                                                                                                                                       |
 
-ClickHouse on port 9440 without `secure` is `verify-full`, consistent with SQL-FR-14. CA, client
+ClickHouse on port 9440 without `secure` is `verify-full`. A ClickHouse string without a port gets the port for its TLS mode (9440 verified, 9000 disabled), which needs **SQL-FR-14 as a phase-1 prerequisite**; an explicit port 9000 with verified TLS gets a warning ("9000 is usually ClickHouse's plaintext port"). CA, client
 certificate and client key keep their own fields in `secureJsonData`, as today.
 
 Other security rules:
@@ -153,9 +151,7 @@ Other security rules:
 
 ### 4.4 The parse resource and the password
 
-- Endpoint: the datasource resource `POST sql/parse`. The connection editor only exists once Grafana
-  has created the datasource, and `NewDatasource` never fails on invalid settings, so no app endpoint is
-  needed.
+- Endpoint: the datasource resource `POST sql/parse`, with body `{driver, connectionString}`. The **driver comes from the request** and is checked against the four supported values (the editor sends the manifest's driver); wrong-driver messages are worded against it. The router (`pkg/router`) **serves this route before it creates or looks up the datasource instance**, so a cold call never loads settings or decrypts secrets; a test drives the full router path with an instance factory that fails the test if called. The connection editor only exists once Grafana has created the datasource, so no app endpoint is needed.
 - **It is safe for anyone who can call it.** Grafana authorises datasource resource calls by query
   access, and the plugin sees only the org role, so it can't enforce "connection editors only". The
   handler therefore: reads no connection settings or secrets; does no network I/O and no DNS (no
@@ -183,20 +179,16 @@ Other security rules:
 
 ### 4.5 Copy as connection string
 
-Built **in the browser** from the connection's `jsonData` (host, port, database, user, TLS mode), which
-holds no secrets, in the driver's canonical format with `password=***` and the effective TLS keys (for
-example `sslmode=verify-full`). `ClipboardButton` needs a synchronous `getText`, which this allows.
+Built **in the browser** from the connection's effective, non-secret fields (host, port, database, user, TLS mode) in the driver's canonical format with `password=***` and, for verified TLS, its keys (for example `sslmode=verify-full`). For a connection with TLS disabled, Copy **omits** TLS keys and says "TLS is disabled for this connection; choose Disable in the TLS section after importing", because importing a disabling key is refused (§4.3). For connections provisioned from a connection string, the effective fields come from `GET sql/effective` (§4.6). `ClipboardButton` needs a synchronous `getText`, which this allows.
 Read-only users can copy too. Importing a string whose password is exactly `***` keeps the stored
 password, so a copied string can be pasted back safely.
 
 ### 4.6 Provisioning
 
-- Only `secureJsonData.connectionString` is accepted (it may hold a password). A
-  `jsonData.connectionString` is **refused**: the connection fails Save & test and every query with
-  "connectionString must be in secureJsonData", naming the key only, because `jsonData` is readable by
-  anyone with `datasources:read`.
-- The backend parses it when the instance loads; the effective configuration is the parse result. A
-  field set explicitly next to it with a **different** value is an error, not a warning.
+- Only `secureJsonData.connectionString` is accepted (it may hold a password); Grafana keeps it encrypted, as it keeps every provisioned secret. A `jsonData.connectionString` is **refused**: the connection fails Save & test and every query with "connectionString must be in secureJsonData", naming the key only. Refusing **detects** the mistake but can't undo it: Grafana has already stored `jsonData`, readable by anyone with `datasources:read`. So the message also says to **remove the key from the provisioning file and rotate the database password**, the docs show the secure form first, and the provisioning sample includes a test that fails on a `jsonData.connectionString`.
+- **Explicit fields vs the string:** a field the string **sets** and an explicit field with a different value is an error. A field the string **omits** may be set explicitly; in particular a string without a TLS key plus an explicit `tlsMode: disable` disables TLS, which is the provisioning equivalent of choosing Disable in the TLS section.
+- `GET sql/effective` returns the effective non-secret fields (host, port, database, user, TLS mode) of a connection provisioned from a string, for the editor's preview and Copy. It reads the connection's settings, so it is **not** the stateless parse route; it returns only values that have the same visibility as `jsonData`.
+- The backend parses it when the instance loads; the effective configuration is the parse result merged with explicit fields as above.
 - The parsed password joins the connection's redaction set (`secrets()`), together with the whole
   string.
 - Warnings are reported once per instance (in the "Connection configured" log line at warn level, keys
@@ -223,27 +215,25 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 | T4  | **Internal reach** through host lists, sockets, instance lookups.                                 | One host only; host policy at dial time (SQL-NFR-06) unchanged.                                                                            | SQL-FR-16             |
 | T5  | **Password leakage**: in the response, in logs, in errors that quote misparsed text.              | `passwordSpan` instead of the password; request never logged; errors name catalog keys or positions only; messages redacted; canary tests. | SQL-FR-15, SQL-NFR-11 |
 | T6  | **Parser bugs** with crafted input, quoting, encoding.                                            | Small dedicated parsers; fuzzing; round-trip and differential tests (SQL-NFR-10).                                                          | SQL-NFR-10            |
+| T11 | **A masked-by-default input** isn't used, so a pasted password is visible on screen.              | Masked input (§6).                                                                                                                         | SQL-FR-18             |
 | T7  | **Endpoint abuse**: probing or load.                                                              | No settings, secrets, DNS or network I/O; ≤ 4 KiB; role gate; per-user rate limit.                                                         | SQL-FR-21             |
 | T8  | **IDN tricks** in host names.                                                                     | IDN refused; enter punycode; same host validation as today.                                                                                | SQL-FR-16             |
-| T9  | **Provisioned secrets in plain `jsonData`**.                                                      | `jsonData.connectionString` refused; secure key only; parsed password redacted.                                                            | SQL-FR-20             |
+| T9  | **Provisioned secrets in plain `jsonData`** (already stored by Grafana when Entire sees them).    | Detected and refused, with remove-and-rotate guidance; secure key only; provisioning sample test; parsed password redacted.                | SQL-FR-20             |
 | T10 | **A copied, redacted string pasted back sets the password to `***`**.                             | `***` means "keep the stored password".                                                                                                    | SQL-FR-19             |
 
 ## 6. UX
 
-- The SQL section gets a secondary button **Import from connection string** at its top. It opens a
-  `ControlledCollapse` with a full-width monospace `TextArea` (label "Connection string",
-  `spellCheck={false}`, `autoComplete="off"`), a per-driver placeholder example, a format hint
+- The SQL section gets a secondary button **Import from connection string** at its top. It opens a `ControlledCollapse` with a full-width monospace input (label "Connection string", `spellCheck={false}`, `autoComplete="off"`), **masked by default** like a password, with a Show/Hide toggle for deliberate editing that also works after a parse error; a per-driver placeholder example, a format hint
   ("Looks like an ADO.NET string"), the description "You can leave the password out and type it in the
   Password field", and a **Parse** button (parsing also runs on paste).
 - **On error** the text stays so the user can fix it. Errors are listed in an `Alert` under the text
   area, linked with `aria-describedby`, each key in `<code>`. TLS refusals offer an inline action:
   "Remove and verify instead". A string of another driver gets a specific message ("This looks like a
   MySQL connection string; this connection uses PostgreSQL").
-- **On success** the password is moved into the secure Password field and the text area is cleared
-  immediately. A **preview** shows what was understood using read-only `Field`s: Host, Port, Database,
+- **On success** the decoded password is **staged privately** in component state (never in the Password field yet) and the input is cleared immediately. A **preview** shows what was understood using read-only `Field`s: Host, Port, Database,
   User, Password ("from connection string"), TLS ("Verify full"), and any warnings ("Ignored:
   application_name"). When a password is already stored and the connection string carries a different one (not `***`), a `Checkbox` "Replace the stored password" is shown, checked; unchecking it discards the pasted password on Apply. A string without a password, or with `***`, keeps the stored one.
-- **Apply** fills the fields and closes the import panel; nothing is saved before **Save & test**.
+- **Apply** fills the fields and, only when no password is stored or "Replace the stored password" is checked, writes the staged password into the secure Password field; then it closes the panel. **Cancel** (or closing the panel) discards the staged password. Nothing is saved before **Save & test**.
 - **Copy as connection string** (`ClipboardButton`) sits under the fields.
 - Read-only viewers don't see Import. A provisioned connection shows an info `Alert`: "Provisioned from a
   connection string; these are the parsed values", with any conflicts.
