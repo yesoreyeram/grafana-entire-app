@@ -231,7 +231,14 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
   MySQL connection string; this connection uses PostgreSQL").
 - **Responses are bound to their input.** Each parse request carries a request id, and the editor keeps an immutable snapshot of the input, the driver and the service key it sent. A response is applied only if it matches the latest request for the same snapshot, driver and service; superseded responses are discarded, and any staged password is cleared when the input is edited, the panel is cancelled or another service's section is opened. Tests cover out-of-order responses and multi-service connections.
 - **On success** the decoded password is **staged privately** in component state (never in the Password field yet) and the input is cleared immediately.
-- **Credentials don't follow a new target silently.** If the import changes the host or the user while the string has no password and a password or client certificate is already stored, Apply asks "Use the stored password and client certificate for db2.internal?" (default: no, which clears them so they must be entered again). A **preview** shows what was understood using read-only `Field`s: Host, Port, Database,
+- **Credentials don't follow a new target silently.** Whenever the import changes the target (host or
+  port) or the user, every stored credential that would otherwise carry over needs explicit
+  confirmation, **independently of whether the string supplies a password**: the stored client
+  certificate and key are offered by `verifyFullConfig` (`pkg/sqlconn/tls.go`) to whatever server the
+  connection dials, so Apply asks "Use the stored client certificate for db2.internal?" and, when the
+  string has no password, "Use the stored password for db2.internal?". The default is no, which clears
+  them so they must be entered again. Tests cover a changed host with a new password and a stored client
+  certificate. A **preview** shows what was understood using read-only `Field`s: Host, Port, Database,
   User, Password ("from connection string"), TLS ("Verify full"), and any warnings ("Ignored:
   application_name"). When a password is already stored and the connection string carries a different one (not `***`), a `Checkbox` "Replace the stored password" is shown, checked; unchecking it discards the pasted password on Apply. A string without a password, or with `***`, keeps the stored one.
 - **Apply** fills the fields and, only when no password is stored or "Replace the stored password" is checked, writes the staged password into the secure Password field; then it closes the panel. **Cancel** (or closing the panel) discards the staged password. Nothing is saved before **Save & test**.
@@ -388,3 +395,4 @@ with changes**; the system-design review had one blocker. Revision 2 resolves ev
 | 42  | Codex                        | Required fields validated before merging provisioning values                                                | Parsing validates supplied fields; required fields checked on the merged settings (§4.6)                                                     |
 | 43  | Copilot                      | Open questions                                                                                              | Decided in §12, matching Copilot's recommendations                                                                                           |
 | 44  | Codex                        | libpq decoding didn't match pgx for escapes other than quotes and backslashes                               | Backslash before any character removed, as pgx; fixtures (§4.4)                                                                              |
+| 45  | Codex (security)             | A changed host with a new password kept the stored client certificate                                       | Confirmation for every carried-over credential whenever the target or user changes, default clears (§6)                                      |
