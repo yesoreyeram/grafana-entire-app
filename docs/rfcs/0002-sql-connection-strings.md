@@ -154,11 +154,12 @@ Other security rules:
 
 ### 4.4 The parse resource and the password
 
-- Endpoint: the datasource resource `POST sql/parse`, with body `{driver, connectionString}`. The **driver comes from the request** and is checked against the four supported values (the editor sends the manifest's driver); wrong-driver messages are worded against it. The router (`pkg/router`) **serves this route before it creates or looks up the datasource instance**, so a cold call never loads settings or decrypts secrets; a test drives the full router path with an instance factory that fails the test if called. The connection editor only exists once Grafana has created the datasource, so no app endpoint is needed.
+- Endpoint: the datasource resource `POST sql/parse`, with body `{driver, connectionString}`. The **driver comes from the request** and is checked against the four supported values (the editor sends the manifest's driver); wrong-driver messages are worded against it. The router (`pkg/router`) **serves this route before it creates or looks up the datasource instance**. Grafana still sends the datasource's settings, decrypted secrets included, in the plugin context of every resource call, as it does for any plugin; the guarantee is that the parse path **reads nothing from the plugin context but the user and org role, and creates no instance** (so no pool, no settings parsing, no logging of settings). A test drives the full router path with an instance factory that fails the test if called and a plugin context whose settings and secrets are canaries, which must not appear in the response, logs or metrics. The connection editor only exists once Grafana has created the datasource, so no app endpoint is needed.
 - **It is safe for anyone who can call it.** Grafana authorises datasource resource calls by query
   access, and the plugin sees only the org role, so it can't enforce "connection editors only". The
   handler therefore: reads no connection settings or secrets; does no network I/O and no DNS (no
   host-policy oracle); accepts ≤ 4 KiB; requires a signed-in user with org role Editor or Admin and **fails closed** when the request carries no user (a best-effort gate, like REG-NFR-04; it grants nothing else, custom RBAC follows REG-NFR-06); and is rate-limited per user to 10 per minute **per backend replica**, with bounded state (at most 10 000 tracked users, least recently used evicted; at most 4 parses in flight per replica). Metric labels are validated against fixed enums before use.
+- **Responses** are JSON and value-free: `200` with `{fields, warnings, passwordSpan}` when the string parses; `422` with `{errors}` (no fields, §4.1) for syntax, refused keys, refused TLS and invalid fields; `400` for a malformed body or an unsupported driver; `403` without a user or with role Viewer; `413` above 4 KiB; `429` with `Retry-After` when rate-limited. Checks run in that order of cost: role, size, rate limit, parse.
 - **The password never comes back.** The response carries the parsed fields, warnings, errors and
   `passwordSpan {start, end, encoding}`: where the **raw, still-encoded** password text sits in the
   string the browser sent. `start` and `end` are UTF-16 code-unit offsets (JavaScript string indices,
@@ -261,8 +262,8 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 
 ## 7. Observability
 
-- `entire_sql_connection_string_parse_total{driver,outcome}` with `outcome` a closed enum: `ok`,
-  `syntax`, `refused_key`, `tls_refused`, `too_large`, `rate_limited`; and
+- `entire_sql_connection_string_parse_total{driver,outcome}` with `outcome` a closed enum, one value per response class of §4.4: `ok`,
+  `syntax`, `refused_key`, `tls_refused`, `invalid_field`, `bad_request`, `unsupported_driver`, `forbidden`, `too_large`, `rate_limited`; `driver` is one of the four supported drivers or `other`, normalised before use; and
   `entire_sql_connection_string_refused_total{driver,key}` where `key` comes from a fixed list of
   security-relevant keys, anything else counted as `other`.
 - Parse requests log at debug (driver, outcome, refused key count); refusals for security reasons log
@@ -287,14 +288,14 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
   - clickhouse-go `clickhouse.ParseDSN`: pure; only `clickhouse://`.
 - **Fuzz** each parser (`FuzzParsePostgres`, `FuzzParseMySQL`, `FuzzParseMSSQL`, `FuzzParseClickHouse`,
   in `mise run test:fuzz`): never panics; with a random canary password (distinct from every public field value and from the fixed message texts), no error, warning, log line or metric contains a substring of it longer than 3 characters (mapped fields are excluded, as host, user and database may legitimately share text with it).
-- **Handler:** size limit, role gate, rate limit, redaction, and **no I/O**: a dialer and resolver that
+- **Handler:** each response status and outcome of §4.4 and §7, size limit, role gate, rate limit, redaction, and **no I/O**: a dialer and resolver that
   fail the test if called. A canary password is absent from logs, errors, metrics output and the
   response.
 - **Provisioning:** `jsonData.connectionString` refused; conflicts are errors; the parsed password is
   redacted from errors.
 - **Jest/RTL:** import panel, parse on paste, error list, clearing after success, replace-password
   checkbox, copy text, read-only and provisioned states.
-- **e2e:** paste → apply → Save & test against the dev PostgreSQL; a refused key shows its error
+- **e2e:** paste a string without a TLS key → the TLS warning shows → apply → choose **Disable** in the TLS section (the dev PostgreSQL has no TLS; this is UC-7) → Save & test succeeds; pasting `sslmode=disable` shows its refusal and the "choose Disable" guidance; a refused key shows its error
   (`getByRole('textbox', { name: 'Connection string' })`).
 - **Docs:** a per-driver table of mapped, ignored and refused keys generated from the catalog; a
   provisioning example; troubleshooting for `sslmode=require`, `TrustServerCertificate` and self-signed
