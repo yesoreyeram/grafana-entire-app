@@ -282,9 +282,12 @@ interface EntireVariableQuery {
      is why text and value are explicit and properties opt-in (§5.1). The shared matcher comes from
      AUTH-NFR-06 (#63), a phase 1 prerequisite. Panel frames aren't redacted today (AUTH-NFR-07, #65).
 
-  5. **Display normalisation, after step 4:** control characters and bidi overrides are stripped from
-     the text only. Because step 4 ran on the original string, a multi-line secret (a PEM block, say)
-     echoed into the text is dropped before its line breaks could be removed.
+  5. **Display normalisation, then a second check:** control characters and bidi overrides are
+     stripped from the text only, and the **emitted** text is checked again with the step 4 rule. Step 4
+     on the original string catches a multi-line secret (a PEM block, say) before its line breaks are
+     removed; the second check catches a match that normalisation creates, such as a two-byte secret
+     `ab` echoed as `ab\n`. A row failing either check is dropped. Every emitted string (text, value,
+     properties) is the exact string checked last.
   6. **Shape** (the contract verified in §2.1 result 1): an **unnamed** frame; first field **`text`**,
      second **`value`**, then properties under their output names in the chosen order. Every field is a
      **string** field with **empty field config**: no display name, links or units, because scenes takes
@@ -486,7 +489,8 @@ step 4.
   - conversions: int64, uint64 max, `9007199254740993` from HTTP (`json.Number`) and from SQL, a
     float, an integral float above 2^53 (row dropped), time, bool, null value and null property;
   - the drop rule with an echo upstream: a secret in text, in value and in a property; one-byte and
-    two-byte secrets as whole values, raw and escaped (`/` as `%2F`); a multi-line secret in the text;
+    two-byte secrets as whole values, raw and escaped (`/` as `%2F`); a multi-line secret in the text; a short secret followed by a control character (`ab\n`, dropped by
+    the second check);
     the Basic `Authorization` value with and without its prefix; a `Bearer` token; the API key; a
     secret as a JSON key (left out of the catalogue, refused as a mapping, absent from notices);
   - shape: unnamed frame, fields `text`, `value`, then properties, all strings, empty config;
@@ -626,3 +630,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 39  | Copilot                              | Schema touch points incomplete                                                                                                 | Canonical schema, generated Go copy, both compare checks, docs and samples (§5.3)                                                                                                      |
 | 40  | Copilot                              | The sample's `users` query doesn't declare `username`                                                                          | Added to the sample and provisioned manifest in phase 1 (§8)                                                                                                                           |
 | 41  | Copilot                              | Property values aren't stored in dashboard JSON (spike)                                                                        | Wording corrected; least privilege kept for viewers and preview (§1, §2.1, §5.1)                                                                                                       |
+| 42  | Codex (P2)                           | Normalisation can create a short-secret match after step 4 (`ab\n` → `ab`)                                                     | The emitted text is checked again after normalisation (§5.2 step 5)                                                                                                                    |
