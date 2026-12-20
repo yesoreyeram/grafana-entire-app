@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import {
   Alert,
+  Combobox,
   Field,
   InlineField,
   Input,
-  MultiSelect,
+  MultiCombobox,
   RadioButtonGroup,
   SecretInput,
-  Select,
   Stack,
 } from '@grafana/ui';
 import {
@@ -44,14 +44,17 @@ export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: s
   const auth: AuthType[] = Array.from(new Set<AuthType>(['none', ...(manifest.auth?.types ?? [])]));
   const t = urlType(manifest);
 
-  const input = (f: ManifestInput) => {
+  // Inputs only show what the real forms look like, so they keep no state. Each has an id so its label
+  // names it; connection fields and query params can share a key, hence the prefix.
+  const input = (f: ManifestInput, id: string) => {
     const opts = (f.options ?? []).map((o) => ({ label: o, value: o }));
     switch (f.type) {
       case 'secret':
-        return <SecretInput width={30} isConfigured={false} onReset={() => {}} placeholder={f.placeholder} />;
+        return <SecretInput id={id} width={30} isConfigured={false} onReset={() => {}} placeholder={f.placeholder} />;
       case 'select':
         return (
-          <Select
+          <Combobox
+            id={id}
             width={30}
             options={opts}
             value={f.default !== undefined ? String(f.default) : null}
@@ -59,10 +62,11 @@ export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: s
           />
         );
       case 'multiselect':
-        return <MultiSelect width={30} options={opts} value={[]} onChange={() => {}} />;
+        return <MultiCombobox id={id} width={30} options={opts} value={[]} onChange={() => {}} />;
       default:
         return (
           <Input
+            id={id}
             width={30}
             placeholder={f.placeholder}
             defaultValue={f.default !== undefined ? String(f.default) : ''}
@@ -88,7 +92,7 @@ export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: s
         </Field>
         {(manifest.connection?.fields ?? []).map((f) => (
           <Field key={f.key} label={f.label ?? f.key} description={f.description}>
-            {input(f)}
+            {input(f, `preview-config-${f.key}`)}
           </Field>
         ))}
         <Field label="Authentication">
@@ -103,7 +107,8 @@ export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: s
         <p className={s.muted}>What people see in a panel or Explore after picking a connection.</p>
         <Stack direction="column" gap={1}>
           <InlineField label="Query" labelWidth={12}>
-            <Select
+            <Combobox
+              id="preview-query"
               width={36}
               options={manifest.queries.map((q) => ({ label: q.label ?? q.id, value: q.id }))}
               value={query.id}
@@ -112,7 +117,7 @@ export function PreviewTab({ manifest, error }: { manifest?: Manifest; error?: s
           </InlineField>
           {(query.params ?? []).map((p) => (
             <InlineField key={p.key} label={p.label ?? p.key} labelWidth={12} tooltip={p.description}>
-              {input(p)}
+              {input(p, `preview-param-${p.key}`)}
             </InlineField>
           ))}
           {(query.params ?? []).length === 0 && <p className={s.muted}>This query has no parameters.</p>}

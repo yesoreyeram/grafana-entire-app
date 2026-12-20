@@ -3,12 +3,12 @@ import { css } from '@emotion/css';
 import { DataSourcePluginOptionsEditorProps, GrafanaTheme2 } from '@grafana/data';
 import {
   Alert,
+  Combobox,
   Field,
   FieldSet,
   Input,
   RadioButtonGroup,
   SecretInput,
-  Select,
   TextLink,
   useStyles2,
 } from '@grafana/ui';
@@ -105,11 +105,12 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
     if (f.type === 'select') {
       return (
         <Field key={f.key} {...fieldProps}>
-          <Select
+          <Combobox
+            id={`entire-config-${f.key}`}
             width={40}
             value={value || (f.default !== undefined ? String(f.default) : null)}
             options={(f.options ?? []).map((o) => ({ label: o, value: o }))}
-            onChange={(o) => setValue(o?.value ?? '')}
+            onChange={(o) => setValue(o.value)}
           />
         </Field>
       );
@@ -140,8 +141,8 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         </p>
         {registryError && <Alert severity="warning" title={registryError} />}
         <Field label="Follows manifest">
-          <Select
-            inputId="entire-config-manifest"
+          <Combobox
+            id="entire-config-manifest"
             width={40}
             options={Object.values(registry?.manifests ?? {})
               .filter((e) => e.current)

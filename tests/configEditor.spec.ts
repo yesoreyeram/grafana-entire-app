@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { pick } from './pickers';
 
 test('connection settings show the manifest picker and only the fields the manifest needs', async ({
   gotoDataSourceConfigPage,
@@ -22,11 +23,9 @@ test('Save & test succeeds for a reachable API', async ({ gotoDataSourceConfigPa
 test('required connection fields are flagged until they have a value (MAN-FR-03)', async ({
   createDataSourceConfigPage,
   page,
-  selectors,
 }) => {
   const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
-  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-  await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText('grafana-stack').click();
+  await pick(page, 'Follows manifest', 'grafana-stack');
 
   // grafana-stack builds its URL from the required stack slug.
   await expect(page.getByText('Stack slug is required')).toBeVisible();
@@ -38,14 +37,9 @@ test('required connection fields are flagged until they have a value (MAN-FR-03)
 test('timeout and response limit are validated in the editor and by Save & test (HTTP-NFR-01, HTTP-NFR-02)', async ({
   createDataSourceConfigPage,
   page,
-  selectors,
 }) => {
   const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
-  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-  await configPage
-    .getByGrafanaSelector(selectors.components.Select.option)
-    .getByText('jsonplaceholder', { exact: true })
-    .click();
+  await pick(page, 'Follows manifest', 'jsonplaceholder');
 
   const timeout = page.getByRole('spinbutton', { name: 'Timeout' });
   await expect(timeout).toHaveAttribute('placeholder', '30');
@@ -63,14 +57,9 @@ test('timeout and response limit are validated in the editor and by Save & test 
 test('Save & test refuses a loopback URL under the default host policy (SEC-FR-01)', async ({
   createDataSourceConfigPage,
   page,
-  selectors,
 }) => {
   const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
-  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-  await configPage
-    .getByGrafanaSelector(selectors.components.Select.option)
-    .getByText('jsonplaceholder', { exact: true })
-    .click();
+  await pick(page, 'Follows manifest', 'jsonplaceholder');
   // Grafana's host: loopback is on the built-in deny list. https, so the scheme rule (SEC-FR-02) passes.
   await page.getByRole('textbox', { name: 'URL' }).fill('https://localhost:3000');
 
@@ -81,14 +70,9 @@ test('Save & test refuses a loopback URL under the default host policy (SEC-FR-0
 test('Save & test refuses plain http unless the server admin allows it (SEC-FR-02)', async ({
   createDataSourceConfigPage,
   page,
-  selectors,
 }) => {
   const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
-  await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-  await configPage
-    .getByGrafanaSelector(selectors.components.Select.option)
-    .getByText('jsonplaceholder', { exact: true })
-    .click();
+  await pick(page, 'Follows manifest', 'jsonplaceholder');
   // A public host, so only the scheme rule applies; the request is refused before it is sent.
   await page.getByRole('textbox', { name: 'URL' }).fill('http://jsonplaceholder.typicode.com');
 

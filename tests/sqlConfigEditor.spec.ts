@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { pick } from './pickers';
 
 const APP_RESOURCES = '/api/plugins/yesoreyeram-entire-app/resources';
 const name = `e2e-sql-${Date.now()}`;
@@ -27,14 +28,9 @@ test.describe('sql connection settings (SQL-FR-02)', () => {
 
   // Each test saves once: Grafana reuses a connection's backend instance until its settings' updated
   // time (whole seconds) changes, so a second save within the same second can test the old settings.
-  test('shows the database fields and refuses a host with a port', async ({
-    createDataSourceConfigPage,
-    page,
-    selectors,
-  }) => {
+  test('shows the database fields and refuses a host with a port', async ({ createDataSourceConfigPage, page }) => {
     const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
-    await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-    await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText(name, { exact: true }).click();
+    await pick(page, 'Follows manifest', name);
 
     // HTTP sections give way to the database server, credentials and TLS.
     await expect(page.getByText('Database server', { exact: true })).toBeVisible();
@@ -53,11 +49,9 @@ test.describe('sql connection settings (SQL-FR-02)', () => {
   test('connects through the host policy on Save & test (SQL-FR-07, SQL-NFR-06)', async ({
     createDataSourceConfigPage,
     page,
-    selectors,
   }) => {
     const configPage = await createDataSourceConfigPage({ type: 'yesoreyeram-entire-datasource' });
-    await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-    await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText(name, { exact: true }).click();
+    await pick(page, 'Follows manifest', name);
 
     // sql connections limit statements and rows (SQL-NFR-02).
     await expect(page.getByText('Statement timeout', { exact: true })).toBeVisible();

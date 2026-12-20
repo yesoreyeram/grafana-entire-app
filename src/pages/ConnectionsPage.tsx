@@ -4,12 +4,12 @@ import {
   Alert,
   Badge,
   Button,
+  Combobox,
   EmptyState,
   Icon,
   Input,
   LinkButton,
   LoadingPlaceholder,
-  Select,
   Stack,
   TextLink,
 } from '@grafana/ui';
@@ -96,11 +96,13 @@ function ConnectionsPage() {
               <Input
                 width={40}
                 prefix={<Icon name="search" />}
+                aria-label="Search connections"
                 placeholder="Search connections"
                 value={search}
                 onChange={(e) => setSearch(e.currentTarget.value)}
               />
-              <Select
+              <Combobox
+                aria-label="Filter by manifest"
                 width={30}
                 isClearable
                 placeholder="All manifests"

@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { pick } from './pickers';
 
 const APP = '/a/yesoreyeram-entire-app';
 
@@ -37,6 +38,31 @@ test.describe('Connections page', () => {
     for (const name of ['PostgreSQL (dev)', 'MySQL (dev)', 'SQL Server (dev)', 'ClickHouse (dev)']) {
       await expect(page.getByRole('main').getByText(name, { exact: true })).toBeVisible();
     }
+  });
+
+  test('filters connections by manifest and clears the filter (UI-NFR-06)', async ({ page }) => {
+    await page.goto(`${APP}/connections`);
+    const table = page.getByRole('main').getByRole('table');
+    await pick(page, 'Filter by manifest', 'httpbin');
+    await expect(table.getByRole('row', { name: /httpbin \(basic auth\)/ })).toBeVisible();
+    await expect(table.getByRole('row', { name: /JSONPlaceholder/ })).toHaveCount(0);
+
+    await page.getByRole('main').getByRole('button', { name: 'Clear value' }).click();
+    await expect(table.getByRole('row', { name: /JSONPlaceholder/ })).toBeVisible();
+  });
+
+  test('new connection dialog picks a manifest (UI-NFR-06)', async ({ page }) => {
+    await page.goto(`${APP}/connections`);
+    await page.getByRole('main').getByRole('button', { name: 'New connection' }).first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button', { name: 'Create and configure' })).toBeDisabled();
+    await pick(page, 'Manifest', 'jsonplaceholder');
+    await expect(dialog.getByRole('textbox', { name: 'Connection name' })).toHaveAttribute(
+      'placeholder',
+      'jsonplaceholder (prod)'
+    );
+    await expect(dialog.getByRole('button', { name: 'Create and configure' })).toBeEnabled();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
   });
 });
 

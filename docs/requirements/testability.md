@@ -13,8 +13,8 @@
 
 ## Non-functional requirements
 
-| ID         | Requirement                                                                                   | Priority | Status                      |
-| ---------- | --------------------------------------------------------------------------------------------- | -------- | --------------------------- |
-| TST-NFR-01 | Go coverage ≥ 80 % for `pkg/`; frontend ≥ 70 % for `src/shared`.                              | P1       | Todo                        |
-| TST-NFR-02 | Dependencies are injected (clock, HTTP client, registry store) so units test without network. | P0       | Partial                     |
-| TST-NFR-03 | Lint clean: `golangci-lint`, ESLint with 0 warnings, Prettier, `tsc --noEmit`.                | P0       | Partial (8 ESLint warnings) |
+| ID         | Requirement                                                                                   | Priority | Status                                |
+| ---------- | --------------------------------------------------------------------------------------------- | -------- | ------------------------------------- |
+| TST-NFR-01 | Go coverage ≥ 80 % for `pkg/`; frontend ≥ 70 % for `src/shared`.                              | P1       | Todo                                  |
+| TST-NFR-02 | Dependencies are injected (clock, HTTP client, registry store) so units test without network. | P0       | Partial                               |
+| TST-NFR-03 | Lint clean: `golangci-lint`, ESLint with 0 warnings, Prettier, `tsc --noEmit`.                | P0       | Done (ESLint `--max-warnings=0`, #55) |

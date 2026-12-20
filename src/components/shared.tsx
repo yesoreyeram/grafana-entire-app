@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { dateTimeFormatTimeAgo, GrafanaTheme2 } from '@grafana/data';
-import { Badge, Button, Field, Input, Modal, Select, useStyles2 } from '@grafana/ui';
+import { Badge, Button, Combobox, Field, Input, Modal, useStyles2 } from '@grafana/ui';
 import { Manifest, SQL_DRIVER_LABELS, urlType } from '../shared/manifest';
 import { RegistryEntry } from '../shared/registry';
 
@@ -53,7 +53,8 @@ export function NewConnectionModal({
     <Modal title="New connection" isOpen={isOpen} onDismiss={onDismiss}>
       <p>A connection is a datasource that follows a manifest, with its own URL, credentials and permissions.</p>
       <Field label="Manifest">
-        <Select
+        <Combobox
+          id="new-connection-manifest"
           options={manifests.map((m) => ({ label: m, value: m }))}
           value={chosen ?? null}
           onChange={(o) => setManifest(o.value)}
@@ -62,6 +63,7 @@ export function NewConnectionModal({
       </Field>
       <Field label="Connection name">
         <Input
+          id="new-connection-name"
           value={name}
           placeholder={chosen ? `${chosen} (prod)` : 'My API (prod)'}
           onChange={(e) => setName(e.currentTarget.value)}

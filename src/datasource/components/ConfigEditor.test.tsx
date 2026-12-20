@@ -14,6 +14,7 @@ const manifest: Manifest = {
       { key: 'region', label: 'Region', default: 'eu', required: true },
       { key: 'key', label: 'Signing key', type: 'secret', required: true },
       { key: 'note', label: 'Note' },
+      { key: 'tier', label: 'Tier', type: 'select', options: ['free', 'pro'], default: 'free' },
     ],
   },
   queries: [{ id: 'items', request: { path: '/items' } }],
@@ -64,5 +65,20 @@ describe('ConfigEditor required connection fields (MAN-FR-03)', () => {
     renderEditor(settings({ tenant: 'acme' }, { 'config.key': true }));
     expect(await screen.findByDisplayValue('acme')).toBeInTheDocument();
     expect(screen.queryByText(/is required/)).not.toBeInTheDocument();
+  });
+});
+
+describe('ConfigEditor pickers (UI-NFR-06)', () => {
+  it('names the followed manifest in a labelled combobox', async () => {
+    renderEditor(settings({ tenant: 'acme' }));
+    expect(await screen.findByRole('combobox', { name: 'Follows manifest' })).toHaveValue('demo');
+  });
+
+  it('shows a select connection field as a labelled combobox with its saved value or default', async () => {
+    const { unmount } = renderEditor(settings({}));
+    expect(await screen.findByRole('combobox', { name: 'Tier' })).toHaveValue('free');
+    unmount();
+    renderEditor(settings({ tier: 'pro' }));
+    expect(await screen.findByRole('combobox', { name: 'Tier' })).toHaveValue('pro');
   });
 });

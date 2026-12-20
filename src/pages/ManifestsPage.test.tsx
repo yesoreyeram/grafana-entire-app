@@ -134,4 +134,17 @@ describe('ConnectionsPage (UI-FR-11)', () => {
     expect(within(httpRow).getByText('https://api.example.com')).toBeInTheDocument();
     expect(within(httpRow).getByText('Bearer token')).toBeInTheDocument();
   });
+
+  it('filters connections by manifest with a labelled combobox (UI-NFR-06)', () => {
+    state = { registry, connections: [{ uid: 'b', name: 'Items API', manifest: 'demo' }] };
+    grant();
+    render(
+      <MemoryRouter>
+        <ConnectionsPage />
+      </MemoryRouter>
+    );
+    const filter = screen.getByRole('combobox', { name: 'Filter by manifest' });
+    expect(filter).toHaveAttribute('placeholder', 'All manifests');
+    expect(screen.getByRole('textbox', { name: 'Search connections' })).toBeInTheDocument();
+  });
 });

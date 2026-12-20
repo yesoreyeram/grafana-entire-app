@@ -74,7 +74,7 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
           </div>
         )}
 
-        <Collapse label="Manifest cheat sheet" isOpen={help} onToggle={() => setHelp(!help)} collapsible>
+        <Collapse label="Manifest cheat sheet" isOpen={help} onToggle={() => setHelp(!help)}>
           <div className={s.muted}>
             <p>
               The editor suggests properties and values from the manifest schema (Ctrl+Space) and underlines what

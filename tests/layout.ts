@@ -1,5 +1,6 @@
 import { test, expect } from '@grafana/plugin-e2e';
 import type { Page } from '@playwright/test';
+import { pick } from './pickers';
 
 // Shared checks for UI-NFR-02: every page works in light and dark themes at 1280 px without
 // horizontal scroll. layout.light.spec.ts and layout.dark.spec.ts run them once per theme,
@@ -137,19 +138,14 @@ export function describeLayout(theme: Theme) {
       }
     });
 
-    test('new connection with a template URL and a required field', async ({
-      createDataSourceConfigPage,
-      page,
-      selectors,
-    }) => {
+    test('new connection with a template URL and a required field', async ({ createDataSourceConfigPage, page }) => {
       // A realistic name: the generated default is one 70-character word that stretches Grafana's
       // own page header, which is not this plugin's layout.
       const configPage = await createDataSourceConfigPage({
         type: 'yesoreyeram-entire-datasource',
         name: `Grafana stack ${theme} ${Date.now()}`,
       });
-      await page.getByRole('combobox', { name: 'Follows manifest' }).click();
-      await configPage.getByGrafanaSelector(selectors.components.Select.option).getByText('grafana-stack').click();
+      await pick(page, 'Follows manifest', 'grafana-stack');
       await expect(page.getByText('Stack slug is required')).toBeVisible();
       await expectFits(page, theme, 'new template-URL connection');
     });

@@ -117,6 +117,31 @@ describe('PreviewTab query summary', () => {
     expect(screen.getByText('GET /items')).toBeInTheDocument();
   });
 
+  it('labels every preview input, connection fields and params apart (UI-NFR-06)', () => {
+    const withInputs: Manifest = {
+      name: 'demo',
+      connection: {
+        fields: [{ key: 'region', label: 'Region', type: 'select', options: ['eu', 'us'], default: 'eu' }],
+      },
+      queries: [
+        {
+          id: 'items',
+          label: 'Items',
+          params: [
+            { key: 'region', label: 'Region filter', type: 'select', options: ['eu', 'us'] },
+            { key: 'tags', label: 'Tags', type: 'multiselect', options: ['a', 'b'] },
+          ],
+          request: { path: '/items' },
+        },
+      ],
+    };
+    render(<PreviewTab manifest={withInputs} />);
+    expect(screen.getByRole('combobox', { name: 'Query' })).toHaveValue('Items');
+    expect(screen.getByRole('combobox', { name: 'Region' })).toHaveValue('eu');
+    expect(screen.getByRole('combobox', { name: 'Region filter' })).toHaveValue('');
+    expect(screen.getByRole('combobox', { name: 'Tags' })).toBeInTheDocument();
+  });
+
   it('shows the statement of a sql query (SQL-FR-01)', () => {
     const sql: Manifest = {
       schemaVersion: 1,

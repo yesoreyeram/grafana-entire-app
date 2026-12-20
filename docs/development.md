@@ -9,18 +9,18 @@ mise tasks                         # list tasks
 mise run ci                        # lint, typecheck, unit tests, security, build
 ```
 
-| Task                       | What it runs                                                                        |
-| -------------------------- | ----------------------------------------------------------------------------------- |
-| `lint`                     | ESLint, Prettier check, `go vet`, golangci-lint (incl. gosec rules), `tsc --noEmit` |
-| `fix`                      | ESLint/Prettier/golangci-lint auto-fixes                                            |
-| `test`                     | Jest, `go test -race` with coverage                                                 |
-| `test:fuzz`                | Go fuzz targets (`FUZZTIME`, default 30s)                                           |
-| `test:e2e`                 | Playwright with `@grafana/plugin-e2e` against `GRAFANA_URL`                         |
-| `security`                 | `pnpm audit` (high+), gosec, govulncheck                                            |
-| `build`                    | webpack via `.config`, backend via SDK mage targets                                 |
-| `grafana` / `grafana:stop` | Local Grafana 13.4.0 without Docker on :3000 (admin/admin)                          |
-| `server`                   | Grafana with docker compose                                                         |
-| `screenshots`              | Regenerate `docs/screenshots/`                                                      |
+| Task                       | What it runs                                                                                               |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `lint`                     | ESLint (fails on any warning), Prettier check, `go vet`, golangci-lint (incl. gosec rules), `tsc --noEmit` |
+| `fix`                      | ESLint/Prettier/golangci-lint auto-fixes                                                                   |
+| `test`                     | Jest, `go test -race` with coverage                                                                        |
+| `test:fuzz`                | Go fuzz targets (`FUZZTIME`, default 30s)                                                                  |
+| `test:e2e`                 | Playwright with `@grafana/plugin-e2e` against `GRAFANA_URL`                                                |
+| `security`                 | `pnpm audit` (high+), gosec, govulncheck                                                                   |
+| `build`                    | webpack via `.config`, backend via SDK mage targets                                                        |
+| `grafana` / `grafana:stop` | Local Grafana 13.4.0 without Docker on :3000 (admin/admin)                                                 |
+| `server`                   | Grafana with docker compose                                                                                |
+| `screenshots`              | Regenerate `docs/screenshots/`                                                                             |
 
 Package manager: **pnpm** (`pnpm-lock.yaml`). Install scripts are disabled in `.npmrc`. Audit
 exceptions need a justification in [`docs/security/audit-exceptions.md`](security/audit-exceptions.md).

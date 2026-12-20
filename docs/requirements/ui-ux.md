@@ -24,12 +24,12 @@ The app must look and behave like the rest of Grafana: `@grafana/ui` components,
 
 ## Non-functional requirements
 
-| ID        | Requirement                                                                                                                                                | Priority | Status                                   |
-| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------------------- |
-| UI-NFR-01 | Use `@grafana/ui` first; custom components only where none exists, styled with theme tokens via `useStyles2`.                                              | P0       | Done                                     |
-| UI-NFR-02 | Works in light and dark themes and at 1280 px width and up without horizontal scroll.                                                                      | P0       | Done (#35)                               |
-| UI-NFR-03 | Accessible: labelled inputs, keyboard navigation, focus states; no axe violations of serious level.                                                        | P1       | Todo                                     |
-| UI-NFR-04 | All pages have `data-testid` hooks from a central selectors file for e2e tests.                                                                            | P1       | Todo                                     |
-| UI-NFR-05 | Screenshots of every page are regenerated with `scripts/screenshots.py` and shown in the PR.                                                               | P0       | Done                                     |
-| UI-NFR-06 | No deprecated `@grafana/ui` components: `Select`/`MultiSelect` are replaced by `Combobox`/`MultiCombobox`, and ESLint reports no `no-deprecated` warnings. | P1       | Partial (query editor #33, Test tab #53) |
-| UI-NFR-07 | Long values (connection and manifest names, URLs) wrap or truncate with the full value on hover, so data can't push a page or table wider than 1280 px.    | P1       | Todo                                     |
+| ID        | Requirement                                                                                                                                                | Priority | Status               |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- |
+| UI-NFR-01 | Use `@grafana/ui` first; custom components only where none exists, styled with theme tokens via `useStyles2`.                                              | P0       | Done                 |
+| UI-NFR-02 | Works in light and dark themes and at 1280 px width and up without horizontal scroll.                                                                      | P0       | Done (#35)           |
+| UI-NFR-03 | Accessible: labelled inputs, keyboard navigation, focus states; no axe violations of serious level.                                                        | P1       | Todo                 |
+| UI-NFR-04 | All pages have `data-testid` hooks from a central selectors file for e2e tests.                                                                            | P1       | Todo                 |
+| UI-NFR-05 | Screenshots of every page are regenerated with `scripts/screenshots.py` and shown in the PR.                                                               | P0       | Done                 |
+| UI-NFR-06 | No deprecated `@grafana/ui` components: `Select`/`MultiSelect` are replaced by `Combobox`/`MultiCombobox`, and ESLint reports no `no-deprecated` warnings. | P1       | Done (#33, #53, #55) |
+| UI-NFR-07 | Long values (connection and manifest names, URLs) wrap or truncate with the full value on hover, so data can't push a page or table wider than 1280 px.    | P1       | Todo                 |
