@@ -97,7 +97,14 @@ describe('ConnectionsTab (UI-FR-11)', () => {
 });
 
 describe('TestTab without connections (UI-FR-11)', () => {
-  const props = { name: 'demo', connections: [], draft: manifest, hasSavedDraft: false, dirty: false };
+  const props = {
+    name: 'demo',
+    connections: [],
+    draft: manifest,
+    hasSavedDraft: false,
+    canTestDrafts: false,
+    dirty: false,
+  };
 
   it('offers New connection to users who can create one', () => {
     render(<TestTab {...props} onNewConnection={jest.fn()} />);

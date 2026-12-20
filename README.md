@@ -39,6 +39,11 @@ server records that summary when it publishes, so it is the same whichever clien
 Leaving the editor with unsaved changes asks whether to save a draft, discard the changes or keep
 editing.
 
+A draft hasn't been through that review, so only users who can change manifests (org admins) can
+run it or read it through a connection. The backend refuses a draft query or `manifest?draft=true`
+from anyone else, and from alert and recording rules, with `403`; everyone else's Test tab runs the
+published manifest.
+
 The datasource backend reads the registry through the Grafana API with the managed service
 account Grafana creates for it (`iam` in `src/datasource/plugin.json`), and caches it for 30 s.
 

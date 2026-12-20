@@ -52,6 +52,23 @@ test.describe('Read-only users (UI-FR-11)', () => {
     expect((await res.json()).code).toBe('forbidden');
   });
 
+  test('connections refuse to run or serve unpublished drafts to them (SEC-FR-09)', async ({ page }) => {
+    const query = await page.request.post('/api/ds/query', {
+      data: {
+        from: 'now-1h',
+        to: 'now',
+        queries: [{ refId: 'A', datasource: { uid: 'jsonplaceholder' }, queryId: 'users', draft: true }],
+      },
+    });
+    const result = (await query.json()).results.A;
+    expect(result.status).toBe(403);
+    expect(result.error).toContain('unpublished drafts');
+
+    const resources = '/api/datasources/uid/jsonplaceholder/resources/manifest';
+    expect((await page.request.get(`${resources}?draft=true`)).status()).toBe(403);
+    expect((await page.request.get(resources)).status()).toBe(200);
+  });
+
   test('connections page has no New connection action', async ({ page }) => {
     await page.goto(`${APP}/connections`);
     await expect(page.getByRole('main').getByText('JSONPlaceholder', { exact: true })).toBeVisible();

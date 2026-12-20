@@ -332,6 +332,7 @@ function ManifestPage() {
               connections={used}
               draft={draft}
               hasSavedDraft={!!entry.draft}
+              canTestDrafts={canEditManifests}
               dirty={dirty}
               onSaveDraft={canEditManifests ? onSaveDraft : undefined}
               onNewConnection={newConnection}

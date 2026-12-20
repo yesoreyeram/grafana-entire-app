@@ -12,6 +12,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend/instancemgmt"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/resource/httpadapter"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/access"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/registry"
 )
@@ -109,7 +110,7 @@ type writeFunc func(ctx context.Context, name string, req writeRequest, user str
 func (rt *router) write(action string, fn writeFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := backend.UserFromContext(r.Context())
-		if !canEditRegistry(user) {
+		if !access.CanEditRegistry(user) {
 			respondError(w, r, http.StatusForbidden, errorBody{Code: "forbidden",
 				Message: "You need permission to change the Entire app's settings (plugins:write) to change manifests."})
 			return
@@ -156,15 +157,6 @@ func auditArgs(namespace, action, name, login string, change registry.Change) []
 		args = append(args, "orphanedConnections", strings.Join(uids, ","))
 	}
 	return args
-}
-
-// canEditRegistry is the server-side permission check (REG-NFR-04). The
-// plugin context carries the caller's org role, not their RBAC permissions;
-// Grafana grants plugins:write on apps to the Admin role by default, so only
-// org admins may write. Honoring custom roles that grant plugins:write is
-// REG-NFR-06.
-func canEditRegistry(user *backend.User) bool {
-	return user != nil && user.Role == "Admin"
 }
 
 // fail answers a write the registry refused. Conflicts and invalid requests

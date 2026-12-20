@@ -59,11 +59,26 @@ func newDS(t *testing.T, url string, jsonData map[string]any, secure map[string]
 	return ds
 }
 
+// registryEditor is the user the manifest editor's Test tab runs as: the
+// only role that may run drafts (SEC-FR-09).
+var registryEditor = &backend.User{Login: "admin", Role: "Admin"}
+
+// run runs one query as a registry editor.
 func run(t *testing.T, ds *Datasource, queryJSON string) backend.DataResponse {
 	t.Helper()
-	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{Queries: []backend.DataQuery{{
-		RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()},
-	}}})
+	return runAs(t, ds, registryEditor, nil, queryJSON)
+}
+
+// runAs runs one query as user, with the request headers Grafana sets.
+func runAs(t *testing.T, ds *Datasource, user *backend.User, headers map[string]string, queryJSON string) backend.DataResponse {
+	t.Helper()
+	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{
+		PluginContext: backend.PluginContext{User: user},
+		Headers:       headers,
+		Queries: []backend.DataQuery{{
+			RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

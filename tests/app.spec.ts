@@ -175,6 +175,23 @@ test.describe('Test tab request view (UI-FR-06)', () => {
   });
 });
 
+test.describe('Draft runs (SEC-FR-09)', () => {
+  test('org admins can run and read drafts through a connection', async ({ page }) => {
+    const query = await page.request.post('/api/ds/query', {
+      data: {
+        from: 'now-1h',
+        to: 'now',
+        queries: [{ refId: 'A', datasource: { uid: 'jsonplaceholder' }, queryId: 'users', draft: true }],
+      },
+    });
+    expect(query.ok()).toBeTruthy();
+    expect((await query.json()).results.A.error).toBeUndefined();
+
+    const manifest = await page.request.get('/api/datasources/uid/jsonplaceholder/resources/manifest?draft=true');
+    expect(manifest.status()).toBe(200);
+  });
+});
+
 test.describe('Registry writes through the app backend (REG-FR-08)', () => {
   const name = `e2e-draft-${Date.now()}`;
   const writes = `/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}`;

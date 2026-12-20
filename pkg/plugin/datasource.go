@@ -165,7 +165,8 @@ func (d *Datasource) Dispose() {
 type queryModel struct {
 	QueryID string         `json:"queryId"`
 	Params  map[string]any `json:"params"`
-	// Draft runs the manifest's unpublished draft (used by the manifest editor's Test tab).
+	// Draft runs the manifest's unpublished draft (used by the manifest editor's
+	// Test tab). Only registry editors may set it (SEC-FR-09).
 	Draft bool `json:"draft"`
 	// Inspect asks for the upstream's response headers and the start of its
 	// body (the Test tab's response details, OBS-FR-05). Every query a user
@@ -177,8 +178,9 @@ type queryModel struct {
 // arrive here, so they all go through the same backend path.
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	response := backend.NewQueryDataResponse()
+	drafts := queryDraftAccess(req)
 	for _, q := range req.Queries {
-		response.Responses[q.RefID] = d.safeQuery(ctx, q)
+		response.Responses[q.RefID] = d.safeQuery(ctx, q, drafts)
 	}
 	return response, nil
 }
@@ -186,7 +188,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 // safeQuery runs one query, turns a panic into an error for that query only,
 // so the other queries of the request keep their results (REL-NFR-01), and
 // logs (OBS-FR-01) and counts (OBS-FR-02) the outcome.
-func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res backend.DataResponse) {
+func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery, drafts draftAccess) (res backend.DataResponse) {
 	rec := &queryRecord{refID: q.RefID}
 	started := d.clock()
 	defer func() {
@@ -198,17 +200,20 @@ func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res ba
 		d.logQuery(ctx, rec, res, elapsed)
 		d.observer().observeQuery(rec, res, elapsed)
 	}()
-	return d.runCancellable(ctx, q, rec)
+	return d.runCancellable(ctx, q, rec, drafts)
 }
 
 // query runs one query, noting in rec what the log line reports as it
-// learns it.
-func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord) backend.DataResponse {
+// learns it. A draft runs only if drafts allows it (SEC-FR-09).
+func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord, drafts draftAccess) backend.DataResponse {
 	var qm queryModel
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
 		return userError(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
 	rec.queryID, rec.draft = qm.QueryID, qm.Draft
+	if qm.Draft && !drafts.allowed {
+		return draftRefused()
+	}
 	r, err := d.runnable(ctx, qm.Draft)
 	if err != nil {
 		return classifiedError(err, err.Error())
@@ -369,12 +374,18 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 }
 
 // callResource serves GET /manifest: the resolved manifest for the query
-// editor, so the browser reads the same version the backend runs.
+// editor, so the browser reads the same version the backend runs. With
+// ?draft=true it serves the unpublished draft, to registry editors only
+// (SEC-FR-09).
 func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	if req.Path != "manifest" {
 		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound, ErrorSource: backend.ErrorSourceDownstream})
 	}
-	r, err := d.manifest(ctx, req.URL == "manifest?draft=true")
+	draft := wantsDraft(req.URL)
+	if draft && !resourceDraftAccess(req).allowed {
+		return sender.Send(draftRefusedResource())
+	}
+	r, err := d.manifest(ctx, draft)
 	if err != nil {
 		src := sourceOf(err)
 		body, _ := json.Marshal(map[string]string{"message": err.Error()})
