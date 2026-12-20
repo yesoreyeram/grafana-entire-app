@@ -272,7 +272,7 @@ Provisioning uses `secureJsonData["services.<key>.connectionString"]`.
 - **Fixtures:** `pkg/sqlconn/testdata/connstr/<driver>.json` with cases
   `{input, want | error (exact), warnings, password}`, where `password` is the decoded credential, used by the table tests, the handler tests and the fuzz
   seed corpus. Each format of §4.1, each catalog key and each TLS row of §4.3 has a case.
-- **Round trip:** an internal, unredacted `format(fields, password)` (the password cut from the input at `passwordSpan` and decoded per its `encoding`) satisfies: parsing its output gives the same fields, warnings and password as parsing `x` (spans are compared by the text they point at, not their positions), and `format` is idempotent. The redacted user-facing format is tested for
+- **Round trip:** an internal, unredacted `format(fields, password)` (the password cut from the input at `passwordSpan` and decoded per its `encoding`) satisfies: parsing its output gives the same normalised fields and decoded password as parsing `x`, with no warnings (warnings describe the input, such as an upgraded `sslmode` or an ignored key, which `format` doesn't reproduce; they are checked by the fixtures instead) (spans are compared by the text they point at, not their positions), and `format` is idempotent. The redacted user-facing format is tested for
   `password=***`.
 - **Differential tests** against the drivers' parsers, as an oracle only, on the subset both accept
   (host, port, database, user must agree):
