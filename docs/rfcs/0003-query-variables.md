@@ -471,17 +471,27 @@ Combobox `width={40}`):
      is kept, never the resolved values. Because the digest is part of the key, runs in different
      contexts (another time range, another `$user`) keep separate summaries and never evict or
      overwrite each other's entry;
-   - the generation comes from one counter per channel, taken when the run **starts**. A completion
-     whose generation is lower than the one already published for its key is ignored, so a slower
-     older run can't overwrite a newer summary;
+   - the generation comes from one counter per channel, taken when the run **starts**. The channel
+     records, per key, the **latest started** generation, including runs that later fail, are cancelled
+     or are refused before sending. A completion whose generation is lower than that is ignored, so a
+     slower older run can't overwrite a newer summary even when the newer run was cancelled (start 1,
+     start 2, cancel 2, finish 1 publishes nothing);
    - **every run ends in exactly one state** for its key: **done** (option count and notices), **failed**
-     (the downstream error message exactly as the response carries it, which already follows §5.2 step
-     4, so no value or secret-bearing name), or **cancelled** (nothing published). While a run is in
+     (a fixed, value-free **error class** only: `refused`, `invalid-mapping`, `upstream`, `limit`,
+     `timeout`, `interpolation`, never the message text, because upstream and transport errors can
+     echo URLs or SQL with chained option values that connection-secret redaction doesn't remove; the
+     full error still reaches scenes unchanged), or **cancelled** (nothing published). While a run is in
      flight the editor shows "Running…" over the previous summary, which stays marked **stale**; a
      cancelled or superseded run leaves that stale summary in place; a failed run replaces it, so an
      error is never hidden behind an older success;
+   - **refusals before sending** (§5.4 item 6, §5.5: a missing reference, multi-value in mixed text, a
+     selection over the limit) take a generation and publish **failed** with class `interpolation` or
+     `limit`. When the context digest can't be computed (a missing reference), the key uses the fixed
+     context `unresolved`, and the editor, which hits the same missing reference, looks there, so an
+     earlier success never stays displayed as current;
    - the summary holds only the option count, the response's notices (counts and output names, never
-     values, §5.2) and the failure message, so the channel carries no option text, value or property;
+     values, §5.2) and the error class, so the channel carries no option text, value, property or
+     error message;
    - only the latest summary per key is kept, at most 20 keys (least recently used dropped), in memory;
      nothing is persisted;
    - the editor subscribes for its datasource and current query, recomputes the context digest from its
@@ -502,8 +512,9 @@ Combobox `width={40}`):
    ("The query returned no options", from the **Last run** summary of item 3, never from a `fields` run); a cancelled or superseded run keeps the previous summary, marked
    as stale; a failed run shows its error (item 3); **more than 1 000 options** shows "Selecting All or
    more than 1 000 values can't be passed to an Entire query param" (§5.5 selection limit).
-5. **Accessibility:** stable ids (`entire-var-query`, `entire-var-text`, `entire-var-value`,
-   `entire-var-properties`) matching `htmlFor`; `aria-live="polite"` for loading and errors; accessible
+5. **Accessibility:** per-editor ids built from a React `useId()` prefix (`${id}-query`,
+   `${id}-text`, `${id}-value`, `${id}-properties`), stable for the editor's life and unique when two
+   editors are mounted, matching `htmlFor`; tests select by role and label, not by id; `aria-live="polite"` for loading and errors; accessible
    names on buttons; keyboard-only flow; axe clean (UI-NFR-03); fits 1280 px (UI-NFR-07). Selectors join
    the central selectors file (UI-NFR-04). Editing a variable needs dashboard edit rights, so the app's
    read-only mode (UI-FR-11) doesn't apply.
@@ -666,6 +677,10 @@ step 4.
   - **Check fields**: works for a new variable; summary, notices and catalogue; editable output names
     with inline validation;
   - a superseded run is cancelled and marked stale (fake timers);
+  - **Last run** failure and order: start 1, start 2, cancel 2, finish 1 publishes nothing; a success
+    followed by an interpolation refusal shows the refusal; an upstream error that echoes a chained
+    value publishes only its class, and the channel holds no part of the message;
+  - two editors mounted at once have unique ids, and axe passes with both;
   - **Last run** context and order: identical stored queries run with a different time range or a
     different chained `$user` value produce different digests and separate entries, neither evicting the
     other, and an editor without a summary for its own context shows the other one as stale; two runs
@@ -810,3 +825,7 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 58  | Copilot (overview, 17:29Z)           | Selection limit: up to 10 000 options but 1 000 values per Entire param, so **All** or large selections fail late                               | Server budget kept (security); `applyTemplateVariables` refuses before sending with a named error, never cuts values; Last run notice above 1 000 options; docs recommend a custom all value; Jest tests (§5.5)                                                                                  |
 | 59  | Copilot (overview, 17:29Z)           | Multi-editor: "share no state" contradicted the shared channel; one entry per query let contexts evict each other                               | Check fields state per editor, Last run channel the only shared state (no values); context digest is part of the key; fallback to another context's summary shown stale; tabs share nothing (§5.4 item 3, §8)                                                                                    |
 | 60  | Copilot (overview, 17:29Z)           | Its one listed open issue: `readonly=2` inline `SETTINGS` overrides                                                                             | No change: the review ran on 3e2475e, which already fixes it (row 55); the thread is answered and left for the reviewer or owner to resolve                                                                                                                                                      |
+| 61  | Copilot                              | Cancelled newer runs let an older completion overwrite the summary                                                                              | Latest **started** generation per key, including cancelled and refused runs (§5.4 item 3)                                                                                                                                                                                                        |
+| 62  | Copilot (security)                   | Failed-run messages can echo chained option values into the shared channel                                                                      | Only a fixed, value-free error class is published; the full error still reaches scenes (§5.4 item 3)                                                                                                                                                                                             |
+| 63  | Copilot                              | Frontend refusals sent nothing, so an earlier success stayed displayed                                                                          | Refusals publish `failed` with a class; `unresolved` context when the digest can't be computed (§5.4 item 3)                                                                                                                                                                                     |
+| 64  | Copilot                              | Fixed DOM ids collide when two editors are mounted                                                                                              | `useId()` prefixes; two-editor axe test (§5.4 item 5)                                                                                                                                                                                                                                            |
