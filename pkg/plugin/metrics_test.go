@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,26 +37,26 @@ func metricsDS(t *testing.T, status int, body string) (*Datasource, *runtimeMetr
 	return ds, m, reg
 }
 
-// OBS-FR-02: every query is counted by manifest, query and status class, and
-// timed; HTTP answers are sized.
+// OBS-FR-02, REL-FR-01: every query is counted by manifest, query, status
+// class and error source, and timed; HTTP answers are sized.
 func TestQueryMetrics(t *testing.T) {
 	const body = `[{"id":1,"name":"a"}]`
 	tests := []struct {
 		name        string
 		query       string
 		upstream    int
-		wantLabels  []string // manifest, query, status_class of the one counted series
+		wantLabels  []string // manifest, query, status_class, error_source of the one counted series
 		wantSized   bool
 		wantCounted bool
 	}{
 		{name: "success", query: `{"queryId":"raw"}`, upstream: http.StatusOK,
-			wantLabels: []string{"demo", "raw", "2xx"}, wantSized: true, wantCounted: true},
+			wantLabels: []string{"demo", "raw", "2xx", "none"}, wantSized: true, wantCounted: true},
 		{name: "upstream failure", query: `{"queryId":"raw"}`, upstream: http.StatusInternalServerError,
-			wantLabels: []string{"demo", "raw", "5xx"}, wantSized: true, wantCounted: true},
+			wantLabels: []string{"demo", "raw", "5xx", "downstream"}, wantSized: true, wantCounted: true},
 		{name: "unknown query id is not a label", query: `{"queryId":"user-typed-` + "x" + `"}`, upstream: http.StatusOK,
-			wantLabels: []string{"demo", unknownLabel, "4xx"}, wantCounted: true},
+			wantLabels: []string{"demo", unknownLabel, "4xx", "downstream"}, wantCounted: true},
 		{name: "invalid query JSON", query: `{`, upstream: http.StatusOK,
-			wantLabels: []string{unknownLabel, unknownLabel, "4xx"}, wantCounted: true},
+			wantLabels: []string{unknownLabel, unknownLabel, "4xx", "downstream"}, wantCounted: true},
 		{name: "draft runs are not counted", query: `{"queryId":"raw","draft":true}`, upstream: http.StatusOK},
 	}
 	for _, tc := range tests {
@@ -86,7 +87,8 @@ func TestQueryMetrics(t *testing.T) {
 	}
 }
 
-// OBS-NFR-01: labels hold manifest and query ids and the status class only,
+// OBS-NFR-01: labels hold manifest and query ids, the status class and the
+// error source only,
 // never URLs, parameter values or connection identifiers.
 func TestQueryMetricLabelsAreBounded(t *testing.T) {
 	ds, _, reg := metricsDS(t, http.StatusOK, `[]`)
@@ -102,7 +104,7 @@ func TestQueryMetricLabelsAreBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := map[string]bool{"manifest": true, "query": true, "status_class": true}
+	allowed := map[string]bool{"manifest": true, "query": true, "status_class": true, "error_source": true}
 	for _, f := range families {
 		for _, metric := range f.GetMetric() {
 			for _, l := range metric.GetLabel() {
@@ -135,8 +137,31 @@ func TestStatusClass(t *testing.T) {
 func TestStatusClassOfPanickedQuery(t *testing.T) {
 	m, _ := newTestMetrics(t)
 	m.observeQuery(&queryRecord{manifest: "demo", queryID: "raw", knownQuery: true}, panicResponse(), time.Millisecond)
-	if got := testutil.ToFloat64(m.requests.WithLabelValues("demo", "raw", "5xx")); got != 1 {
-		t.Fatalf("a panicked query counts as 5xx, got %v", got)
+	if got := testutil.ToFloat64(m.requests.WithLabelValues("demo", "raw", "5xx", "plugin")); got != 1 {
+		t.Fatalf("a panicked query counts as a 5xx plugin error, got %v", got)
+	}
+}
+
+// REL-FR-01: the error_source label is "none" on success and the response's
+// source on failure; an unclassified failure counts as a plugin error, as
+// Grafana's error-source middleware counts it.
+func TestErrorSourceLabel(t *testing.T) {
+	tests := []struct {
+		name string
+		res  backend.DataResponse
+		want string
+	}{
+		{"success", backend.DataResponse{}, "none"},
+		{"downstream", userError(backend.StatusBadRequest, "bad"), "downstream"},
+		{"plugin", panicResponse(), "plugin"},
+		{"unclassified", backend.DataResponse{Error: errors.New("bug"), Status: backend.StatusInternal}, "plugin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := errorSourceLabel(tt.res); got != tt.want {
+				t.Fatalf("errorSourceLabel = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

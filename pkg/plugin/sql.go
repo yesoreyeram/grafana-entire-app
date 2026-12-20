@@ -82,11 +82,11 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	m := r.Manifest
 	v.manifest = m
 	if err := checkRequiredFields(m, v); err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		return userError(backend.StatusBadRequest, err.Error())
 	}
 	stmt, err := compileSQL(m.Driver, qt, v, q.Interval)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		return userError(backend.StatusBadRequest, err.Error())
 	}
 	meta := sqlMeta(origin{manifest: m.Name, revision: r.Revision, draft: draft}, stmt.SQL)
 	db, err := d.sqlDB(m)
@@ -99,7 +99,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	}
 	frame, err = shapeResult(frame, qt)
 	if err != nil {
-		return withMeta(backend.ErrDataResponseWithSource(backend.StatusBadRequest, backend.ErrorSourceDownstream, fmt.Sprintf("query %q: %v", qt.ID, err)), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, fmt.Sprintf("query %q: %v", qt.ID, err)), q.RefID, meta)
 	}
 	frame.Name = qt.ID
 	frame.RefID = q.RefID
@@ -194,7 +194,7 @@ func (d *Datasource) databaseFailure(err error) backend.DataResponse {
 	msg := d.redact(err.Error())
 	switch {
 	case netguard.IsBlocked(err):
-		return backend.ErrDataResponse(backend.StatusForbidden, msg)
+		return userError(backend.StatusForbidden, msg)
 	case sqlrun.IsTimeout(err):
 		return backend.ErrDataResponseWithSource(backend.StatusTimeout, backend.ErrorSourceDownstream, msg)
 	default:
@@ -208,7 +208,7 @@ func (d *Datasource) poolFailure(err error) backend.DataResponse {
 	if errors.Is(err, errConnectionClosed) {
 		return backend.ErrDataResponseWithSource(http.StatusServiceUnavailable, backend.ErrorSourcePlugin, err.Error())
 	}
-	return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
+	return userError(backend.StatusBadRequest, d.redact(err.Error()))
 }
 
 // sqlHealth backs Save & test for a sql connection (SQL-FR-07): it validates

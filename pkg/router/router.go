@@ -93,5 +93,5 @@ func (h *Handler) CallResource(ctx context.Context, req *backend.CallResourceReq
 	if c, ok := inst.(backend.CallResourceHandler); ok {
 		return c.CallResource(ctx, req, sender)
 	}
-	return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound})
+	return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound, ErrorSource: backend.ErrorSourceDownstream})
 }

@@ -110,19 +110,19 @@ func (rt *router) write(action string, fn writeFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user := backend.UserFromContext(r.Context())
 		if !canEditRegistry(user) {
-			respondError(w, http.StatusForbidden, errorBody{Code: "forbidden",
+			respondError(w, r, http.StatusForbidden, errorBody{Code: "forbidden",
 				Message: "You need permission to change the Entire app's settings (plugins:write) to change manifests."})
 			return
 		}
 		var req writeRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes)).Decode(&req); err != nil {
-			respondError(w, http.StatusBadRequest, errorBody{Code: "invalid", Message: "The request body is not valid JSON or is too large."})
+			respondError(w, r, http.StatusBadRequest, errorBody{Code: "invalid", Message: "The request body is not valid JSON or is too large."})
 			return
 		}
 		name := r.PathValue("name")
 		updated, err := fn(r.Context(), name, req, user.Login)
 		if err != nil {
-			rt.fail(w, action, name, user.Login, err)
+			rt.fail(w, r, action, name, user.Login, err)
 			return
 		}
 		rt.logger.Info("Registry write", auditArgs(backend.PluginConfigFromContext(r.Context()).Namespace, action, name, user.Login, updated.Change)...)
@@ -167,26 +167,43 @@ func canEditRegistry(user *backend.User) bool {
 	return user != nil && user.Role == "Admin"
 }
 
-func (rt *router) fail(w http.ResponseWriter, action, name, login string, err error) {
+// fail answers a write the registry refused. Conflicts and invalid requests
+// are the caller's (downstream); any other failure is the registry's own and
+// is logged here, without details in the answer.
+func (rt *router) fail(w http.ResponseWriter, r *http.Request, action, name, login string, err error) {
 	var conflict *registry.ConflictError
 	var inUse *registry.InUseError
 	var invalid *registry.InvalidError
 	switch {
 	case errors.As(err, &conflict):
-		respondError(w, http.StatusConflict, errorBody{Code: "conflict", Message: err.Error(), Exists: conflict.Exists})
+		respondError(w, r, http.StatusConflict, errorBody{Code: "conflict", Message: err.Error(), Exists: conflict.Exists})
 	case errors.As(err, &inUse):
-		respondError(w, http.StatusConflict, errorBody{Code: "in_use", Message: err.Error(), Connections: inUse.Connections})
+		respondError(w, r, http.StatusConflict, errorBody{Code: "in_use", Message: err.Error(), Connections: inUse.Connections})
 	case errors.As(err, &invalid):
-		respondError(w, http.StatusBadRequest, errorBody{Code: "invalid", Message: err.Error()})
+		respondError(w, r, http.StatusBadRequest, errorBody{Code: "invalid", Message: err.Error()})
 	default:
 		rt.logger.Error("Registry write failed", "action", action, "manifest", name, "user", login, "error", err.Error())
-		respondError(w, http.StatusBadGateway, errorBody{Code: "unavailable",
+		respondError(w, r, http.StatusBadGateway, errorBody{Code: "unavailable",
 			Message: "The registry could not be changed. Try again; the server log has details."})
 	}
 }
 
-func respondError(w http.ResponseWriter, status int, body errorBody) {
+// respondError answers with an error body. A 4xx answer is the caller's
+// mistake, so it is marked as a downstream error for Grafana's plugin
+// error-source metrics; a 5xx answer stays a plugin error (REL-FR-01).
+func respondError(w http.ResponseWriter, r *http.Request, status int, body errorBody) {
+	if status < http.StatusInternalServerError {
+		markDownstream(r.Context())
+	}
 	respond(w, status, body)
+}
+
+// markDownstream records a downstream error source on the request context.
+// The SDK's error-source middleware sets the context up before the handler
+// runs; without it (a handler called directly) there is nothing to record,
+// which is why the error is ignored.
+func markDownstream(ctx context.Context) {
+	_ = backend.WithDownstreamErrorSource(ctx)
 }
 
 func respond(w http.ResponseWriter, status int, body any) {

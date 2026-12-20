@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/grafana/grafana-plugin-sdk-go/experimental/status"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/registry"
 )
@@ -256,3 +257,40 @@ func TestBadRequests(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// REL-FR-01: refused writes are the caller's (downstream); a registry that
+// can't be changed is a plugin error.
+func TestWriteErrorSource(t *testing.T) {
+	tests := []struct {
+		name string
+		role string
+		body string
+		err  error
+		want backend.ErrorSource
+	}{
+		{"forbidden", "Viewer", `{"etag":"t1"}`, nil, backend.ErrorSourceDownstream},
+		{"malformed body", "Admin", `{not json`, nil, backend.ErrorSourceDownstream},
+		{"conflict", "Admin", `{"etag":"t1"}`, &registry.ConflictError{Manifest: "demo", Exists: true}, backend.ErrorSourceDownstream},
+		{"in use", "Admin", `{"etag":"t1"}`, &registry.InUseError{Manifest: "demo"}, backend.ErrorSourceDownstream},
+		{"invalid", "Admin", `{"etag":"t1"}`, &registry.InvalidError{Reason: "no queries"}, backend.ErrorSourceDownstream},
+		{"store down", "Admin", `{"etag":"t1"}`, errors.New("connection refused"), backend.ErrorSourcePlugin},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := status.InitSource(context.Background())
+			req := &backend.CallResourceRequest{
+				PluginContext: backend.PluginContext{User: &backend.User{Login: "alice", Role: tt.role}, AppInstanceSettings: &backend.AppInstanceSettings{}},
+				Method:        http.MethodPost,
+				Path:          "manifests/demo/delete",
+				URL:           "manifests/demo/delete",
+				Body:          []byte(tt.body),
+			}
+			if err := New(&fakeRegistry{err: tt.err}, &recordingLogger{}).CallResource(ctx, req, &sent{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := backend.ErrorSourceFromContext(ctx); got != tt.want {
+				t.Fatalf("error source = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

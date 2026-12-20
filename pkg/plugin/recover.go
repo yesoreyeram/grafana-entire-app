@@ -35,15 +35,16 @@ func panicResponse() backend.DataResponse {
 
 // panicHealthResult reports a panic in Save & test as a failed check.
 func panicHealthResult() *backend.CheckHealthResult {
-	return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: internalErrorMessage}
+	return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: internalErrorMessage, ErrorSource: backend.ErrorSourcePlugin}
 }
 
 // panicResourceResponse answers a resource call that panicked.
 func panicResourceResponse() *backend.CallResourceResponse {
 	body, _ := json.Marshal(map[string]string{"message": internalErrorMessage})
 	return &backend.CallResourceResponse{
-		Status:  http.StatusInternalServerError,
-		Headers: map[string][]string{"Content-Type": {"application/json"}},
-		Body:    body,
+		Status:      http.StatusInternalServerError,
+		Headers:     map[string][]string{"Content-Type": {"application/json"}},
+		Body:        body,
+		ErrorSource: backend.ErrorSourcePlugin,
 	}
 }

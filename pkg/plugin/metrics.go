@@ -33,8 +33,8 @@ type cacheObserver interface {
 }
 
 // runtimeMetrics implements queryObserver and cacheObserver with Prometheus
-// collectors. Labels are limited to the manifest name, the query id and the
-// status class: never URLs, parameter values or connection identifiers, so
+// collectors. Labels are limited to the manifest name, the query id, the
+// status class and the error source: never URLs, parameter values or connection identifiers, so
 // series stay bounded by what is published in the registry (OBS-NFR-01).
 type runtimeMetrics struct {
 	requests      *prometheus.CounterVec
@@ -51,8 +51,8 @@ func newRuntimeMetrics(reg prometheus.Registerer) *runtimeMetrics {
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: metricsNamespace,
 			Name:      "requests_total",
-			Help:      "Queries run by Entire connections, by manifest, query and status class.",
-		}, []string{"manifest", "query", "status_class"}),
+			Help:      "Queries run by Entire connections, by manifest, query, status class and error source (none, downstream or plugin).",
+		}, []string{"manifest", "query", "status_class", "error_source"}),
 		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: metricsNamespace,
 			Name:      "request_duration_seconds",
@@ -94,7 +94,7 @@ func (m *runtimeMetrics) observeQuery(rec *queryRecord, res backend.DataResponse
 		return
 	}
 	manifest, query := rec.labels()
-	m.requests.WithLabelValues(manifest, query, statusClass(statusOf(res))).Inc()
+	m.requests.WithLabelValues(manifest, query, statusClass(statusOf(res)), errorSourceLabel(res)).Inc()
 	m.duration.WithLabelValues(manifest, query).Observe(elapsed.Seconds())
 	if rec.upstream != nil && rec.upstream.Status != 0 {
 		m.responseBytes.WithLabelValues(manifest, query).Observe(float64(rec.upstream.Bytes))
@@ -126,6 +126,21 @@ func statusClass(status int) string {
 		return unknownLabel
 	}
 	return fmt.Sprintf("%dxx", status/100)
+}
+
+// errorSourceLabel is "none" for a query that succeeded, else the source of
+// its error (REL-FR-01): "downstream" or "plugin". The datasource classifies
+// every failure; one that slipped through counts as "plugin", as Grafana's
+// error-source middleware would count it.
+func errorSourceLabel(res backend.DataResponse) string {
+	switch {
+	case res.Error == nil:
+		return "none"
+	case res.ErrorSource == backend.ErrorSourceDownstream:
+		return string(backend.ErrorSourceDownstream)
+	default:
+		return string(backend.ErrorSourcePlugin)
+	}
 }
 
 // nopMetrics discards everything; it stands in when no collectors are set.

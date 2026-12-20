@@ -67,18 +67,25 @@ in `grafana.ini` to see successful queries.
 The backend exports Prometheus metrics through Grafana at
 `/api/plugins/yesoreyeram-entire-datasource/metrics` (admin only):
 
-| Metric                                         | Type      | Labels                              |
-| ---------------------------------------------- | --------- | ----------------------------------- |
-| `entire_requests_total`                        | counter   | `manifest`, `query`, `status_class` |
-| `entire_request_duration_seconds`              | histogram | `manifest`, `query`                 |
-| `entire_response_bytes` (HTTP response bodies) | histogram | `manifest`, `query`                 |
-| `entire_registry_cache_hits_total`             | counter   |                                     |
-| `entire_registry_cache_misses_total`           | counter   |                                     |
-| `entire_registry_cache_errors_total`           | counter   |                                     |
+| Metric                                         | Type      | Labels                                              |
+| ---------------------------------------------- | --------- | --------------------------------------------------- |
+| `entire_requests_total`                        | counter   | `manifest`, `query`, `status_class`, `error_source` |
+| `entire_request_duration_seconds`              | histogram | `manifest`, `query`                                 |
+| `entire_response_bytes` (HTTP response bodies) | histogram | `manifest`, `query`                                 |
+| `entire_registry_cache_hits_total`             | counter   |                                                     |
+| `entire_registry_cache_misses_total`           | counter   |                                                     |
+| `entire_registry_cache_errors_total`           | counter   |                                                     |
 
 Labels are bounded by the registry: a query id is used only when the manifest declares it (else
-`unknown`), `status_class` is `2xx` to `5xx`, and URLs, parameter values and connection ids are
-never labels. Draft runs from the Test tab are not counted.
+`unknown`), `status_class` is `2xx` to `5xx`, `error_source` is `none`, `downstream` or `plugin`,
+and URLs, parameter values and connection ids are never labels. Draft runs from the Test tab are
+not counted.
+
+Every failed query, Save & test and resource call names its error source, as Grafana's plugin SLOs
+expect: `plugin` when Entire itself failed (the registry can't be read, the connection was closed
+under the query, a panic) and `downstream` for everything else (the upstream API or database, the
+query, the manifest, the connection settings, the host policy, a cancelled or timed-out request).
+A registry outage answers 503 so it reads as worth retrying.
 
 Both service accounts need the `externalServiceAccounts` feature toggle and
 `auth.managed_service_accounts_enabled = true` (single-org only). `docker-compose.yaml` sets both.

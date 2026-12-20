@@ -127,8 +127,8 @@ func TestQueryLogLine(t *testing.T) {
 		{
 			name: "unknown query is a warning", query: `{"queryId":"nope"}`, upstream: http.StatusOK,
 			wantLevel: "warn", wantMsg: "Query failed", wantStatus: int(backend.StatusBadRequest),
-			wantFields: map[string]any{"queryId": "nope", "manifest": "demo"},
-			absent:     []string{"upstreamStatus", "errorSource"},
+			wantFields: map[string]any{"queryId": "nope", "manifest": "demo", "errorSource": "downstream"},
+			absent:     []string{"upstreamStatus", "error"},
 		},
 		{
 			name: "draft has no revision", query: `{"queryId":"raw","draft":true}`, upstream: http.StatusOK,

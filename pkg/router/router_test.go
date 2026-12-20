@@ -75,7 +75,7 @@ func TestInstancesWithoutAHandler(t *testing.T) {
 		t.Fatalf("health: %+v, %v", res, err)
 	}
 	var c captured
-	if err := h.CallResource(ctx, &backend.CallResourceRequest{PluginContext: appCtx}, &c); err != nil || c.resp.Status != http.StatusNotFound {
+	if err := h.CallResource(ctx, &backend.CallResourceRequest{PluginContext: appCtx}, &c); err != nil || c.resp.Status != http.StatusNotFound || c.resp.ErrorSource != backend.ErrorSourceDownstream {
 		t.Fatalf("resource: %+v, %v", c.resp, err)
 	}
 }

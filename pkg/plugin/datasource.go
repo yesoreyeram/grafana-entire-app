@@ -206,18 +206,18 @@ func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res ba
 func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord) backend.DataResponse {
 	var qm queryModel
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, "query JSON: "+err.Error())
+		return userError(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
 	rec.queryID, rec.draft = qm.QueryID, qm.Draft
 	r, err := d.runnable(ctx, qm.Draft)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		return classifiedError(err, err.Error())
 	}
 	m := r.Manifest
 	rec.manifest, rec.revision, rec.kind = m.Name, r.Revision, m.Kind
 	qt, ok := m.Query(qm.QueryID)
 	if !ok {
-		return backend.ErrDataResponse(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
+		return userError(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
 	}
 	rec.knownQuery = true
 	params := map[string]any{}
@@ -230,7 +230,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 		params[k] = v
 	}
 	if err := checkRequiredParams(qt, params); err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, err.Error())
+		return userError(backend.StatusBadRequest, err.Error())
 	}
 	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
 	if m.Kind == manifest.KindSQL {
@@ -239,7 +239,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 
 	req, err := buildRequest(ctx, m, qt.HTTPRequest(), v)
 	if err != nil {
-		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
+		return userError(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	creds := credentialsOf(m)
 	ex := exchange{request: summarizeRequest(req, creds, d.redact)}
@@ -252,14 +252,14 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	rec.upstream = &ex.response
 	meta := ex.meta(origin{manifest: m.Name, revision: r.Revision, draft: qm.Draft})
 	if netguard.IsBlocked(err) {
-		return withMeta(backend.ErrDataResponse(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
+		return withMeta(userError(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
 	}
 	if err != nil {
 		return withMeta(d.upstreamFailure(err), q.RefID, meta)
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
-		return withMeta(backend.ErrDataResponse(backend.StatusBadRequest, err.Error()), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, err.Error()), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
 	frame.SetMeta(meta)
@@ -345,10 +345,15 @@ func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResul
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil
 }
 
-// unhealthy reports a failed health check. Grafana expects health failures in the
-// result, not as an error; the message is redacted because it can echo upstream responses.
+// unhealthy reports a failed health check with its source (REL-FR-01).
+// Grafana expects health failures in the result, not as an error; the message
+// is redacted because it can echo upstream responses.
 func (d *Datasource) unhealthy(err error) (*backend.CheckHealthResult, error) {
-	return &backend.CheckHealthResult{Status: backend.HealthStatusError, Message: d.redact(err.Error())}, nil
+	return &backend.CheckHealthResult{
+		Status:      backend.HealthStatusError,
+		Message:     d.redact(err.Error()),
+		ErrorSource: sourceOf(err),
+	}, nil
 }
 
 // CallResource serves the datasource's resources; a panic answers 500 with a
@@ -367,12 +372,13 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 // editor, so the browser reads the same version the backend runs.
 func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	if req.Path != "manifest" {
-		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound})
+		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound, ErrorSource: backend.ErrorSourceDownstream})
 	}
 	r, err := d.manifest(ctx, req.URL == "manifest?draft=true")
 	if err != nil {
+		src := sourceOf(err)
 		body, _ := json.Marshal(map[string]string{"message": err.Error()})
-		return sender.Send(&backend.CallResourceResponse{Status: http.StatusBadRequest, Body: body})
+		return sender.Send(&backend.CallResourceResponse{Status: resourceStatus(src), Body: body, ErrorSource: src})
 	}
 	body, err := json.Marshal(r.Manifest)
 	if err != nil {
