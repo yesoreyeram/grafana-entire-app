@@ -251,18 +251,27 @@ interface EntireVariableQuery {
        - PostgreSQL (pgx), MySQL and SQL Server drivers decode one row at a time from the network
          buffer, so the driver holds about one row;
        - the ClickHouse driver (`clickhouse-go/v2`) reads whole result **blocks** and decodes every column
-         of a block before `Scan`, unmapped ones included. Variable queries therefore send the statement
-         settings `max_block_size=1024`, `max_result_rows` (the row limit), `max_result_bytes=8388608` and
-         `result_overflow_mode='break'`, beside the read-only settings ClickHouse statements already
-         carry. A user whose profile is `readonly=1` can't change settings, so a variable query on such a
-         connection is refused (400, "this ClickHouse user can't set the limits variable queries need")
-         rather than run without them.
+         of a block before `Scan`, unmapped ones included. Variable queries send the statement settings
+         `max_block_size=1024` and `preferred_block_size_bytes=1048576` (both **targets** the server
+         aims for, not hard caps), `max_result_rows` (the row limit + 1), `max_result_bytes=8388608` and
+         `result_overflow_mode='throw'`, beside the read-only settings ClickHouse statements already
+         carry. With `throw`, a result past either limit fails the query on the server (shown as "the
+         result is too large for a variable; select fewer columns or rows") instead of ending early
+         like `break`, so a partial option list is never reported as complete. The reader's own row
+         limit still detects ordinary truncation (step 7). A user whose profile is `readonly=1` can't
+         change settings, so a variable query on such a connection is refused (400, "this ClickHouse
+         user can't set the limits variable queries need") rather than run without them.
 
-     So peak memory is the 2 MiB kept, plus the row (or, for ClickHouse, the one block of at most 1 024
-     rows) being read. The **stated residual**: a driver reads a cell, or a ClickHouse block, completely
-     before the plugin can measure it. Its size is bounded by the database's limits (for example
-     PostgreSQL's 1 GB field limit, or ClickHouse's `max_result_bytes` checked per block), as for panel
-     queries today. Least-privilege database users and views remain the control; the docs say so.
+     So peak memory is the 2 MiB kept, plus the row being read (PostgreSQL, MySQL, SQL Server) or the
+     block being read (ClickHouse). The **stated residual**, with no hard bound the plugin can enforce:
+     a driver reads a cell, or a ClickHouse block, completely before the plugin can measure it. A
+     ClickHouse block normally stays near the 1 024-row and 1 MiB targets, and `max_result_bytes` is
+     checked after each block, so one block can exceed both. Its size is then bounded only by the
+     server (its `max_memory_usage` for the query, or PostgreSQL's 1 GB field limit), as for panel
+     queries today. Mitigations, stated in the docs: least-privilege database users and narrow views;
+     ClickHouse profiles with `max_memory_usage` set; selecting only the mapped columns in the query.
+     The Go tests show the `throw` failure and the setting values sent; the single-block residual is
+     documented, not claimed bounded.
 
      A result over the row limit is cut, with a notice.
 
@@ -549,8 +558,9 @@ step 4.
     duplicate SQL column names listed as ambiguous and refused as a mapping in both modes;
   - a connection with a one- or two-byte secret: every variable request refused, panel queries
     unaffected;
-  - ClickHouse: the statement settings sent with variable queries, a `readonly=1` profile refused, and
-    a wide result whose unmapped columns exceed the kept budget;
+  - ClickHouse: the statement settings sent with variable queries, a `readonly=1` profile refused, a
+    wide result whose unmapped columns exceed the kept budget, and a result past `max_result_bytes`
+    failing with the "too large" error rather than returning a partial list;
   - input limits, asserting peak work: an HTTP body at 4 MiB and one byte over; rows at the limit and
     one over, with the connection's limit lower and higher than 10 001; a 50-column SQL result keeping
     only the mapped columns; many near-limit cells reaching the 2 MiB kept budget; one 64 KiB + 1 cell;
@@ -713,3 +723,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 50  | Copilot                              | The output rules never capped emitted options at 10 000                                                                        | Explicit 10 000-option cap; the extra row only detects truncation (§5.2 step 7)                                                                                                                                     |
 | 51  | Copilot                              | The hint example used plain strings for properties                                                                             | Example uses `{source, name}` pairs (§5.3)                                                                                                                                                                          |
 | 52  | Copilot                              | The options run never reaches the editor's `data`, so zero-options, drop and truncation notices (§12.1) had no data path       | `variables.query()` taps the options run's response and publishes count and notices (no values) per datasource and query; editor's **Last run** summary; spike regression pins the path (§5.4 items 3–4, §8, §12.1) |
+| 53  | Copilot (high, design)               | `max_block_size` is a target, not a cap; `max_result_bytes` is checked per block; `break` hides truncation                     | `result_overflow_mode='throw'` (detectable failure), `preferred_block_size_bytes` target, row limit + 1; single-block residual stated with no claimed bound, and its mitigations (§5.2 step 2)                      |
