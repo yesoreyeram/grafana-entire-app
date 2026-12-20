@@ -125,10 +125,10 @@ block (`kind`, `driver`, `url`, `auth`, `connection`, `health`) **or** `services
       "kind": "http",
       "label": "Billing API",
       "url": { "type": "input", "placeholder": "https://billing.internal" },
-      "hosts": ["billing.internal", "*.billing.internal"],
+      "hosts": ["https://billing.internal", "https://*.billing.internal"],
       "auth": { "types": ["apiKey"], "apiKey": { "in": "header", "name": "X-Api-Key" } },
     },
-    "crm": { "kind": "sql", "driver": "postgres", "label": "CRM database", "hosts": ["crm-db.internal"] },
+    "crm": { "kind": "sql", "driver": "postgres", "label": "CRM database", "hosts": ["crm-db.internal:5432"] },
   },
   "flows": [
     { "from": "support", "to": "billing", "fields": ["customerId"], "reason": "Plan of each ticket's customer" },
@@ -211,13 +211,16 @@ Rules:
   `services` with an accessor `Service(key)`. A v1-shaped manifest (v1, or v2 without `services`)
   becomes `services.default`. Storage is never rewritten; the editor shows and saves the shape the
   author wrote. `Compare` (breaking changes) compares normalised views, so converting a v1 manifest to
-  `services` with its service under `default` reports no change.
+  `services` with its service under `default` reports no change to that service; the pins a conversion
+  adds are judged as in §5.7.
 - **Leaf queries** name their `service`; with one service it may be omitted. `request` requires an
   http service, `sql` a sql service. `internal: true` makes a leaf query **pipeline-only, enforced on the server**: a query that names an internal leaf directly is refused (403) for query users; only pipelines run it, and registry editors may run it from the Test tab (CMP-SEC-14). Hiding it in the query editor is a convenience, not the control.
 - **SQL leaf queries used in flows or combine ops declare `columns`** (name and type). They are the
   query's contract: the validator checks references against them statically, and the runtime refuses
   results whose columns don't match (SQL-FR-12 still refuses `frame` on sql queries; `columns` is
-  metadata, not a mapping).
+  metadata, not a mapping). HTTP leaf queries used as steps declare `frame.fields` for the same reason
+  (a step skipped for an empty driving set still has a schema); standalone http queries may still infer
+  fields.
 - **Pipeline queries** have `pipeline` and none of `service`, `request`, `sql`, `frame`. Steps refer to
   leaf queries of the same manifest. Pipelines can't call pipelines (v1), so the step graph is one
   level deep.
@@ -228,7 +231,7 @@ Rules:
   listener or scheme on a pinned host. Optional `networks` (CIDRs) constrain the addresses a pinned
   name may resolve to, checked at dial time after DNS, so a pinned name whose DNS answer points into a
   disallowed private range is refused. Both are enforced in addition to the admin's host policy
-  (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, a TLS client certificate and key, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
+  (SEC-FR-01). In a manifest with `services`, every service that **holds secrets** (an auth type other than `none`, a `secret` connection field, a TLS client certificate and key, or any sql service) or **receives a flow** must be **pinned**: a `static` URL or `hosts`. There is no opt-out. A `static` URL pins its own origin: every request and redirect hop of that service goes only there (or to its `hosts` origins, if it has both). sql services pin with `hosts`, since they have no URL. **Minimum pin scope**, checked by both validators and again by the runtime: no bare `*`; a wildcard is a whole leftmost label with at least one label below a public suffix (`*.billing.internal` and `*.example.com` are accepted, `*.com`, `*.co.uk` and `*.internal` are refused; public suffix list with its default rule); IP and CIDR entries in `hosts` are at most `/16` (IPv4) or `/48` (IPv6), so `0.0.0.0/0` and `::/0` are refused. `networks` only narrows, so it has no minimum. Only services without secrets and without inbound flows may stay unpinned (§6.2 T3–T4, §6.5). v1-shaped manifests keep today's behaviour.
 
 ### 5.2 Connection settings
 
@@ -253,7 +256,9 @@ Rules:
 ```
 
 - **Lookup rule:** a service reads `jsonData.services[key]` and `secureJsonData["services.<key>.*"]`;
-  for key `default` only, it falls back to today's flat keys. Existing connections need no migration.
+  for key `default` only, it falls back to today's flat keys and to the connection's top-level URL
+  (`DataSourceInstanceSettings.URL`, where input-mode endpoints live today). Existing connections need
+  no migration.
 - **Per-service clients:** each http service gets its own `http.Client` built from **its own**
   namespaced TLS settings (CA, client certificate and key, server name); each sql service its own
   pool. The SDK's `HTTPClientOptions` reads only flat keys, so it is used for the `default` service
@@ -263,34 +268,53 @@ Rules:
   sql services dial directly through the host-policy dialer, as today (SQL over PDC is a follow-up with
   its own tunnel design and tests). Through PDC, the proxy resolves names, so only the hostname check
   (§6.5 step 2) can run: a pinned http service on a PDC connection must pin by **hostname** (exact or
-  wildcard); `hosts` entries that are IP addresses or CIDRs can't be enforced there, so Save & test and
-  every query **fail closed** for that service ("CIDR pins can't be enforced through the secure socks
-  proxy; pin by host name"). The same rule applies to an admin-configured `HTTPS_PROXY`. The editor
-  says which services PDC applies to.
+  wildcard) **without `networks`**; IP or CIDR entries in `hosts`, and any `networks`, can't be enforced
+  there, so Save & test and every query **fail closed** for that service ("address pins can't be enforced
+  through a proxy; pin by host name"). The same rule applies to every proxy an admin configures
+  (`HTTPS_PROXY`, `HTTP_PROXY`). The editor says which services PDC applies to.
 - **Pools:** with more than two sql services, each pool defaults to `maxOpenConns: 2` to bound
   connections per database across replicas.
 - **Orphaned secrets:** secrets under service keys that the manifest doesn't declare are ignored by
   the runtime and listed in the config editor with a "Remove" action.
 - **Service keys are never reused:** the registry keeps, per manifest, a durable list of **retired
-  service keys** (never evicted with history). Publishing a manifest that re-adds a retired key, or
-  changes the kind or driver of an existing key, is **refused**: the author picks a new key. So a stored
-  secret is only ever read by the service it was entered for (CMP-SEC-09).
+  service keys**, never evicted with history and kept as a **tombstone** when the manifest is deleted
+  (forced deletes included), so recreating the name inherits it. A manifest or **draft** that re-adds a
+  retired key, or changes the kind or driver of an existing key, is **refused** when it is saved,
+  published and resolved at runtime (so also when written straight into app settings): the author picks
+  a new key.
+- **Credentials are bound to their service in the connection.** The registry lists above live in app
+  settings that registry editors can write directly, so they are defence in depth, not the control. Next
+  to each service's secrets the connection stores a **binding**: manifest name, service key, kind,
+  driver and approved destination (§6.5). Only a connection editor writes it, when saving that service's
+  secrets or confirming it; saving other settings keeps it. The runtime sends a service's credentials only
+  when the resolved service, published or draft, matches its binding, and otherwise refuses ("reconfigure
+  Billing API on this connection"). Switching a connection to another manifest, re-adding a removed key,
+  recreating a deleted manifest or re-kinding a key therefore never hands a stored secret to a service
+  its owner didn't approve (CMP-SEC-09, CMP-SEC-13).
 
 ### 5.3 Pipeline steps
 
-- A step is `{ id, query, params, each?, maxCalls?, onError?, onErrorInAlerts?, onTruncate?, timeout? }`. `params` are templates over the
+- A step is `{ id, query, params, each?, maxCalls?, maxValues?, onError?, onErrorInAlerts?, onTruncate?, timeout? }`. `params` are templates over the
   pipeline's params, the **step's own service's** connection fields, the time range, and step outputs:
   - `${steps.<id>.distinct.<field>}`: the distinct non-null values of a field, as a multi-value, at
     most `maxValues` (default 100, hard limit 1 000); more fails the step with a budget error.
   - `${steps.<id>.first.<field>}`: the first row's value. The validator warns unless the source step's
     query sorts its result (SQL `ORDER BY`, or an API documented as ordered).
 - **Empty driving input:** when a referenced `distinct` set is empty, a `first` source has zero rows or a null value, or an `each` set is empty, the dependent step **does not run** and yields zero rows with the declared schema (no `?id=` request, and no omitted filter, that an API or database might read as "all"). Tests cover http and sql steps.
-- **Fan-out (phase 3):** `each: "<step>.<field>"` runs the step once per distinct value, at most
-  `maxCalls` (default 20, never more than what remains of the pipeline's calls budget), 4 at a time, and adds the driving value as a column. The
-  editor recommends batching through a multi-value param whenever the API allows it.
+- **Fan-out (phase 3):** `each: "<step>.<field>"` runs the step once per distinct value of that field.
+  In the step's `params`, `${each}` is the current value, typed as the field; a step with `each` must
+  use it, and it is valid nowhere else. UC-3: `{ "id": "s", "query": "status", "each": "d.id", "params":
+{ "id": "${each}" } }` over a leaf query with `"request": { "path": "/status/${id}" }`. At most
+  `maxCalls` calls (default 20, never more than what remains of the pipeline's calls budget): a larger
+  driving set fails the step with `budget=calls` **before any call**, never by dropping values. 4 at a
+  time; the driving value is added as a column. The editor recommends batching through a multi-value
+  param whenever the API allows it.
 - **Data only:** step outputs reach SQL only as bound parameters (never identifiers), and HTTP only as
   encoded path segments, query values or JSON body values. They never change scheme, host or port, never
-  fill auth positions, and are refused in headers when they contain control characters.
+  fill auth positions, and are refused in headers when they contain control characters. A value that
+  contains any service's secret or derived form (the redaction set, T11) is never passed on: the
+  pipeline fails ("a value from step t contains a credential", 400, downstream), so an upstream that
+  echoes its credential into a flow field can't hand it to another service.
 - **Draft runs** apply to every step: a draft pipeline runs draft leaf queries.
 - **Leaf results in pipelines** must be exactly one table-shaped frame; `format: time_series` leaf
   queries are refused as steps (only the final `timeseries` op produces wide series).
@@ -318,17 +342,17 @@ first op's `left`, or the first step). Without `combine` a pipeline returns its 
 
 **Semantics** (each row of these tables is a golden test):
 
-| Topic           | Rule                                                                                                                                                                                                                                                                                                                                                                                |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Key cast        | Each key pair declares `cast`: `string`, `number` or `time`. HTTP fields are often strings and SQL columns int64, so the cast is explicit, never guessed.                                                                                                                                                                                                                           |
-| `string` cast   | Numbers format as shortest decimal (`123`, `1.5`); times as RFC 3339 UTC with ms; booleans `true`/`false`; comparison exact, `caseInsensitive: true` folds Unicode case.                                                                                                                                                                                                            |
-| `number` cast   | int64 compared exactly; float64 compared by value; int64 beyond ±2^53 compared as int64 when both sides are int64, else refused (precision); NaN never matches; strings parse or the row fails the cast (error, with the count of failing rows).                                                                                                                                    |
-| `time` cast     | Normalised to UTC, truncated to milliseconds.                                                                                                                                                                                                                                                                                                                                       |
-| Nulls           | Null keys never match (SQL semantics).                                                                                                                                                                                                                                                                                                                                              |
-| Name collisions | Non-key fields that exist on both sides are renamed to `<step>.<field>` deterministically; the key column appears once; `select` refers to the renamed names. If any output names are still duplicated (for example a left field already called `p.name`), the op fails with an error naming them (validation when the fields are declared, else at runtime); golden case included. |
-| Union types     | Widening: int64 + float64 → float64 only when every int64 value is within ±2^53; otherwise an error naming the column (no silent precision loss, golden case `9007199254740993`); any type + null → nullable; string with number, time or bool → error naming the column and steps. Missing columns become null.                                                                    |
-| Order           | Output order is the left input's order, then right rows in input order (stable). Determinism: identical step results give byte-identical frames regardless of which step finished first.                                                                                                                                                                                            |
-| Frame meta      | `executedQueryString` is the redacted plan (≤ 4 KiB); `custom.steps[]` per step: id, service, outcome, rows, durationMs, calls; notices concatenated (≤ 20).                                                                                                                                                                                                                        |
+| Topic           | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Key cast        | Each key pair declares `cast`: `string`, `number` or `time`. HTTP fields are often strings and SQL columns int64, so the cast is explicit, never guessed.                                                                                                                                                                                                                                                                                                                                                               |
+| `string` cast   | Numbers format as shortest decimal (`123`, `1.5`); times as RFC 3339 UTC with ms; booleans `true`/`false`; comparison exact, `caseInsensitive: true` folds Unicode case.                                                                                                                                                                                                                                                                                                                                                |
+| `number` cast   | int64 compared exactly; float64 compared by value; int64 beyond ±2^53 compared as int64 when both sides are int64, else refused (precision); NaN never matches; strings parse or the row fails the cast (error, with the count of failing rows). HTTP step results and flow values are decoded precision-preserving (`json.Number`), so a large integer from an API stays exact; a number that can't be held exactly is refused, never rounded (golden HTTP → SQL case `9007199254740993`).                             |
+| `time` cast     | Normalised to UTC, truncated to milliseconds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Nulls           | Null keys never match (SQL semantics).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Name collisions | Names in the running result never change. A non-key field of the right step whose name already exists in the running result is renamed to `<right step id>.<field>`; the key column appears once, under the left name. Names are computed statically from declared fields, so validation knows what `select` may use. If any output names are still duplicated (for example the running result already has `p.plan`), the op fails with an error naming them; golden cases for chained lookups and pre-prefixed fields. |
+| Union types     | Widening: int64 + float64 → float64 only when every int64 value is within ±2^53; otherwise an error naming the column (no silent precision loss, golden case `9007199254740993`); any type + null → nullable; string with number, time or bool → error naming the column and steps. Missing columns become null.                                                                                                                                                                                                        |
+| Order           | Output order is the left input's order, then right rows in input order (stable). Determinism: identical step results give byte-identical frames regardless of which step finished first.                                                                                                                                                                                                                                                                                                                                |
+| Frame meta      | `executedQueryString` is the redacted plan (≤ 4 KiB); `custom.steps[]` per step: id, service, outcome, rows, durationMs, calls; notices concatenated (≤ 20).                                                                                                                                                                                                                                                                                                                                                            |
 
 ### 5.5 Execution model
 
@@ -348,7 +372,13 @@ QueryData ─▶ resolve manifest (registry cache) ─▶ plan: validate params,
 - **Flow enforcement at runtime:** the planner refuses any step whose references aren't covered by a
   declared flow, even if the manifest reached the registry without the app's validation (the
   registry lives in app settings, which `plugins:write` holders can write directly).
-- **Budgets** per pipeline query (defaults; a connection can lower them):
+- **Budgets** per pipeline query. A step sets `maxCalls` and `maxValues`; a pipeline sets `"budgets":
+{ "calls", "values", "upstreamMiB", "stepRows", "opRows", "memoryMiB" }`; a connection sets the same
+  keys in `jsonData.pipelineBudgets`. All are positive integers, optional (unset means the default) and
+  can only lower: the effective value is the minimum of the hard limit, the connection, the pipeline and
+  the step. A value above the hard limit is a validation error (manifest) or a Save & test error
+  (connection). Steps and concurrency are fixed; time is set by step `timeout` only. Rows per step are
+  also capped by the connection's row limit, which is the `limit` op's default.
 
 | Budget                                                                        | Default                                   | Hard limit                              |
 | ----------------------------------------------------------------------------- | ----------------------------------------- | --------------------------------------- |
@@ -376,7 +406,7 @@ the per-connection limiter (SCL-FR-03), so many pipelines can't multiply load.
 - **Retries (when HTTP-NFR-04 lands):** count against `calls` and the deadline; at most 10 % of a
   pipeline's calls may be retries; fan-out calls retry only on 429/503 with `Retry-After`.
 - **Error source and status (REL-FR-01):** `plugin` if any non-skipped step or the engine failed with
-  a plugin error, else `downstream`. Status, mutually exclusive and tested one by one: caller cancel → 499; plugin error → 503; `budget=time` → 504 (downstream); every other budget (`steps`, `calls`, `values`, `bytes`, `rows`, `join_rows`, `memory`) → 400 (downstream), the message naming the budget; data shape (cast failure, duplicate lookup key, union type clash, duplicate output names) → 400 (downstream). The message names the first **failed** (not aborted) step in plan order and lists the other failed and aborted steps by id. With fail-fast cancellation, which independent steps fail can depend on timing; the rule makes the message deterministic for a given set of failures, and tests cover both completion orders.
+  a plugin error, else `downstream`. Status, mutually exclusive and tested one by one: caller cancel → 499; plugin error → 503; `budget=time` → 504 (downstream); every other budget (`steps`, `calls`, `values`, `bytes`, `rows`, `join_rows`, `memory`) → 400 (downstream), the message naming the budget; data shape (cast failure, duplicate lookup key, union type clash, duplicate output names) → 400 (downstream); any other failure → the status and error source the first failed step's leaf query returns on its own today (an upstream HTTP or database error, a host-policy or pin refusal, 403). The message names the first **failed** (not aborted) step in plan order and lists the other failed and aborted steps by id. With fail-fast cancellation, which independent steps fail can depend on timing; the rule makes the message deterministic for a given set of failures, and tests cover both completion orders.
 - **No caching** beyond today's registry cache; per-step caching is SCL-FR-04.
 
 ### 5.6 Validation
@@ -385,26 +415,42 @@ Both validators, identical messages, every error with its JSON pointer (MAN-FR-1
 
 - shape: v1 block xor `services`; keys, count, reserved `default`; per-service kind rules reused;
 - queries: at most one of `request`, `sql`, `pipeline`; an http query without any of them keeps today's meaning (GET of the base URL, `HTTPRequest()`), a sql query needs `sql`; `service` exists and matches the kind;
-  sql leaf queries used by pipelines declare `columns`;
+  leaf queries used as steps declare their schema (`columns` for sql, `frame.fields` for http);
 - pipelines: unique step ids; steps refer to leaf queries; references only to earlier steps (acyclic);
   each `${steps.x.*}` and `each` names a step and a field its query declares (`frame.fields` or
   `columns`); required params of each step's query are provided; combine ops refer to known steps and
   fields; budgets within hard limits; `timeseries` only last;
 - flows: every cross-service reference (`distinct`, `first`, `each`) is covered by a flow whose
-  `fields` include the field; every service that holds secrets or receives a flow is pinned (`static` URL or `hosts`);
+  `fields` include the field; every service that holds secrets or receives a flow is pinned (`static` URL or `hosts`), within the minimum pin scope (§5.1);
 - warnings (shown, not blocking): `skip` steps, `first` without ordering.
 
 ### 5.7 Breaking changes (REG-FR-04)
 
-Refused: re-adding a retired service key, or changing a key's kind or driver (§5.2). Breaking: removing a service; adding a
-required connection field to a service; removing or changing a leaf query used as a step; removing,
-renaming or retyping a pipeline's output field; narrowing a service's `hosts`.
+Refused: re-adding a retired service key, or changing a key's kind or driver (§5.2).
 
-Not breaking, but listed in the publish dialog: **adding a service** (queries that use it fail on
-connections without its settings, with "configure Billing API on this connection"); adding or
-widening a flow (shown under **Data flow changes**, highlighted); changing the SQL or `frame` of a
-query that is the source of a flow (also under Data flow changes, because an alias can change what a
-flow carries).
+Breaking: removing a service; adding a required connection field to a service; making a public leaf
+query `internal` (panels and rules that call it get 403, CMP-SEC-14); removing a leaf query used as a
+step, or changing its **contract** (adding a required param, removing or retyping a param a step
+passes, removing or retyping a declared field or column a pipeline uses); removing, renaming or
+retyping a pipeline's output field; a **credential destination change** (a changed static URL, URL mode
+or URL template, or widened `hosts` or `networks`), shown highlighted with the connections that must
+confirm before their credentials are sent again (CMP-SEC-13). Converting a manifest whose connections
+hold secrets is one: each such connection confirms once (§6.5). Changing only a leaf's implementation (request path or query, SQL
+text, frame paths) is not breaking.
+
+**Narrowing a destination** (removing `hosts` entries, adding `networks`, or adding the first pin, as
+Convert to multi-service does): `Compare`, which sees manifests only (Go and TS fixtures), reports it as
+narrowing; the server's publish check then looks up the manifest's connections (as REG-FR-06 does) and
+marks it **breaking** when any connection's endpoint falls outside, naming those connections, and
+otherwise lists it.
+
+Not breaking, but listed in the publish dialog and the audit record (§6.3):
+
+- **Services** (phase 1): added services (queries that use them fail on connections without their
+  settings, with "configure Billing API on this connection") and the hosts reached.
+- **Data flow changes** (phase 2), highlighted: added or widened flows, and any change to a flow
+  source: its leaf query (`request`, `sql`, `frame`, `columns`, `params`) or the steps that feed the
+  flow (which query, which params), because an alias, a path or a param can change what a flow carries.
 
 ### 5.8 Feature flag
 
@@ -415,7 +461,10 @@ what is published, so turning the flag off never breaks a published manifest. Re
 **Emergency disable.** Because the flag is publish-only, a faulty published pipeline is stopped with a
 separate runtime switch: the app setting `disabledQueries` lists `manifest/query` pairs (or a whole
 manifest) that the backend refuses to run, with "disabled by an administrator" (503, plugin), within the
-registry's 30 s refresh. Alert rules on a disabled query go to their **error** state, never to no data,
+registry's 30 s refresh. The list has its own freshness limit, separate from the registry's 10-minute
+stale copy (REG-NFR-03): when it hasn't been read for 60 s, queries of manifests with `services` fail
+closed ("can't confirm this query is enabled", 503, plugin); v1-shaped manifests keep today's stale
+behaviour (§14, question 6). Alert rules on a disabled query go to their **error** state, never to no data,
 so nothing resolves silently. Rolling back is restoring the previous revision (REG-FR-05), which also
 re-triggers destination confirmation if it changes a destination.
 
@@ -447,8 +496,8 @@ user, never from alerting.
 | T9  | **Upstream amplification**, worst unattended in alert rules evaluated every interval.                                                | Calls budget, concurrency, cancellation, retry budget; `entire_pipeline_calls_total`; per-connection calls-per-minute budget for fan-out (CMP-FR-14, P1).                                                                                                                                       | CMP-SEC-06, CMP-FR-14  |
 | T10 | **Wider blast radius**: query access to one connection reads several systems.                                                        | Explicit trade-off: one connection = one permission unit. The config editor lists every host the connection reaches; docs say so. Separate permissions need separate connections (or §10.2 later).                                                                                              | CMP-SEC-07             |
 | T11 | **Leaks across services** in errors, inspector and logs.                                                                             | One redaction set built from every service's secrets **and their derived forms** (base64 basic-auth value, tokens); per-step summaries redacted as today; a test puts service A's secret into service B's error.                                                                                | CMP-SEC-02             |
-| T12 | **A flow carries other data than its name says** (`SELECT password_hash AS "customerId"`).                                           | Changes to the SQL, `frame` or `columns` of any flow source are listed under Data flow changes in the publish review and the audit record.                                                                                                                                                      | CMP-SEC-01             |
-| T13 | **Orphaned or resurrected secrets**.                                                                                                 | Secrets of undeclared services are ignored; re-adding a removed key, or changing a key's kind or driver, is breaking and requires the secrets again.                                                                                                                                            | CMP-SEC-09             |
+| T12 | **A flow carries other data than its name says** (`SELECT password_hash AS "customerId"`).                                           | Any change to a flow source (its `request`, `sql`, `frame`, `columns` or `params`, or the steps feeding the flow) is listed under Data flow changes in the publish review and the audit record (§5.7).                                                                                          | CMP-SEC-01             |
+| T13 | **Orphaned or resurrected secrets**.                                                                                                 | Secrets of undeclared services are ignored; re-adding a retired key, or changing a key's kind or driver, is refused (tombstones survive deletion); the connection's per-service binding keeps a stored secret from any service it wasn't entered for (§5.2).                                    | CMP-SEC-09             |
 | T14 | **Fail-open alerts**: a skipped enrichment step makes a condition false.                                                             | `skip` becomes `fail` in alert evaluation unless the step opts in (§5.3); partial results are marked and counted.                                                                                                                                                                               | CMP-REL-03             |
 | T15 | **Recording rules copy joined data** into a TSDB with other access rules.                                                            | Documented: a recording rule over a pipeline query is a data sink; the docs ask authors to consider it.                                                                                                                                                                                         | CMP-SEC-07             |
 | T16 | **Unreviewed drafts** (§6.1).                                                                                                        | SEC-FR-09.                                                                                                                                                                                                                                                                                      | CMP-SEC-08             |
@@ -459,8 +508,9 @@ user, never from alerting.
   `each`) requires a flow `A → B` listing each referenced field. Flows inside one service need none.
 - The Preview tab lists flows as a table; the publish dialog lists new or widened flows, and changes to
   flow sources, in a warning `Alert` titled **Data flow changes**.
-- The audit line of a publish (AUD-FR-04) records `servicesAdded`, `servicesRemoved`, `flowsAdded`,
-  `flowsWidened`, `flowsRemoved` and `hostsReached` as structured fields.
+- The audit line of a publish (AUD-FR-04) records `servicesAdded`, `servicesRemoved`, `hostsReached`
+  and `destinationsChanged` (phase 1), and `flowsAdded`, `flowsWidened`, `flowsRemoved` and
+  `flowSourcesChanged` (phase 2) as structured fields.
 
 ### 6.4 Least privilege
 
@@ -496,8 +546,8 @@ Nothing relies on `PluginContext.User` during alert evaluation.
    (SQL-NFR-06), including SQL Server and Azure gateway redirects.
 4. **Redirects:** at most 3; each hop is a new request and goes through steps 2–3 again; https can't
    downgrade to http; a redirect to another origin drops auth headers and any header carrying a
-   secret, and is refused if its URL carries a secret (SEC-FR-07, AUTH-NFR-02). Every hop is also checked against the service's pin, and a request that carries **flow values** never follows a redirect to another origin (a 307/308 would replay its body there), even to a host the pin allows.
-5. **Through a proxy** (an admin's `HTTPS_PROXY`, or PDC for http services), the proxy resolves the name, so only step 2 applies. A service whose pin needs address checks (IP or CIDR entries) fails closed behind a proxy (§5.2); hostname pins are enforced.
+   secret, and is refused if its URL carries a secret (SEC-FR-07, AUTH-NFR-02). Every hop is also checked against the service's pin (its `hosts`, or its static URL's origin), and a request that carries **flow values** never follows a redirect to another origin (a 307/308 would replay its body there), even to a host the pin allows.
+5. **Through a proxy** (an admin's `HTTPS_PROXY` or `HTTP_PROXY`, or PDC for http services), the proxy resolves the name, so only step 2 applies. A service whose pin needs address checks (IP or CIDR entries, or `networks`) fails closed behind a proxy (§5.2); hostname pins are enforced.
 
 **How credentials are isolated.**
 
@@ -508,6 +558,8 @@ Nothing relies on `PluginContext.User` during alert evaluation.
   (`serviceState`), next to its own client or pool. A service's runtime receives **only its own**
   state; template rendering for a step sees only its own service's connection fields (CMP-SEC-10), so
   code can't hand service A's credential to service B by construction, not by convention (CMP-SEC-12).
+  That guarantee covers the code paths; a credential an upstream echoes into its data is caught by the
+  flow-value check (§5.3) and by frame redaction (below).
 - **Placement:** auth is applied by the service's runtime after the URL is built, only in the positions
   the manifest declares (header, basic auth, API-key header or query param). Secret connection fields may appear only in **request headers** that the field declares
   (`"placement": {"headers": ["X-Tenant-Key"]}`), never in the path, the query string or the body; auth
@@ -522,33 +574,52 @@ Nothing relies on `PluginContext.User` during alert evaluation.
 - **In output:** every error, log line, span attribute, frame meta and inspector view is redacted with
   the secrets of **all** services and their derived forms (CMP-SEC-02); connection-scoped log lines go
   through a redacting logger (AUTH-NFR-05, a phase-1 prerequisite), so a new log call can't leak one.
+  For manifests with `services`, **frame values** are redacted too: a string value in any returned frame
+  (leaf, step or combined result, Test tab and drafts included) that contains a secret or derived form
+  becomes `[redacted]`, with a notice, so an echo endpoint (httpbin's `/headers`) can't show a registry
+  editor a connection's credential. A credential an upstream returns transformed (hashed, reversed)
+  can't be detected; which upstreams to trust is what the pin decides. v1-shaped manifests keep today's
+  behaviour (§14, question 7). Pipeline steps record HTTP span URLs and URL-bearing error messages with
+  scheme, host and path template only (`/status/{id}?ids=…`), never the param or step-output values that
+  filled them.
 - **Who may run what:** drafts run only for registry editors (SEC-FR-09); alert evaluation never relies
-  on a user. A registry editor is **not** trusted with connection secrets by default: see the next point.
-- **Destination changes need the credential owner (CMP-SEC-13).** For each service that holds secrets,
-  the connection stores the **approved destination** (a fingerprint of the service's pinned origins,
-  `networks` and static URL) when a connection editor saves its secrets. If a published revision **or a
-  draft** changes that destination (a new static URL, a widened pin, another scheme or port), the
-  runtime **refuses to send that service's credentials** until a connection editor confirms the new
-  destination for that connection ("Billing API's destination changed in revision 7; a connection admin
-  must confirm"); draft runs never send credentials to an unconfirmed destination. The check runs in the
-  backend on every request, so it also holds for manifests written straight into app settings.
-  Narrowing a pin needs no confirmation. "Holds secrets" includes TLS client certificates, so an
-  mTLS-only service (auth `none`) must be pinned and confirmed too; Save & test refuses an unpinned one.
-  **Baseline for existing connections**, without asking for their secrets again: the registry keeps a
-  durable, append-only **destination log** per service (every published destination with its publish
-  time, written server-side at publish and seeded with each service's current destination when phase 1
-  first runs; drafts are never logged). A connection without a stored approval takes as its baseline
-  the destination that was current at the connection's own last update time (`Updated`, set by Grafana
-  when a connection editor saved it), or the seeded destination for connections older than the log. A
-  revision published after that time with another destination needs confirmation, and nothing a draft
-  or a later revision does can set the baseline. Tested with a malicious draft and a malicious pin
-  change using canary secrets, and with a legacy connection whose manifest changed after its last save.
+  on a user. Destination confirmation (next point) is an explicit **approval step** by someone with
+  `datasources:write`, not separation of duties: with Grafana's default roles an org admin is both
+  registry editor and connection editor and can confirm their own change. Independent credential owners
+  need custom roles with non-overlapping permissions (`plugins:write` without `datasources:write`),
+  which the registry honours once REG-NFR-06 is done.
+- **Destination changes need confirmation (CMP-SEC-13).** For each service that holds secrets, the
+  connection's binding (§5.2) holds the **approved destination** as values, not a hash: the **resolved
+  origin** the service uses on this connection (the static URL's, the rendered template URL's or the
+  input URL's origin, or the SQL host and port) and the normalised sets of its pinned origins and
+  `networks`. If a published revision **or a draft** changes the resolved origin (a new static URL, or a
+  template that renders another host, even inside an unchanged wildcard pin) or widens the pins or
+  `networks` (a new origin, scheme or port), the runtime **refuses to send that service's credentials**
+  until a connection editor confirms the new destination for that connection ("Billing API's destination
+  changed in revision 7; a connection admin must confirm", §7.2); draft runs never send credentials to an
+  unconfirmed destination. The check runs in the backend on every request, so it also holds for
+  manifests written straight into app settings. A narrower destination (same resolved origin, subsets of
+  the approved sets) needs no confirmation. Go and TS share the normalisation (case, default ports,
+  IDNA, canonical CIDRs) through `destination.json` fixtures. "Holds secrets" includes TLS client
+  certificates, so an mTLS-only service (auth `none`) must be pinned and confirmed too; Save & test
+  refuses an unpinned one.
+  **Existing connections** have no stored approval, and nothing in the registry can stand in for one:
+  registry editors can write app settings directly, so a stored history could be forged, backdated or
+  rolled back to approve an attacker's origin. The approval therefore comes only from the connection.
+  v1-shaped manifests keep today's behaviour; the first time a connection's secret-holding service runs
+  under a manifest with `services` (after Convert to multi-service or a manifest switch), a connection
+  editor confirms its destination once (no secret is re-entered), and until then its credentials aren't
+  sent. Tested with canary secrets: a malicious draft, a widened pin, a template change inside a wildcard
+  pin, a subset narrowing, and a converted legacy connection before and after confirmation.
 - **Client certificates stay with their origin.** A service with a TLS client certificate never follows
-  a cross-origin redirect, and its TLS configuration offers the certificate only when the server name
-  matches a pinned origin (`GetClientCertificate` checks it), so another server can't obtain it. SQL
-  driver redirects (SQL Server routing, Azure gateways) are refused for services with client
-  certificates unless the target is pinned. Tested with two HTTPS servers where the second asks for a
-  client certificate.
+  a cross-origin redirect. Its certificate is only in a TLS configuration bound to one checked target: a
+  transport per pinned origin, with `ServerName` set from it, and a round tripper that refuses any request
+  whose origin isn't its transport's. There is no shared `GetClientCertificate` callback (Go's
+  `CertificateRequestInfo` doesn't carry the server name). Through a proxy (PDC, `HTTPS_PROXY`) the TLS
+  session inside the tunnel uses the same per-origin configuration. SQL driver redirects (SQL Server
+  routing, Azure gateways) are refused for services with client certificates unless the target is
+  pinned. Tested with two HTTPS servers where the second asks for a client certificate, direct and
+  through a proxy.
 
 ## 7. UX
 
@@ -558,11 +629,12 @@ Built from `@grafana/ui` components only; no custom graph renderer.
 
 - **Definition tab:** the JSON editor stays the source of truth; the schema covers `services`,
   `service`, `columns`, `pipeline`, `flows`, `hosts` with autocomplete and errors at their pointer. A **Convert to multi-service** action rewrites a v1-shaped manifest to `services` with the existing
-  service under the locked key `default` (label editable). Because services that hold secrets must be
+  service under the locked key `default` (label editable) and sets `"service": "default"` on every leaf
+  query, which a second service makes required. Because services that hold secrets must be
   pinned, conversion **proposes pins** from the endpoints of the manifest's existing connections (shown
   to the registry editor, who can edit them) and lists any connection whose endpoint the chosen pins
-  exclude. The non-breaking promise holds only for connections inside the pins; excluded connections are
-  listed as breaking in the publish dialog. Hidden for read-only users (UI-FR-11).
+  exclude. Excluded connections are breaking (§5.7); connections whose `default` service holds secrets
+  confirm its destination once before their credentials are sent (§6.5); the publish dialog lists both. Hidden for read-only users (UI-FR-11).
 - **Preview tab:**
   - **Services:** one `Card` per service: label, kind and driver `Badge`, URL mode, `hosts`, auth types,
     fields.
@@ -596,6 +668,10 @@ Built from `@grafana/ui` components only; no custom graph renderer.
 - Above the sections: an info `Alert` "This connection reaches: support.example.com, billing.internal,
   crm-db.internal:5432", with hosts as wrapping text. In a section that receives a flow, a warning
   `Alert`: "Data from Support API (customerId) is sent to this service."
+- **Destination changed:** in a section whose destination isn't confirmed (CMP-SEC-13), a warning `Alert`
+  shows the approved and the new destination side by side (resolved origin, pins, `networks`) with a
+  **Confirm destination** button for users with `datasources:write`; confirming saves the binding (§5.2)
+  and the next query sends credentials again. Others see "a connection admin must confirm".
 - **Orphaned settings:** "Settings for services this manifest no longer has" with Remove.
 - **Draft services:** registry editors can show a draft revision's services in the config editor, to
   configure and test a new service before it is published.
@@ -622,8 +698,11 @@ this service per section → Save & test: "3 of 3 services connected".
 same query with a reduce/threshold expression: it works because the pipeline runs in the backend; a
 failing billing API fails the rule's evaluation (error state) rather than silently resolving it.
 
-**Migrating a single-service manifest:** Definition → Convert to multi-service → add `billing` →
-publish: not breaking; existing connections show Billing API as New and "Not configured".
+**Migrating a single-service manifest:** Definition → Convert to multi-service → review the proposed
+pins → add `billing` → publish: the dialog lists connections outside the pins and those whose `default`
+service must confirm its destination once; v1 execution is unchanged until this publish. Existing
+connections show Billing API as New and "Not configured", and a connection admin confirms the default
+service's destination.
 
 ## 8. Observability, audit, reliability
 
@@ -646,7 +725,9 @@ publish: not breaking; existing connections show Billing API as New and "Not con
   values. Failed steps log at warn (downstream) or error (plugin).
 - **Spans** (OBS-FR-03 is a prerequisite): `entire.query` → `entire.pipeline.step` (step, service,
   fanoutCalls) → existing `HTTP Outgoing Request` or new `entire.sql.query`; and
-  `entire.pipeline.combine` (op, index, rowsIn, rowsOut). Attributes never carry values.
+  `entire.pipeline.combine` (op, index, rowsIn, rowsOut). Attributes never carry values: a step's
+  `HTTP Outgoing Request` span records its URL in the templated form of §6.5, unlike today's span,
+  which records the expanded URL with only secrets redacted.
 - **Frame meta size:** outside drafts, `custom.steps` holds only id, service, outcome, rows, durationMs
   and calls; body previews appear only in draft runs; fan-out keeps the first 3 summaries and
   `callsOmitted`.
@@ -665,7 +746,9 @@ and invalid manifests → exact messages and pointers, in a defined order), `com
 **Combine engine (Go):** golden frames for every row of the semantics table; properties that hold:
 union row count is the sum of its inputs and its column set the union of names; inner join with an empty
 side is empty; left join with an empty right keeps the left rows with null right columns; `lookup`
-equals a left join when right keys are unique; inner join is commutative after sorting rows and columns;
+equals a left join when right keys are unique; an inner join with its sides swapped yields the same set of
+matched (left row, right row) pairs (the output frames differ in key name and column order, so they
+aren't compared);
 the output is byte-identical when a fake runtime finishes steps in random order with random delays
 (`-race`).
 
@@ -728,13 +811,13 @@ Code execution in the backend; contradicts "manifests contain no code". **Reject
 
 ## 11. Rollout and definition of done
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Requirements                                                                                                                                                           |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09, AUTH-NFR-05 and AUTH-NFR-03 done                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | —                                                                                                                                                                      |
-| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; **host pins (`static` or origin `hosts`, optional `networks`) validated and enforced for every service that holds secrets, destination confirmation, origin-bound client certificates and server-side `internal` enforcement, before any multi-service manifest can be published**; emergency disable; config editor sections; Convert to multi-service; per-service metrics; flag `services` | CMP-FR-01..05, CMP-FR-15..16, CMP-FR-18..19, CMP-SEC-13..15, CMP-SEC-02, CMP-SEC-03, CMP-SEC-07..09, CMP-SEC-11..12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family) |
-| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first)                                                                                                                                                                                                                                      | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-04..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04                                        |
-| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                                                                                                                                                                                                                                                          | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                                                        |
-| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                                                                                                                                                                                                                                                                  | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                                                        |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Requirements                                                                                                                                                           |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | RFC accepted; ADRs; epic with this plan; prerequisites SEC-FR-09, AUTH-NFR-05 and AUTH-NFR-03 done                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | —                                                                                                                                                                      |
+| 1     | `serviceRuntime` refactor (no behaviour change); schema v2 + normalisation + reserved `default`; per-service settings, clients, TLS, secrets, redaction; per-service Save & test; **host pins (`static` or origin `hosts`, optional `networks`) validated and enforced for every service that holds secrets, per-service credential binding, retired-key tombstones, destination confirmation, origin-bound client certificates, frame-value redaction and server-side `internal` enforcement, before any multi-service manifest can be published**; service changes in the publish dialog and audit line; emergency disable; config editor sections; Convert to multi-service; per-service metrics; flag `services` | CMP-FR-01..05, CMP-FR-15..16, CMP-FR-18..19, CMP-SEC-13..15, CMP-SEC-02, CMP-SEC-03, CMP-SEC-07..09, CMP-SEC-11..12, CMP-UI-01, CMP-UI-04, CMP-OBS-02 (service family) |
+| 2     | Pipelines: steps, `distinct`/`first`, empty driving sets, `lookup`, `join` inner/left, `union`, `select`, `limit`; flows with `hosts`; budgets; cancellation causes; error aggregation; Test trace; Preview; publish review; pipeline metrics, logs, spans; flag `pipelines` (HTTP-FR-07, SCL-FR-03, OBS-FR-03 and AUTH-NFR-03 done first)                                                                                                                                                                                                                                                                                                                                                                           | CMP-FR-06..08, CMP-FR-10, CMP-SEC-01, CMP-SEC-04..06, CMP-SEC-10, CMP-REL-01..02, CMP-NFR-01..06, CMP-UI-02..03, CMP-OBS-01..04                                        |
+| 3     | Fan-out `each`, `onError: skip` with alert override, `timeseries`, calls-per-minute budget, retry budget (after HTTP-NFR-04), bundled dashboard panels                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | CMP-FR-09, CMP-FR-11, CMP-FR-14, CMP-REL-03..04                                                                                                                        |
+| 4     | On evidence of demand: `join full`, `filter`, `aggregate`, `sort`; time-tolerance joins; form-based pipeline builder; bound services (new RFC)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | CMP-FR-12, CMP-FR-13, CMP-FR-17                                                                                                                                        |
 
 **Definition of done for every phase:** its requirement rows are `Done` with their acceptance criteria
 met; Go and TS fixtures pass; new code ≥ 80 % covered; fuzz targets in `test:fuzz`; a provisioned
@@ -743,16 +826,16 @@ CHANGELOG are updated; screenshots refreshed for UI changes.
 
 ## 12. Dependencies
 
-| Requirement             | Why                                                                                                                                 | Needed by |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------- |
-| SEC-FR-09 (#60)         | Drafts must not bypass the publish review                                                                                           | Phase 1   |
-| HTTP-FR-07              | Per-request concurrency limiter shared by steps                                                                                     | Phase 2   |
-| SCL-FR-03               | Per-connection concurrency limit                                                                                                    | Phase 2   |
-| OBS-FR-03               | Span structure the pipeline spans hang from                                                                                         | Phase 2   |
-| REL-FR-03 / HTTP-NFR-04 | Retries the retry budget governs                                                                                                    | Phase 3   |
-| AUTH-NFR-05             | Connection-scoped logs redact every service's secrets                                                                               | Phase 1   |
-| AUTH-NFR-03             | Secrets only in declared positions; enforced for composite leaf queries                                                             | Phase 1   |
-| REG-FR-10 / REG-NFR-01  | Registry size: a 4 MiB budget fits ~16 maximum-size manifests (draft + current doubles it); composite fixtures join the measurement | Phase 2   |
+| Requirement             | Why                                                                                                                                                                                                                                                                                                                | Needed by |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
+| SEC-FR-09 (#60)         | Drafts must not bypass the publish review                                                                                                                                                                                                                                                                          | Phase 1   |
+| HTTP-FR-07              | Per-request concurrency limiter shared by steps                                                                                                                                                                                                                                                                    | Phase 2   |
+| SCL-FR-03               | Per-connection concurrency limit                                                                                                                                                                                                                                                                                   | Phase 2   |
+| OBS-FR-03               | Span structure the pipeline spans hang from                                                                                                                                                                                                                                                                        | Phase 2   |
+| REL-FR-03 / HTTP-NFR-04 | Retries the retry budget governs                                                                                                                                                                                                                                                                                   | Phase 3   |
+| AUTH-NFR-05             | Connection-scoped logs redact every service's secrets                                                                                                                                                                                                                                                              | Phase 1   |
+| AUTH-NFR-03             | Secrets only in declared positions; enforced for composite leaf queries                                                                                                                                                                                                                                            | Phase 1   |
+| REG-FR-10 / REG-NFR-01  | Registry size: an entry keeps current, draft and 10 revisions, so a 256 KiB manifest grows to ~3 MiB and a 4 MiB budget holds about one; full-history composite entries are measured, the publish refuses a write past the budget (never an unreadable registry), and large composites need the App Platform store | Phase 1   |
 
 ## 13. Pros and cons
 
@@ -778,6 +861,22 @@ involved, the stricter option was taken.
    bytes, 128 MiB working set): kept for v1; revisited with the bundled dashboard's budget-hit panel.
 4. **Pipelines calling pipelines?** Not before phase 4.
 5. **Step frames for dashboards in a debug mode?** No; the Test tab and the query inspector only.
+
+Raised by Copilot's third review; the stricter option is in the RFC, and each **needs the owner's
+confirmation**:
+
+6. **Emergency disable during a registry outage?** Queries of manifests with `services` fail closed
+   when the disable list is more than 60 s old (§5.8), trading availability during a Grafana API outage
+   for a disable that can't be outrun. The alternative is to accept the 10-minute stale window.
+7. **Frame-value redaction for v1-shaped manifests?** Only manifests with `services` redact secrets in
+   frame values (§6.5). Doing it for v1 too closes the same echo path for existing connections but
+   changes today's results (the httpbin sample's "shows the API key" query); a separate requirement if
+   wanted.
+8. **Baseline for existing connections.** A one-time confirmation per converted connection (§6.5),
+   because registry-writable history can be forged. It stops the connection's credentials, and alerts on
+   it, until a connection admin confirms. The alternative is a destination history signed with a key
+   only the server admin configures (`grafana.ini`), which registry editors can't forge; it avoids the
+   confirmation at the cost of a new admin setting.
 
 ## 15. Review log
 
