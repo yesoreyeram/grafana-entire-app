@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -281,33 +279,6 @@ func withMeta(res backend.DataResponse, refID string, meta *data.FrameMeta) back
 	return res
 }
 
-// secrets lists this connection's credential values: API key, token, password,
-// TLS client key and secret connection fields.
-func (d *Datasource) secrets() []string {
-	if d.settings == nil {
-		return nil
-	}
-	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password, d.settings.TLSClientKey}
-	for _, v := range d.settings.SecretConfig {
-		out = append(out, v)
-	}
-	return out
-}
-
-// redact hides secrets from the query inspector and from error messages, which
-// can echo the request URL or the upstream's response (AUTH-NFR-01).
-func (d *Datasource) redact(s string) string {
-	for _, v := range d.secrets() {
-		if len(v) >= 3 {
-			s = strings.ReplaceAll(s, url.QueryEscape(v), "***")
-			s = strings.ReplaceAll(s, url.PathEscape(v), "***")
-			s = strings.ReplaceAll(s, manifest.EscapeJSONString(v), "***") // as rendered in a JSON body
-			s = strings.ReplaceAll(s, v, "***")
-		}
-	}
-	return s
-}
-
 // CheckHealth backs "Save & test"; a panic fails the check instead of the
 // call (REL-NFR-01).
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (res *backend.CheckHealthResult, err error) {
@@ -317,7 +288,9 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 			res, err = panicHealthResult(), nil
 		}
 	}()
-	return d.checkHealth(ctx)
+	res, err = d.checkHealth(ctx)
+	d.warnShortSecret(res)
+	return res, err
 }
 
 // checkHealth parses the manifest and, if the manifest declares a health
