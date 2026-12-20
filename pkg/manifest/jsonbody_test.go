@@ -3,8 +3,10 @@ package manifest
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -146,41 +148,59 @@ func assertKeys(t *testing.T, obj map[string]any, want ...string) {
 }
 
 // FuzzRenderJSONBody checks that no value can change a valid body template's
-// structure (SEC-FR-10, SEC-NFR-05): the rendered body is JSON with the same
-// top-level keys as the template rendered with empty values.
+// structure (SEC-FR-10, SEC-NFR-05): rendered with any text, the body has the
+// same sequence of JSON tokens as when rendered with empty text. Values may
+// change string contents, including keys, but never add or remove a token.
 func FuzzRenderJSONBody(f *testing.F) {
 	f.Add(`{"a":"${p}","b":${p}}`, `x", "role": "admin`)
 	f.Add(`["x${p}y",${p}]`, "\\\n\"")
 	f.Add(`{"a":"\"${p}\\"}`, `</script>`)
+	f.Add(`{"${p}":${p}}`, `0`)
 	f.Add(`${p}`, `{"k":1}`)
 	f.Fuzz(func(t *testing.T, tmpl, value string) {
 		if tmpl == "" || checkBodyTemplate(tmpl) != nil {
 			return // no body, or a template the validator refuses
 		}
-		empty, err := RenderJSONBody(tmpl, func(string) any { return "" }, func(v any) string { return v.(string) })
-		if err != nil {
-			t.Fatalf("valid template %q failed with empty values: %v", tmpl, err)
+		render := func(s string) string {
+			out, err := RenderJSONBody(tmpl, func(string) any { return s }, func(v any) string { return v.(string) })
+			if err != nil {
+				t.Fatalf("RenderJSONBody(%q, %q) error = %v", tmpl, s, err)
+			}
+			return out
 		}
-		out, err := RenderJSONBody(tmpl, func(string) any { return value }, func(v any) string { return v.(string) })
-		if err != nil {
-			t.Fatalf("RenderJSONBody(%q, %q) error = %v", tmpl, value, err)
-		}
-		if a, b := topLevelKeys(t, empty), topLevelKeys(t, out); !reflect.DeepEqual(a, b) {
-			t.Fatalf("value %q changed the keys of %q: %v -> %v", value, tmpl, a, b)
+		empty, filled := render(""), render(value)
+		if a, b := tokenShape(t, empty), tokenShape(t, filled); !reflect.DeepEqual(a, b) {
+			t.Fatalf("value %q changed the structure of %q: %v -> %v", value, tmpl, a, b)
 		}
 	})
 }
 
-func topLevelKeys(t *testing.T, body string) []string {
+// tokenShape lists a JSON text's tokens: delimiters as they are, other
+// values by kind.
+func tokenShape(t *testing.T, body string) []string {
 	t.Helper()
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(body), &obj); err != nil {
-		return nil // not an object: an array or a single value
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.UseNumber()
+	var shape []string
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return shape
+		}
+		if err != nil {
+			t.Fatalf("body %q is not JSON: %v", body, err)
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			shape = append(shape, v.String())
+		case string:
+			shape = append(shape, "string")
+		case json.Number:
+			shape = append(shape, "number")
+		case bool:
+			shape = append(shape, "bool")
+		default:
+			shape = append(shape, "null")
+		}
 	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
