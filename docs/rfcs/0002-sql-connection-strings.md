@@ -163,7 +163,7 @@ Other security rules:
   end exclusive) and `encoding` says how to decode the cut text into the credential:
   - `percent` (URL forms: `postgres://`, `mysql://`, `sqlserver://`, `clickhouse://`): percent-decoding
     (`p%40ss` → `p@ss`); invalid escapes are a parse error, so the browser never sees them;
-  - `libpq` (`key=value`): strip the surrounding single quotes if present and unescape `\'` and `\\`;
+  - `libpq` (`key=value`): strip the surrounding single quotes if present, then remove a backslash before **any** following character, as pgx's `unescapeKeywordValue` does (`a\ b` → `a b`, `\'` → `'`, `\\` → `\`, `\x` → `x`); shared fixtures cover escaped spaces and ordinary characters;
   - `ado` (ADO.NET): if the value is quoted with `"…"` or `'…'`, strip the quotes and turn doubled quotes into one; otherwise take it as it is. Braces are literal, so `Password={secret};` imports `{secret}`;
   - `none` (go-sql-driver form, whose password is taken literally up to the last `@`).
 
@@ -387,3 +387,4 @@ with changes**; the system-design review had one blocker. Revision 2 resolves ev
 | 41  | Copilot                      | `***` with no stored password; a real `***` password                                                        | Refused on import; enter through the Password field (§4.5)                                                                                   |
 | 42  | Codex                        | Required fields validated before merging provisioning values                                                | Parsing validates supplied fields; required fields checked on the merged settings (§4.6)                                                     |
 | 43  | Copilot                      | Open questions                                                                                              | Decided in §12, matching Copilot's recommendations                                                                                           |
+| 44  | Codex                        | libpq decoding didn't match pgx for escapes other than quotes and backslashes                               | Backslash before any character removed, as pgx; fixtures (§4.4)                                                                              |
