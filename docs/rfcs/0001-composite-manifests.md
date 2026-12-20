@@ -1097,11 +1097,11 @@ confirmation**:
     the publish review. It makes every flow change breaking and stops affected pipelines and alerts until
     confirmed. The alternative is to call flow review and audit advisory and accept that a registry editor
     can move data between a connection's services without the connection's owner.
-12. **JSON body injection in v1-shaped manifests.** Composite manifests and protected connections render
-    request bodies JSON-aware (§5.3). Today's text substitution lets a query user's param inject members
-    into a v1 POST body as well (`pkg/plugin/runtime.go`); fixing that for v1 changes how existing
-    bodies with placeholders inside strings render, so it is proposed as a separate requirement rather
-    than folded into this RFC.
+12. **JSON body injection in v1-shaped manifests?** Decided: **already fixed on `mvp`**. SEC-FR-10
+    (#67, `pkg/manifest/jsonbody.go`, `renderBody` in `pkg/plugin/runtime.go`) renders every JSON
+    request body by position: a reference inside a JSON string is JSON-string escaped, a whole value is
+    serialised as JSON, and the result must parse. The finding was checked against this branch's older
+    base; composite manifests reuse the same renderer (§5.3), so nothing further is proposed.
 
 ## 15. Review log
 
@@ -1247,3 +1247,4 @@ comment.
 | 129 | Copilot                                | Flag `services` vs `pipelines` undefined; a pipeline could be published under `services`                                                                                       | `services` refuses any manifest with a pipeline query in either shape; server-side tests per flag and shape (§5.8, CMP-FR-15)                                                                                                                                |
 | 130 | Copilot                                | CMP-FR-14 lacked default, hard limit, window and replica scope                                                                                                                 | 600 per minute default, 6 000 hard, connection-editor setting, token bucket per connection per replica (documented N × budget), reservation before a step, `budget=rate` 429; fake-clock and concurrent tests (§5.5, §8, CMP-FR-14)                          |
 | 131 | Copilot (security, high)               | Anonymous proxied services bypass the admin address policy                                                                                                                     | Every proxied http service of a composite or protected connection needs `proxy_enforces_address_policy`, anonymous included; anonymous-service test; **owner**: §14 q. 9 (§6.5, CMP-FR-16, CMP-SEC-11)                                                       |
+| 132 | RFC run cross-check                    | §14 q.12 said v1 JSON bodies still use text substitution                                                                                                                       | Not true on `mvp`: SEC-FR-10 (#67) renders bodies by position; q.12 decided as already fixed                                                                                                                                                                 |
