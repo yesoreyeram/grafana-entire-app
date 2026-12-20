@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 9)                                                                                                                             |
+| Status         | Draft (revision 10)                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
 | Created        | 2026-12-20                                                                                                                                     |
 | Area           | security, registry, ui                                                                                                                         |
@@ -210,6 +210,11 @@ process; across replicas see §6.7), so no action depends on reading the registr
   revision and no history deletes the entry (`drafts:write` is enough: nothing was ever published, so
   no reviewed content is lost), unless connections reference the name (looked up as for delete), in
   which case the empty entry stays and the response lists them. An author can then recreate the name.
+- **Connection lists in responses are filtered.** Delete, forced delete and discard look connections up
+  with the service account, which sees every connection. The complete list decides the in-use outcome
+  and goes to the audit line, but the **response** (body and message) lists only connections the caller
+  may read (`AllowedOn(datasources:read, datasources:uid:<uid>)`) and otherwise says "and N connections
+  you can't see"; names and UIDs of hidden connections never leave the server.
 - **Versioned publish body.** The new body carries `"v": 2` and never a `manifest` field. The new
   backend refuses a body without `v: 2` or with a `manifest` field with `400`
   `unsupported_publish_request` ("This page is out of date. Reload it to publish.") and publishes
@@ -217,11 +222,13 @@ process; across replicas see §6.7), so no action depends on reading the registr
   a new body fails to parse the (absent) manifest and publishes nothing; the editor shows the error.
   Both directions fail closed during a rolling upgrade.
 
-- **Breaking-change confirmation moves to the server** (today it is client-only,
-  `src/pages/ManifestPage.tsx`): the server computes the breaking changes (REG-FR-04) of the stored
-  draft or revision against the current manifest; if there are any and `confirmBreaking` is not `true`,
-  it answers `409` `breaking_unconfirmed` with the summary and saves nothing. The editor shows the
-  summary and resends with `confirmBreaking: true`. A publisher can't skip the review the UI shows.
+- **Preview, then confirm, on the server** (today the summary is client-only, `src/pages/ManifestPage.tsx`).
+  A non-mutating `POST manifests/{name}/publish-preview` (`manifests:publish`, body `{v: 2, etag,
+revision?}`) returns the server-computed summary of **every** change (breaking and not, REG-FR-04) of
+  the stored draft or revision against the current manifest, plus a `summaryDigest` (hash of the entry
+  `etag`, the source and the summary). `publish` requires that `summaryDigest`; the server recomputes it
+  inside the write and refuses a mismatch with `409` `preview_stale`, so a publish commits exactly what
+  the publisher was shown, breaking or not. The old `confirmBreaking` flag is gone.
 - **Add samples** becomes a `draft` write per sample followed by a `publish` of it, so it needs both
   actions; a user with only one sees the button disabled (§8). It is resumable without overwriting
   anyone's work: a sample whose entry doesn't exist is drafted and published; an entry with **no
@@ -299,7 +306,7 @@ type Identity struct {
   **before** a call slot is taken, so unverified callers never take one. Each authz call has a **5 s**
   timeout; at most **16** calls are in flight per process (one limiter for the whole process) and at
   most **2** per verified user; on the draft-run path only, identical concurrent checks (same user,
-  action, scope) are coalesced into one call; a **denial** is cached for 5 s per user, action and scope (the resource scope for core checks, so a denial on one connection never blocks another) (caching a refusal can only refuse
+  action, scope) are coalesced into one call; a **denial** is cached for 5 s per verified org, user, action and scope (the resource scope for core checks, so a denial on one connection never blocks another) (caching a refusal can only refuse
   more). A caller over the per-user bound gets `429` `too_many_checks`; waiting beyond the timeout or the
   process bound is `503` `authz_unavailable`. A flood of denied requests from one user therefore holds
   at most 2 slots and is answered from the denial cache.
@@ -370,7 +377,9 @@ the app (§6.7); otherwise write buttons are disabled with the partial-role mess
 author never sees an enabled Save the server would refuse. At page load the UI shows an action exactly when
 the server would allow it, and the server never trusts the UI (G3). `hasPermission` reads the page-load
 snapshot, so grants changed during a session can't be refreshed in place: a `403 forbidden` disables
-that action locally and shows "Your permissions changed. Reload the page to update them."
+that action locally and shows "Your permissions changed. Reload the page to update them." Only `403`
+`forbidden` does that; `connection_owner_required` applies to one connection and `identity_unverified`
+to the sign-in, so they show their own messages and disable nothing.
 
 **Publish publishes what was reviewed.** Today the editor publishes its unsaved text
 (`src/shared/registry.ts` `publish(name, manifest, …)`). With publish-by-`etag`:
@@ -385,13 +394,18 @@ that action locally and shows "Your permissions changed. Reload the page to upda
 - A new manifest is published by saving it first (Create needs `drafts:write`).
 - Tests: new manifest, dirty draft, history-loaded edit, publish-only and publish-and-draft users.
 
-**Connections for unpublished manifests.** `ConfigEditor` builds its form from `entry.current`, so a
-manifest that was never published can't be configured. In phase 1 the editor builds the form from the
-**draft** when there is no current revision and the user holds `drafts:run`; creating or editing the
-connection still needs Grafana's `datasources:create`/`datasources:write`, so whoever configures it is
-its owner, and running drafts on it (no published revision) needs `datasources:write` on it (§6.8). A
-connection whose manifest is still unpublished runs **only** drafts until the manifest is published.
-Tests: a never-published manifest that needs URL, auth and fields.
+**Connections for draft definitions.** `ConfigEditor` builds its form from `entry.current`, so a
+manifest that was never published can't be configured, and a draft that adds a required connection
+field can't be tested. In phase 1 the editor offers a **draft definition** mode when a draft exists, the
+user holds `drafts:run` and `datasources:write` on the connection (or `datasources:create` for a new
+one): the form is built from the draft, and the values are saved in the connection's settings as usual
+(published runs ignore fields their manifest doesn't declare). Whoever configures it is its owner;
+running drafts on it follows §6.8. A connection whose manifest has never been published runs **only**
+drafts. **Save & test** on such a connection doesn't execute anything: the health check returns status
+`UNKNOWN` with "Saved. This connection's manifest isn't published yet, so it can't be tested here. Run
+a draft from the manifest's Test tab." Draft execution stays behind the draft-run checks. Tests: a
+never-published manifest that needs URL, auth and fields; an existing manifest whose draft adds a
+required field; Save & test before publication.
 
 ### 6.7 Partial roles wait for a compare-and-swap store
 
@@ -447,7 +461,8 @@ is **byte-identity or owner authorization**:
   the whole manifest **except** the other queries and an explicit allow-list of descriptive fields
   (`title`, `description`, docs and display hints, listed in the manifest schema); so `kind`, SQL
   `driver`, URL mode and base URL, auth types and placement, declared fields, limits and every other
-  field are compared. The query is its request or statement, params, defaults and frame mapping. Such a
+  field are compared. The query is the **whole query object** except the same descriptive allow-list:
+  request or statement, params, defaults, frame mapping, SQL `format` and every other field. Such a
   run sends exactly what the published query sends, which the user can already run.
 - **Anything else** — a changed or new query, any change to the execution-relevant manifest (a
   driver-only change included), or a manifest with no published revision — additionally requires
@@ -473,8 +488,11 @@ is **byte-identity or owner authorization**:
 ### 6.9 What changes elsewhere
 
 - **Requirements:** REG-NFR-04's "only users with `plugins:write`" becomes "users holding the registry
-  actions (RFC 0004)"; UI-FR-12 is superseded by UI-FR-16; REG-NFR-06 is done by SEC-FR-11 and SEC-FR-14. These rows
-  change when the RFC is accepted.
+  actions (RFC 0004)"; UI-FR-12 is superseded by UI-FR-16; REG-NFR-06 is **reworded** (it asked to honour custom `plugins:write` grants, which this RFC
+  replaces) to "registry writes and draft runs honour the plugin's registry actions (RFC 0004)" and is
+  then done by SEC-FR-11 and SEC-FR-14; SEC-FR-09 is revised from "registry editors" to "holders of
+  `drafts:run`", keeping the alert and missing-user refusals and noting drafts are readable through the
+  app settings. These rows change when the RFC is accepted.
 - **README** "allows only org admins" and the `iam` lists (lines 52 and 59) are rewritten in phase 1.
 - **Unchanged:** registry storage, the `etag` protocol, validation, the audit line's fields (actor is
   still the server-side user, AUD-NFR-01), the 30 s registry cache, and who can read manifests and
@@ -708,3 +726,13 @@ Enterprise) but unused, and restores the org-role check; both directions keep de
 | 51  | Copilot round 4 (medium)              | Phase 1 migration would remove `plugins:write` still needed until phase 4                                                                                                 | Migration checklist moved to phase 4; phase 1 README states the grants stay and the bypass they carry (§12)                                                                                                                                                                                                                                                                                |
 | 52  | Copilot round 4 (low)                 | UI-FR-16 says no action consults `plugins:write` while requiring it                                                                                                       | Qualified as after phase 4; acceptance aligned (UI-FR-16)                                                                                                                                                                                                                                                                                                                                  |
 | 53  | Codex (P2)                            | Denial cache keyed by user and action blocks an owned connection after a denial on another                                                                                | Keys include the resource scope (§6.3, SEC-FR-12)                                                                                                                                                                                                                                                                                                                                          |
+| 54  | Copilot round 5 (low)                 | SEC-FR-12 coalescing not limited to draft runs                                                                                                                            | Limited to the draft-run path, scoped denial cache kept (SEC-FR-12)                                                                                                                                                                                                                                                                                                                        |
+| 55  | Copilot round 5 (low)                 | Every `403` would disable an action globally                                                                                                                              | Only `forbidden`; other codes show their own messages (§6.6, UI-FR-16)                                                                                                                                                                                                                                                                                                                     |
+| 56  | Copilot round 5 (low, security)       | Delete/discard responses list connections the caller can't read                                                                                                           | Full list for decision and audit; responses filtered by `datasources:read` with a hidden count (§6.2). Thread left open                                                                                                                                                                                                                                                                    |
+| 57  | Copilot round 5 (low)                 | Denial key lacks org                                                                                                                                                      | Key is org, user, action and scope (§6.3, SEC-FR-12)                                                                                                                                                                                                                                                                                                                                       |
+| 58  | Copilot round 5                       | SEC-FR-09 "unchanged" contradicts the new boundary                                                                                                                        | SEC-FR-09 revised on acceptance, refusals kept (§6.9)                                                                                                                                                                                                                                                                                                                                      |
+| 59  | Copilot round 5 (security)            | Non-breaking changes publish without a server-computed preview                                                                                                            | Non-mutating `publish-preview` with a `summaryDigest` that publish must match (`409 preview_stale`) (§6.2, SEC-FR-11). Thread left open                                                                                                                                                                                                                                                    |
+| 60  | Copilot round 5 (security)            | SQL `format` outside the query comparison                                                                                                                                 | Whole query object compared except the descriptive allow-list; format-only test (§6.8, SEC-FR-19). Thread left open                                                                                                                                                                                                                                                                        |
+| 61  | Copilot round 5                       | Existing manifest's draft adding a required field can't be configured                                                                                                     | Owner-authorized draft definition mode in the connection editor (§6.6, UI-FR-16)                                                                                                                                                                                                                                                                                                           |
+| 62  | Copilot round 5                       | Save & test fails for unpublished connections                                                                                                                             | Non-executing `UNKNOWN` health result with guidance (§6.6)                                                                                                                                                                                                                                                                                                                                 |
+| 63  | Copilot round 5                       | REG-NFR-06's wording contradicts the design                                                                                                                               | Reworded on acceptance (§6.9)                                                                                                                                                                                                                                                                                                                                                              |
