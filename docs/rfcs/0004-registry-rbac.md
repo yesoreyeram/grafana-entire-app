@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 11)                                                                                                                            |
+| Status         | Draft (revision 12)                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
 | Created        | 2026-12-20                                                                                                                                     |
 | Area           | security, registry, ui                                                                                                                         |
@@ -24,15 +24,16 @@ line (REG-FR-08, AUD-FR-04).
 This RFC gives the registry its **own RBAC actions**, declared as **plugin roles** in
 `src/plugin.json` and checked on the server through Grafana's authorization API:
 
-| Action                                     | Allows                                                                                                                                        |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `yesoreyeram-entire-app.drafts:write`      | Create a manifest, save and discard drafts                                                                                                    |
-| `yesoreyeram-entire-app.drafts:run`        | Run unpublished drafts (Test tab, draft queries and `manifest?draft=true` on the datasource)                                                  |
-| `yesoreyeram-entire-app.manifests:publish` | Publish the **stored** draft, restore a published revision, add sample manifests                                                              |
-| `yesoreyeram-entire-app.manifests:delete`  | Delete a manifest; force-delete one that connections use                                                                                      |
-| `yesoreyeram-entire-app.drafts:read`       | Service accounts only: read every stored draft for datasource draft runs (RFC 0005 (#71) §6.3); granted to no basic role and in no role below |
+| Action                                     | Allows                                                                                                                                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `yesoreyeram-entire-app.drafts:write`      | Create a manifest, save and discard drafts                                                                                                                                           |
+| `yesoreyeram-entire-app.drafts:run`        | Run unpublished drafts (Test tab, draft queries and `manifest?draft=true` on the datasource)                                                                                         |
+| `yesoreyeram-entire-app.manifests:publish` | Publish the **stored** draft, restore a published revision, add sample manifests                                                                                                     |
+| `yesoreyeram-entire-app.manifests:delete`  | Delete a manifest; force-delete one that connections use                                                                                                                             |
+| `yesoreyeram-entire-app.drafts:read`       | Service accounts only: read every stored draft for datasource draft runs (RFC 0005 (#71) §6.3); granted to no basic role and in no role below                                        |
+| `yesoreyeram-entire-app.registry:read`     | Service accounts only: read published manifests through the app when no read-only permission returns `jsonData` (RFC 0005 (#71) §6.3); granted to no basic role and in no role below |
 
-These five are the RFC's **closed action set**; nothing else is checked under the app's prefix.
+These six are the RFC's **closed action set**; nothing else is checked under the app's prefix.
 `drafts:read` is defined and checked by RFC 0005 (#71) §6.3 on a verified service-account identity; no
 user role contains it and no route in §6.2 maps to it. Three fixed roles bundle the four user actions — **Manifest author** (`drafts:write`, `drafts:run`), **Manifest
 publisher** (author + `manifests:publish`) and **Registry admin** (all four) — and every role is
@@ -282,7 +283,11 @@ revision?}`) returns the server-computed summary of **every** change (breaking a
   from that table; registering a route with an empty action panics at start-up, and a test walks the
   table (Go's `ServeMux` can't be enumerated). The only route without a registry action is the
   read-only `GET capabilities` (§6.6); it names the explicit constant `access.AnySignedInUser` (still
-  requiring a verified ID token), and the table test pins it as the only such route.
+  requiring a verified ID token). RFC 0005 (#71) §6.5 adds one more exception class,
+  `access.AppAccessNoInput`, for `POST registry/ensure-migrated` only: verified ID token matching the
+  user and org, `plugins.app:access` (or the datasource service account with `drafts:read`), no body,
+  boolean answer, and only the deterministic draft migration as the app's service account. The table
+  test pins these two routes as the only ones without a registry action.
 
 ### 6.3 Server-side check (`pkg/access`)
 
@@ -831,3 +836,4 @@ Enterprise) but unused, and restores the org-role check; both directions keep de
 | 73  | Copilot round 6                               | Save and publish can't get the digest; Add samples lacks preview and confirmation policy                                                                                  | save → preview of the returned `etag` → confirm → publish with the digest; Add samples previews each sample, one up-front confirmation covering only new manifests (§6.2, §6.6)                                                                                                                                                                                                            |
 | 74  | Copilot round 6 PR comment (medium, security) | Preview digest doesn't bind content: an `etag`-preserving direct settings write with the same summary changes what is published                                           | Digest covers the exact stored bytes of the published content and the current manifest; test for that replacement (§6.2, T6, T7, SEC-FR-11). Thread left open for the reviewer or owner                                                                                                                                                                                                    |
 | 75  | RFC 0005 cross-check                          | RFC 0005 (#71) adds `drafts:read`, treats `drafts:run` (and `manifests:delete`) holders as draft readers and answers decision 6                                           | `drafts:read` in the closed action set as service-account-only, no grants (§1, §6.1, §6.3); §1 defers draft reading to RFC 0005; decision 6 points to RFC 0005                                                                                                                                                                                                                             |
+| 76  | RFC 0005 cross-check                          | RFC 0005 (#71) revision 5 adds a no-grant `registry:read` service-account action and the `ensure-migrated` route exception                                                | `registry:read` in the closed action set (now six); `access.AppAccessNoInput` as the second pinned exception class (§1, §6.2)                                                                                                                                                                                                                                                              |
