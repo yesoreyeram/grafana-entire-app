@@ -1,10 +1,10 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { Manifest } from '../../shared/manifest';
 import { Connection, RegistryEntry } from '../../shared/registry';
 import { ConnectionsTab } from './ConnectionsTab';
-import { HistoryTab } from './HistoryTab';
+import { HistoryTab, RevisionChanges, VISIBLE_CHANGES } from './HistoryTab';
 import { PreviewTab } from './PreviewTab';
 import { TestTab } from './TestTab';
 
@@ -27,6 +27,48 @@ describe('HistoryTab (UI-FR-11)', () => {
     render(<HistoryTab entry={entry} />);
     expect(screen.getByText('rev 2')).toBeInTheDocument();
     expect(screen.getByText('rev 1')).toBeInTheDocument();
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('shows what each revision changed, breaking changes first (AUD-FR-01)', () => {
+    const withSummaries: RegistryEntry = {
+      ...entry,
+      current: { ...revision(2), summary: { breaking: ['Query "old" removed'], changes: ['Query "new" added'] } },
+      history: [{ ...revision(1), summary: { breaking: [], changes: ['First publish'] } }],
+    };
+    render(<HistoryTab entry={withSummaries} />);
+    const [current, first] = screen.getAllByRole('list', { name: /changes in this revision/i });
+    expect(
+      within(current)
+        .getAllByRole('listitem')
+        .map((li) => li.textContent)
+    ).toEqual(['Breaking change: Query "old" removed', 'Query "new" added']);
+    expect(within(first).getByText('First publish')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['revisions published before summaries existed', undefined, 'Not recorded'],
+    ['a publish that changed nothing', { breaking: [], changes: [] }, 'No changes'],
+  ])('labels %s', (_label, summary, text) => {
+    render(<HistoryTab entry={{ ...entry, current: { ...revision(2), summary }, history: [] }} />);
+    expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});
+
+describe('RevisionChanges', () => {
+  const changes = Array.from({ length: VISIBLE_CHANGES + 2 }, (_, i) => `Query "q${i}" added`);
+
+  it('folds long summaries behind Show more', () => {
+    render(<RevisionChanges summary={{ breaking: [], changes }} />);
+    expect(screen.getAllByRole('listitem')).toHaveLength(VISIBLE_CHANGES);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }));
+    expect(screen.getAllByRole('listitem')).toHaveLength(changes.length);
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+    expect(screen.getAllByRole('listitem')).toHaveLength(VISIBLE_CHANGES);
+  });
+
+  it('shows short summaries without a toggle', () => {
+    render(<RevisionChanges summary={{ breaking: [], changes: changes.slice(0, VISIBLE_CHANGES) }} />);
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });

@@ -15,11 +15,19 @@ import { Manifest, SqlTarget } from './manifest';
 export const APP_ID = 'yesoreyeram-entire-app';
 export const DATASOURCE_TYPE = 'yesoreyeram-entire-datasource';
 
+/** What a publish changed, computed by the server from the previous revision (AUD-FR-01). */
+export interface ChangeSummary {
+  breaking: string[];
+  changes: string[];
+}
+
 export interface Revision {
   revision: number;
   manifest: Manifest;
   publishedAt: string;
   publishedBy?: string;
+  /** Absent on revisions published before change summaries were recorded. */
+  summary?: ChangeSummary;
 }
 
 export interface Draft {

@@ -147,6 +147,30 @@ describe('resolveBaseUrl', () => {
   });
 });
 
+interface CompareCase {
+  name: string;
+  prev?: Manifest;
+  next: Manifest;
+  breaking: string[];
+  changes: string[];
+}
+
+// Shared with TestSharedCompareFixtures in pkg/manifest/compare_test.go: the editor's publish check and the summary
+// the server records with each revision say the same thing (AUD-FR-01).
+const compareCases: CompareCase[] = JSON.parse(
+  readFileSync(join(__dirname, '../../pkg/manifest/testdata/compare.json'), 'utf8')
+).cases;
+
+describe('shared compare fixtures', () => {
+  it('has cases', () => {
+    expect(compareCases.length).toBeGreaterThan(0);
+  });
+
+  it.each(compareCases.map((c) => [c.name, c] as const))('%s', (_, c) => {
+    expect(compareManifests(c.prev, c.next)).toEqual({ breaking: c.breaking, changes: c.changes });
+  });
+});
+
 describe('compareManifests', () => {
   it('reports the first publish', () => {
     expect(compareManifests(undefined, base)).toEqual({ breaking: [], changes: ['First publish'] });

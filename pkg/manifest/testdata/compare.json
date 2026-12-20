@@ -1,0 +1,1369 @@
+{
+  "description": "Shared publish change-summary fixtures (AUD-FR-01): Compare in pkg/manifest and compareManifests in src/shared/manifest.ts must give every case the same breaking and changes lists, word for word and in order. A case without prev is a first publish.",
+  "cases": [
+    {
+      "name": "a first publish has no previous manifest",
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": ["First publish"]
+    },
+    {
+      "name": "an identical manifest has no changes",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": []
+    },
+    {
+      "name": "params and columns: removed and retyped are breaking, added is not",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "limit",
+                "type": "string"
+              },
+              {
+                "key": "page",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [
+        "Query \"orders\": param \"status\" removed",
+        "Query \"orders\": param \"limit\" changed from number to string",
+        "Query \"orders\": column \"id\" changed from number to string",
+        "Query \"orders\": column \"at\" removed"
+      ],
+      "changes": ["Query \"orders\": param \"page\" added"]
+    },
+    {
+      "name": "a removed query is breaking and an added one is not",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "customers",
+            "request": {
+              "path": "/customers"
+            }
+          }
+        ]
+      },
+      "breaking": ["Query \"orders\" removed: panels and alerts using it will fail"],
+      "changes": ["Query \"customers\" added"]
+    },
+    {
+      "name": "a changed request is reported",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}",
+                "sort": "desc"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": ["Query \"orders\": request changed"]
+    },
+    {
+      "name": "connection fields: removed and retyped are breaking, added is not",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "region",
+              "type": "string"
+            },
+            {
+              "key": "token",
+              "type": "secret"
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [
+        "Connection field \"region\" changed from select to string: existing values may not fit",
+        "Connection field \"tenant\" removed: values saved in connections are ignored"
+      ],
+      "changes": ["Connection field \"token\" added"]
+    },
+    {
+      "name": "a removed auth type is breaking",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["bearer", "apiKey"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": ["Auth type \"basic\" removed: connections using it stop authenticating"],
+      "changes": []
+    },
+    {
+      "name": "adding none is not a change",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer", "none"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": []
+    },
+    {
+      "name": "a URL mode change is breaking",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": ["Base URL changed (input → static: https://api.example.com)"],
+      "changes": []
+    },
+    {
+      "name": "a static URL value change is not breaking",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "static",
+          "value": "https://eu.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": ["Base URL changed (static → static: https://eu.example.com)"]
+    },
+    {
+      "name": "a description change is reported",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Orders API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": ["Description changed"]
+    },
+    {
+      "name": "a driver change is breaking and a SQL change is not",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "db",
+        "queries": [
+          {
+            "id": "q",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "mysql",
+        "name": "db",
+        "queries": [
+          {
+            "id": "q",
+            "sql": "SELECT 2"
+          }
+        ]
+      },
+      "breaking": ["Driver changed (postgres → mysql): connections point at a database of another kind"],
+      "changes": ["Query \"q\": SQL changed"]
+    },
+    {
+      "name": "a format change is breaking",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "db",
+        "queries": [
+          {
+            "id": "q",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "db",
+        "queries": [
+          {
+            "id": "q",
+            "sql": "SELECT 1",
+            "format": "time_series"
+          }
+        ]
+      },
+      "breaking": ["Query \"q\": format changed from table to time_series: panels built on its columns may break"],
+      "changes": []
+    },
+    {
+      "name": "an explicit table format is like no format",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "db",
+        "queries": [
+          {
+            "id": "q",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "db",
+        "queries": [
+          {
+            "id": "q",
+            "sql": "SELECT 1",
+            "format": "table"
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": []
+    }
+  ]
+}

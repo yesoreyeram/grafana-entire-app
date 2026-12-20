@@ -177,3 +177,32 @@ test.describe('Registry writes through the app backend (REG-FR-08)', () => {
     await expect(page.getByRole('main').getByRole('heading', { name, exact: true })).toHaveCount(0);
   });
 });
+
+test.describe('History change summaries (AUD-FR-01)', () => {
+  const name = `e2e-summary-${Date.now()}`;
+  const writes = `/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}`;
+  const manifest = (id: string) => ({ schemaVersion: 1, kind: 'http', queries: [{ id, request: { path: `/${id}` } }] });
+
+  test('lists what each published revision changed', async ({ page }) => {
+    const first = await page.request.post(`${writes}/publish`, { data: { etag: null, manifest: manifest('a') } });
+    expect(first.status()).toBe(200);
+    const second = await page.request.post(`${writes}/publish`, {
+      data: { etag: (await first.json()).manifests[name].etag, manifest: manifest('b') },
+    });
+    expect(second.status()).toBe(200);
+
+    await page.goto(`${APP}/manifests/${name}`);
+    await page.getByRole('tab', { name: /History/ }).click();
+    const [current, previous] = await page.getByRole('list', { name: 'Changes in this revision' }).all();
+    await expect(current.getByRole('listitem')).toHaveText([
+      'Breaking change: Query "a" removed: panels and alerts using it will fail',
+      'Query "b" added',
+    ]);
+    await expect(previous.getByRole('listitem')).toHaveText(['First publish']);
+
+    const deleted = await page.request.post(`${writes}/delete`, {
+      data: { etag: (await second.json()).manifests[name].etag },
+    });
+    expect(deleted.status()).toBe(200);
+  });
+});

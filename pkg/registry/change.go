@@ -1,5 +1,7 @@
 package registry
 
+import "github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+
 // Change is what one registry write did, for the audit log (AUD-FR-04).
 type Change struct {
 	// Created is true when the write added the manifest to the registry.
@@ -9,6 +11,8 @@ type Change struct {
 	// ToRevision is the published revision after the write; 0 when none
 	// (never published, or deleted).
 	ToRevision int
+	// Summary is what a publish changed (AUD-FR-01); nil for other writes.
+	Summary *manifest.ChangeSummary
 	// Orphaned lists the connections a forced delete left without a manifest.
 	Orphaned []Connection
 }

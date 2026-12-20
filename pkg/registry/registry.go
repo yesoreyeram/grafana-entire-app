@@ -9,6 +9,8 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
 // HistoryLimit is how many earlier published revisions an entry keeps (REG-FR-05).
@@ -20,6 +22,10 @@ type Revision struct {
 	Manifest    json.RawMessage `json:"manifest"`
 	PublishedAt string          `json:"publishedAt"`
 	PublishedBy string          `json:"publishedBy,omitempty"`
+	// Summary is what this revision changed from the one before it
+	// (AUD-FR-01), computed on the server when it was published. Revisions
+	// published by earlier builds have none.
+	Summary *manifest.ChangeSummary `json:"summary,omitempty"`
 }
 
 // Draft is an unpublished edit; connections never run it.

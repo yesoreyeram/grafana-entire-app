@@ -28,7 +28,13 @@ const registry = { manifests: {} };
 for (const m of Object.values(samples)) {
   registry.manifests[m.name] = {
     name: m.name,
-    current: { revision: 1, manifest: m, publishedAt, publishedBy: 'provisioning' },
+    current: {
+      revision: 1,
+      manifest: m,
+      publishedAt,
+      publishedBy: 'provisioning',
+      summary: { breaking: [], changes: ['First publish'] },
+    },
     history: [],
   };
 }

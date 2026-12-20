@@ -57,6 +57,31 @@ def delete_datasource(uid):
             raise
 
 
+def publish(name, manifest, etag):
+    """Publishes through the app backend, as the editor does; returns the entry's new tag."""
+    registry = api("POST", f"/api/plugins/yesoreyeram-entire-app/resources/manifests/{name}/publish", {"etag": etag, "manifest": manifest})
+    return registry["manifests"][name]["etag"]
+
+
+def history_example():
+    """Publishes two revisions of a throwaway manifest, so History shows recorded change summaries (AUD-FR-01)."""
+    first = {
+        "schemaVersion": 1, "kind": "http", "description": "Orders of the shop",
+        "url": {"type": "static", "value": "https://jsonplaceholder.typicode.com"},
+        "queries": [
+            {"id": "orders", "params": [{"key": "status"}], "request": {"path": "/todos", "query": {"status": "${status}"}},
+             "frame": {"fields": [{"name": "id", "path": "$.id", "type": "number"}, {"name": "title", "path": "$.title"}]}},
+            {"id": "legacy", "request": {"path": "/posts"}},
+        ],
+    }
+    second = json.loads(json.dumps(first))
+    second["description"] = "Orders and customers of the shop"
+    second["queries"] = [second["queries"][0], {"id": "customers", "request": {"path": "/users"}}]
+    second["queries"][0]["frame"]["fields"][0]["type"] = "string"
+    second["queries"][0]["params"].append({"key": "limit", "type": "number"})
+    return first, second
+
+
 @contextlib.contextmanager
 def sql_manifest(name):
     """Publishes a sql manifest through the app's registry API for the duration of a screenshot."""
@@ -168,6 +193,23 @@ def main():
         page.get_by_role("tab", name="History").click()
         settle(page, "rev 1")
         shot(page, "06-manifest-history")
+
+        # What each published revision changed (AUD-FR-01), on a throwaway manifest.
+        first, second = history_example()
+        left_over = api("GET", "/api/plugins/yesoreyeram-entire-app/settings")["jsonData"]["registry"]["manifests"].get("shop-orders")
+        if left_over:  # from an interrupted earlier run
+            api("POST", "/api/plugins/yesoreyeram-entire-app/resources/manifests/shop-orders/delete", {"etag": left_over["etag"]})
+        tag = publish("shop-orders", second, publish("shop-orders", first, None))
+        page.goto(f"{BASE}{APP}/manifests/shop-orders")
+        settle(page, "Valid manifest")
+        page.get_by_role("tab", name="History").click()
+        settle(page, "First publish")
+        shot(page, "29-manifest-history-changes")
+        api("POST", "/api/plugins/yesoreyeram-entire-app/resources/manifests/shop-orders/delete", {"etag": tag})
+        page.goto(f"{BASE}{APP}/manifests/jsonplaceholder")
+        settle(page, "Valid manifest")
+        page.get_by_role("tab", name="History").click()
+        settle(page, "rev 1")
 
         # Deleting a manifest that connections use (REG-FR-06)
         page.get_by_role("button", name="Delete manifest").click()

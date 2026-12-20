@@ -33,7 +33,9 @@ the **Test** tab without affecting connections; each run shows the table, the re
 total, also when the request fails. **Response details** show what the upstream returned before the
 frame mapping: its headers (cookies and credentials as `***`) and the start of the body. **Publish** compares the draft with the published
 manifest and asks for confirmation when a change would break existing panels or alerts (a removed
-query, column or connection field). Older revisions are kept in **History** and can be restored.
+query, column or connection field). Older revisions are kept in **History** and can be restored;
+each revision lists who published it, when, and what it changed, breaking changes first. The
+server records that summary when it publishes, so it is the same whichever client published.
 Leaving the editor with unsaved changes asks whether to save a draft, discard the changes or keep
 editing.
 

@@ -397,3 +397,75 @@ func TestDecodeUpgradesVersionedEntries(t *testing.T) {
 		t.Fatalf("empty registry: %+v, %v", empty, err)
 	}
 }
+
+// A published revision records what it changed from the one before it, and
+// the write reports the same summary for the audit log (AUD-FR-01).
+func TestPublishRecordsChangeSummary(t *testing.T) {
+	ctx := context.Background()
+	unreadable := `{"manifests":{"demo":{"name":"demo","etag":"t1","current":{"revision":1,"manifest":"not a manifest","publishedAt":"2026-01-01T00:00:00Z"},"history":[]}}}`
+	tests := []struct {
+		name         string
+		registry     string
+		etag         *string
+		manifest     string
+		wantBreaking []string
+		wantChanges  []string
+	}{
+		{"first publish", `{}`, nil, validManifestJSON, []string{}, []string{"First publish"}},
+		{"identical manifest", publishedDemo, ptr("t1"), validManifestJSON, []string{}, []string{}},
+		{"query replaced", publishedDemo, ptr("t1"),
+			`{"url":{"type":"input"},"queries":[{"id":"orders","request":{"path":"/orders"}}]}`,
+			[]string{`Query "items" removed: panels and alerts using it will fail`}, []string{`Query "orders" added`}},
+		{"unreadable previous revision", unreadable, ptr("t1"), validManifestJSON, []string{}, []string{unreadablePrevious}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newMemStore(t, tt.registry)
+			r, err := newTestService(store, fakeConnections{}).Publish(ctx, "demo", json.RawMessage(tt.manifest), tt.etag, "alice")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := store.registry(t).Manifests["demo"].Current.Summary
+			if stored == nil || r.Change.Summary == nil {
+				t.Fatalf("summary stored = %v, reported = %v; want both", stored, r.Change.Summary)
+			}
+			if fmt.Sprint(stored.Breaking) != fmt.Sprint(tt.wantBreaking) || fmt.Sprint(stored.Changes) != fmt.Sprint(tt.wantChanges) {
+				t.Fatalf("summary = %+v, want breaking %q, changes %q", *stored, tt.wantBreaking, tt.wantChanges)
+			}
+			if fmt.Sprint(*r.Change.Summary) != fmt.Sprint(*stored) {
+				t.Fatalf("reported summary %+v differs from stored %+v", *r.Change.Summary, *stored)
+			}
+		})
+	}
+}
+
+func TestHistoryKeepsEachRevisionsSummary(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore(t, `{}`)
+	svc := newTestService(store, fakeConnections{})
+	first, err := svc.Publish(ctx, "demo", json.RawMessage(validManifestJSON), nil, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Publish(ctx, "demo", json.RawMessage(validManifestJSON), ptr(first.Manifests["demo"].Etag), "bob"); err != nil {
+		t.Fatal(err)
+	}
+	e := store.registry(t).Manifests["demo"]
+	if got := e.History[0].Summary; got == nil || fmt.Sprint(got.Changes) != "[First publish]" {
+		t.Fatalf("history[0] summary = %+v, want the first publish", got)
+	}
+	if got := e.Current.Summary; got == nil || len(got.Changes)+len(got.Breaking) != 0 {
+		t.Fatalf("current summary = %+v, want no changes", got)
+	}
+}
+
+// Revisions saved by earlier builds have no summary and still decode.
+func TestDecodeRevisionWithoutSummary(t *testing.T) {
+	r, err := decode(json.RawMessage(publishedDemo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := r.Manifests["demo"].Current.Summary; s != nil {
+		t.Fatalf("summary = %+v, want none", s)
+	}
+}

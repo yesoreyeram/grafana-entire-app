@@ -63,7 +63,7 @@ func (s *Service) SaveDraft(ctx context.Context, name string, raw json.RawMessag
 		if err != nil {
 			return err
 		}
-		e.Draft = &Draft{Manifest: m, UpdatedAt: s.timestamp(), UpdatedBy: user}
+		e.Draft = &Draft{Manifest: m.raw, UpdatedAt: s.timestamp(), UpdatedBy: user}
 		return nil
 	})
 }
@@ -79,17 +79,20 @@ func (s *Service) DiscardDraft(ctx context.Context, name string, expected Expect
 }
 
 // Publish makes the manifest the live definition for every connection; the
-// previous one moves to history (REG-FR-02, REG-FR-05).
+// previous one moves to history (REG-FR-02, REG-FR-05). The new revision
+// records what changed from the previous one (AUD-FR-01).
 func (s *Service) Publish(ctx context.Context, name string, raw json.RawMessage, expected Expected, user string) (*Result, error) {
 	m, err := validManifest(name, raw)
 	if err != nil {
 		return nil, err
 	}
-	return s.update(ctx, name, expected, func(r *Registry) error {
+	var summary manifest.ChangeSummary
+	result, err := s.update(ctx, name, expected, func(r *Registry) error {
 		e, err := entryFor(r, name)
 		if err != nil {
 			return err
 		}
+		summary = summarize(e.Current, m.parsed)
 		next := 1
 		if e.Current != nil {
 			next = e.Current.Revision + 1
@@ -98,11 +101,33 @@ func (s *Service) Publish(ctx context.Context, name string, raw json.RawMessage,
 				e.History = e.History[:HistoryLimit]
 			}
 		}
-		e.Current = &Revision{Revision: next, Manifest: m, PublishedAt: s.timestamp(), PublishedBy: user}
+		e.Current = &Revision{Revision: next, Manifest: m.raw, PublishedAt: s.timestamp(), PublishedBy: user, Summary: &summary}
 		e.Draft = nil
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	result.Change.Summary = &summary
+	return result, nil
 }
+
+// summarize compares the published revision with the manifest replacing it.
+// A revision stored by an earlier build that no longer decodes is reported
+// as such, rather than as a first publish.
+func summarize(current *Revision, next *manifest.Manifest) manifest.ChangeSummary {
+	if current == nil {
+		return manifest.Compare(nil, next)
+	}
+	prev, err := manifest.Decode(current.Manifest)
+	if err != nil {
+		return manifest.ChangeSummary{Breaking: []string{}, Changes: []string{unreadablePrevious}}
+	}
+	return manifest.Compare(prev, next)
+}
+
+// unreadablePrevious summarizes a publish over a revision that can't be read.
+const unreadablePrevious = "Replaces a revision that could not be read"
 
 // Delete removes a manifest. Unless forced, it is refused while connections
 // use it; they are looked up now, not taken from the caller (REG-FR-06). A
@@ -194,26 +219,34 @@ func entryFor(r *Registry, name string) (*Entry, error) {
 	return e, nil
 }
 
+// checkedManifest is a manifest that passed manifest.Parse: the JSON stored
+// in the registry and its parsed form.
+type checkedManifest struct {
+	raw    json.RawMessage
+	parsed *manifest.Manifest
+}
+
 // validManifest checks the manifest with the same rules connections run it
 // under (manifest.Parse) and stores it under the registry name.
-func validManifest(name string, raw json.RawMessage) (json.RawMessage, error) {
+func validManifest(name string, raw json.RawMessage) (checkedManifest, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return nil, &InvalidError{Reason: "the manifest must be a JSON object"}
+		return checkedManifest{}, &InvalidError{Reason: "the manifest must be a JSON object"}
 	}
 	nameJSON, err := json.Marshal(name)
 	if err != nil {
-		return nil, err
+		return checkedManifest{}, err
 	}
 	fields["name"] = nameJSON
 	named, err := json.Marshal(fields)
 	if err != nil {
-		return nil, err
+		return checkedManifest{}, err
 	}
-	if _, err := manifest.Parse(string(named)); err != nil {
-		return nil, &InvalidError{Reason: err.Error()}
+	parsed, err := manifest.Parse(string(named))
+	if err != nil {
+		return checkedManifest{}, &InvalidError{Reason: err.Error()}
 	}
-	return named, nil
+	return checkedManifest{raw: named, parsed: parsed}, nil
 }
 
 // maxNameLength bounds manifest names; they are map keys and URL segments.
