@@ -8,13 +8,19 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
-// maxSummaryBodyChars is how much of a request body the summary quotes.
+// maxSummaryBodyChars is how much of a request or response body a summary quotes.
 const maxSummaryBodyChars = 2048
+
+// previewWindowBytes is how much of a body is redacted before a preview is cut
+// to maxSummaryBodyChars: enough for that many runes of any width plus room
+// for a secret, even a PEM key, that starts just before the cut.
+const previewWindowBytes = maxSummaryBodyChars*utf8.UTFMax + 16<<10
 
 // masked replaces a credential in summaries, logs and error messages.
 const masked = "***"
@@ -34,11 +40,16 @@ type headerSummary struct {
 }
 
 // responseSummary is the upstream's answer: status (0 when no response
-// arrived), time spent waiting for and reading it, and the body size.
+// arrived), time spent waiting for and reading it, and the body size. An
+// inspected query (the Test tab) also gets the response headers and the start
+// of the body, redacted (OBS-FR-05, UI-FR-13); dashboards, alerts and the
+// query inspector don't, so their frames stay small.
 type responseSummary struct {
-	Status     int     `json:"status,omitempty"`
-	DurationMs float64 `json:"durationMs"`
-	Bytes      int     `json:"bytes"`
+	Status     int             `json:"status,omitempty"`
+	DurationMs float64         `json:"durationMs"`
+	Bytes      int             `json:"bytes"`
+	Headers    []headerSummary `json:"headers,omitempty"`
+	Body       string          `json:"body,omitempty"`
 }
 
 // exchange is one request sent upstream and what came back.
@@ -123,15 +134,51 @@ func summaryBody(req *http.Request, redact redactFunc) string {
 		return ""
 	}
 	defer body.Close()
-	b, err := io.ReadAll(io.LimitReader(body, maxSummaryBodyChars*4))
+	b, err := io.ReadAll(io.LimitReader(body, previewWindowBytes+1))
 	if err != nil {
 		return ""
 	}
-	text := strings.ToValidUTF8(string(b), "")
-	if r := []rune(text); len(r) > maxSummaryBodyChars {
-		text = string(r[:maxSummaryBodyChars]) + "…"
+	return preview(b, redact)
+}
+
+// preview quotes the start of a body. Secrets are redacted before the text is
+// cut, so a secret that straddles the cut can't leave its first characters
+// behind; a cut body ends with an ellipsis.
+func preview(b []byte, redact redactFunc) string {
+	cut := len(b) > previewWindowBytes
+	if cut {
+		b = b[:previewWindowBytes]
 	}
-	return redact(text)
+	text := redact(strings.ToValidUTF8(string(b), ""))
+	if r := []rune(text); len(r) > maxSummaryBodyChars {
+		text, cut = string(r[:maxSummaryBodyChars]), true
+	}
+	if cut {
+		text += "…"
+	}
+	return text
+}
+
+// responseCredentials are response headers that hand out credentials, masked
+// whole like the request's credential headers.
+var responseCredentials = map[string]bool{"Set-Cookie": true, "Set-Cookie2": true}
+
+// inspect adds the response headers and the start of the body to a summary.
+// Cookies the upstream sets and any credential header it echoes are masked
+// whole; every other value is redacted.
+func (s *responseSummary) inspect(res upstreamResponse, creds credentials, redact redactFunc) {
+	if res.header == nil {
+		return
+	}
+	hidden := make(map[string]bool, len(creds.headers)+len(responseCredentials))
+	for name := range creds.headers {
+		hidden[name] = true
+	}
+	for name := range responseCredentials {
+		hidden[name] = true
+	}
+	s.Headers = summaryHeaders(res.header, hidden, redact)
+	s.Body = preview(res.raw, redact)
 }
 
 // durationMs is a duration in milliseconds with microsecond precision.

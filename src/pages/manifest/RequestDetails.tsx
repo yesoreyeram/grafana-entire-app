@@ -8,15 +8,26 @@ import { usePageStyles } from '../../components/shared';
 export interface RequestSummary {
   method: string;
   url: string;
-  headers?: Array<{ name: string; value: string }>;
+  headers?: HeaderSummary[];
   body?: string;
 }
 
-/** The upstream's answer, from `meta.custom.response`. `status` is absent when no response arrived. */
+/** A header as the backend reports it: credentials already shown as `***`. */
+export interface HeaderSummary {
+  name: string;
+  value: string;
+}
+
+/**
+ * The upstream's answer, from `meta.custom.response`. `status` is absent when no response arrived;
+ * `headers` and `body` (its start, redacted) only come back for inspected queries (OBS-FR-05).
+ */
 export interface ResponseSummary {
   status?: number;
   durationMs: number;
   bytes: number;
+  headers?: HeaderSummary[];
+  body?: string;
 }
 
 interface Props {
@@ -39,20 +50,75 @@ function StatusBadge({ status }: { status?: number }) {
   return <Badge color={color} text={`HTTP ${status}`} />;
 }
 
+/** Indents a complete JSON body so nested data is readable; anything else, or a cut body, stays as sent. */
+export function formatBody(body: string): string {
+  try {
+    return JSON.stringify(JSON.parse(body), null, 2);
+  } catch {
+    return body;
+  }
+}
+
+function HeadersTable({ label, headers }: { label: string; headers: HeaderSummary[] }) {
+  const s = usePageStyles();
+  const styles = useStyles2(getStyles);
+  return (
+    <table className={s.table} aria-label={label}>
+      <thead>
+        <tr>
+          <th>Header</th>
+          <th>Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {headers.map((h) => (
+          <tr key={h.name}>
+            <td className={s.mono}>{h.name}</td>
+            <td className={`${s.mono} ${styles.wrap}`}>{h.value}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Body({ label, text }: { label: string; text: string }) {
+  const s = usePageStyles();
+  const styles = useStyles2(getStyles);
+  return (
+    <pre className={`${s.mono} ${styles.body}`} aria-label={label}>
+      {text}
+    </pre>
+  );
+}
+
 const getStyles = (theme: GrafanaTheme2) => ({
   // Long URLs and header values wrap instead of scrolling the page sideways (UI-NFR-02).
   wrap: css({ wordBreak: 'break-all' }),
   timing: css({ marginTop: theme.spacing(0.5) }),
   details: css({ marginTop: theme.spacing(1), marginBottom: 0 }),
-  body: css({ marginTop: theme.spacing(1), marginBottom: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }),
+  body: css({
+    marginTop: theme.spacing(1),
+    marginBottom: 0,
+    maxHeight: 400,
+    overflowY: 'auto',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-all',
+  }),
 });
 
-/** The redacted request a Test tab run sent and how long the upstream took (UI-FR-06). */
+/**
+ * The redacted request a Test tab run sent, how long the upstream took (UI-FR-06) and, when the backend
+ * returned them, the response headers and the start of the body (OBS-FR-05, UI-FR-13).
+ */
 export function RequestDetails({ request, response, totalMs }: Props) {
   const s = usePageStyles();
   const styles = useStyles2(getStyles);
-  const [open, setOpen] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [responseOpen, setResponseOpen] = useState(false);
   const headers = request.headers ?? [];
+  const responseHeaders = response?.headers ?? [];
+  const hasResponseDetails = responseHeaders.length > 0 || Boolean(response?.body);
   return (
     <div data-testid="test-request">
       <Stack gap={1} alignItems="center" wrap="wrap">
@@ -67,32 +133,21 @@ export function RequestDetails({ request, response, totalMs }: Props) {
         {totalMs !== undefined && `${response ? ' · ' : ''}Total ${formatMs(totalMs)}`}
       </div>
       <div className={styles.details}>
-        <Collapse label="Request details" isOpen={open} onToggle={() => setOpen(!open)}>
+        <Collapse label="Request details" isOpen={requestOpen} onToggle={() => setRequestOpen(!requestOpen)}>
           <p className={s.muted}>Credentials and secret connection values are shown as ***.</p>
-          {headers.length > 0 && (
-            <table className={s.table} aria-label="Request headers">
-              <thead>
-                <tr>
-                  <th>Header</th>
-                  <th>Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {headers.map((h) => (
-                  <tr key={h.name}>
-                    <td className={s.mono}>{h.name}</td>
-                    <td className={`${s.mono} ${styles.wrap}`}>{h.value}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {request.body && (
-            <pre className={`${s.mono} ${styles.body}`} aria-label="Request body">
-              {request.body}
-            </pre>
-          )}
+          {headers.length > 0 && <HeadersTable label="Request headers" headers={headers} />}
+          {request.body && <Body label="Request body" text={request.body} />}
         </Collapse>
+        {hasResponseDetails && (
+          <Collapse label="Response details" isOpen={responseOpen} onToggle={() => setResponseOpen(!responseOpen)}>
+            <p className={s.muted}>
+              What the upstream returned, before the frame mapping. Cookies, credentials and secret connection values
+              are shown as ***; long bodies are cut.
+            </p>
+            {responseHeaders.length > 0 && <HeadersTable label="Response headers" headers={responseHeaders} />}
+            {response?.body && <Body label="Response body" text={formatBody(response.body)} />}
+          </Collapse>
+        )}
       </div>
     </div>
   );

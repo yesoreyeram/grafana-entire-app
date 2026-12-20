@@ -24,11 +24,15 @@ const maxErrorBodyChars = 200
 var errResponseTooLarge = errors.New("response is too large")
 
 // upstreamResponse is what doJSON read: the decoded body, the status code (0
-// when no response arrived) and the body size in bytes.
+// when no response arrived), the body size in bytes, and the headers and raw
+// body for the Test tab's response details (OBS-FR-05). raw is nil when the
+// body could not be read whole.
 type upstreamResponse struct {
 	body   any
 	status int
 	bytes  int
+	header http.Header
+	raw    []byte
 }
 
 // doJSON sends the request and decodes a JSON response of at most limit bytes.
@@ -40,12 +44,12 @@ func doJSON(client *http.Client, req *http.Request, limit int64) (upstreamRespon
 		return upstreamResponse{}, err
 	}
 	defer resp.Body.Close()
-	out := upstreamResponse{status: resp.StatusCode}
+	out := upstreamResponse{status: resp.StatusCode, header: resp.Header}
 	b, err := readBody(resp.Body, limit)
 	if err != nil {
 		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
 	}
-	out.bytes = len(b)
+	out.bytes, out.raw = len(b), b
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b))
 	}

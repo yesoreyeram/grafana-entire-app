@@ -116,6 +116,7 @@ func TestSummaryBody(t *testing.T) {
 		{"no body", "", ""},
 		{"redacted", `{"token":"s3cret"}`, `{"token":"***"}`},
 		{"truncated on a rune boundary", long, strings.Repeat("é", maxSummaryBodyChars) + "…"},
+		{"secret straddling the cut", strings.Repeat("a", maxSummaryBodyChars-2) + "s3cret", strings.Repeat("a", maxSummaryBodyChars-2) + "**…"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -236,4 +237,142 @@ func TestQueryWithoutResponseHasNoStatus(t *testing.T) {
 			t.Errorf("Authorization = %q, want %s", h.Value, masked)
 		}
 	}
+}
+
+func TestPreview(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"empty", "", ""},
+		{"short", `{"ok":true}`, `{"ok":true}`},
+		{"redacted", `{"echo":"s3cret"}`, `{"echo":"***"}`},
+		{"invalid UTF-8 dropped", "a\xffb", "ab"},
+		{"cut after redaction", strings.Repeat("b", maxSummaryBodyChars-1) + "s3cret tail", strings.Repeat("b", maxSummaryBodyChars-1) + "*…"},
+		{"longer than the window", strings.Repeat("c", previewWindowBytes+5), strings.Repeat("c", maxSummaryBodyChars) + "…"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := preview([]byte(tt.body), redactWords("s3cret"))
+			if got != tt.want || !utf8.ValidString(got) {
+				t.Fatalf("preview() = %.60q…, want %.60q…", got, tt.want)
+			}
+			if strings.Contains(got, "s3c") {
+				t.Fatalf("preview leaks the start of a secret: %q", got)
+			}
+		})
+	}
+}
+
+func TestResponseSummaryInspect(t *testing.T) {
+	creds := credentials{headers: map[string]bool{"Authorization": true, "X-Api-Key": true}}
+	res := upstreamResponse{
+		status: http.StatusOK,
+		header: http.Header{
+			"Content-Type": {"application/json"},
+			"Set-Cookie":   {"session=abc", "csrf=def"},
+			"X-Api-Key":    {"echoed"},
+			"X-Request-Id": {"req-s3cret-1"},
+		},
+		raw: []byte(`{"token":"s3cret","n":1}`),
+	}
+	var got responseSummary
+	got.inspect(res, creds, redactWords("s3cret"))
+
+	want := []headerSummary{
+		{"Content-Type", "application/json"},
+		{"Set-Cookie", masked},
+		{"X-Api-Key", masked},
+		{"X-Request-Id", "req-***-1"},
+	}
+	if len(got.Headers) != len(want) {
+		t.Fatalf("headers = %v, want %v", got.Headers, want)
+	}
+	for i := range want {
+		if got.Headers[i] != want[i] {
+			t.Errorf("header %d = %v, want %v", i, got.Headers[i], want[i])
+		}
+	}
+	if got.Body != `{"token":"***","n":1}` {
+		t.Errorf("body = %q", got.Body)
+	}
+
+	var none responseSummary
+	none.inspect(upstreamResponse{}, creds, redactWords("s3cret"))
+	if none.Headers != nil || none.Body != "" {
+		t.Errorf("no response: summary = %+v, want no headers or body", none)
+	}
+}
+
+func TestQueryInspectReportsTheRedactedResponse(t *testing.T) {
+	tests := []struct {
+		name        string
+		query       string
+		status      int
+		body        string
+		wantDetails bool
+	}{
+		{"dashboard query", `{"queryId":"raw"}`, http.StatusOK, `[{"key":"pw-s3cret"}]`, false},
+		{"inspected success", `{"queryId":"raw","inspect":true}`, http.StatusOK, `[{"key":"pw-s3cret"}]`, true},
+		{"inspected upstream error", `{"queryId":"raw","inspect":true}`, http.StatusBadGateway, `{"error":"pw-s3cret rejected"}`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Set-Cookie", "sid=cookie-value")
+				w.Header().Set("X-Trace", "pw-s3cret")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			ds := newDS(t, srv.URL, map[string]any{"authType": "basic", "username": "bob"}, map[string]string{"password": "pw-s3cret"})
+
+			res := run(t, ds, tt.query)
+			if len(res.Frames) != 1 {
+				t.Fatalf("got %d frames, want 1", len(res.Frames))
+			}
+			_, resp := customMeta(t, res.Frames[0])
+			if got := resp.Body != "" && len(resp.Headers) > 0; got != tt.wantDetails {
+				t.Fatalf("response details = %+v, want details %v", resp, tt.wantDetails)
+			}
+			// The rows are the upstream's data, shown as returned; the
+			// summaries must not echo a secret.
+			raw, err := json.Marshal(res.Frames[0].Meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, leak := range []string{"s3cret", "cookie-value"} {
+				if strings.Contains(string(raw), leak) {
+					t.Fatalf("frame meta leaks %q: %s", leak, raw)
+				}
+			}
+			if tt.wantDetails && !strings.Contains(string(raw), `"X-Trace","value":"***"`) {
+				t.Fatalf("frame meta lacks the redacted response header: %s", raw)
+			}
+		})
+	}
+}
+
+// FuzzPreview checks that a preview is valid UTF-8, never longer than the
+// limit plus the ellipsis and never contains a secret, wherever it sits.
+func FuzzPreview(f *testing.F) {
+	f.Add([]byte(`{"token":"s3cret"}`), "s3cret")
+	f.Add([]byte(strings.Repeat("é", maxSummaryBodyChars)+"key-123"), "key-123")
+	f.Add([]byte("a\xffb\xfekey"), "key")
+	f.Fuzz(func(t *testing.T, body []byte, secret string) {
+		if len(secret) < 3 || len(secret) > 1<<10 || strings.Contains(secret, "*") || !utf8.ValidString(secret) {
+			t.Skip()
+		}
+		got := preview(body, redactWords(secret))
+		if !utf8.ValidString(got) {
+			t.Fatalf("preview is not valid UTF-8: %q", got)
+		}
+		if n := utf8.RuneCountInString(strings.TrimSuffix(got, "…")); n > maxSummaryBodyChars {
+			t.Fatalf("preview has %d runes, limit %d", n, maxSummaryBodyChars)
+		}
+		if strings.Contains(got, secret) {
+			t.Fatalf("preview contains the secret %q: %q", secret, got)
+		}
+	})
 }

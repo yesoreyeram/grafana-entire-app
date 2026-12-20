@@ -136,6 +136,17 @@ test.describe('Test tab request view (UI-FR-06)', () => {
     await expect(headers.getByRole('row', { name: /Authorization/ })).toContainText('***');
     await expect(page.getByRole('main')).not.toContainText('passwd');
   });
+
+  test('shows the upstream response headers and body (OBS-FR-05, UI-FR-13)', async ({ page }) => {
+    await page.goto(`${APP}/manifests/jsonplaceholder`);
+    await page.getByRole('tab', { name: /Test/ }).click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+
+    const request = page.getByTestId('test-request');
+    await request.getByText('Response details').click({ timeout: 30_000 });
+    await expect(request.getByRole('table', { name: 'Response headers' })).toContainText(/content-type/i);
+    await expect(request.getByLabel('Response body')).toContainText('"username"');
+  });
 });
 
 test.describe('Registry writes through the app backend (REG-FR-08)', () => {

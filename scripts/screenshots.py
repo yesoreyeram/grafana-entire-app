@@ -156,6 +156,11 @@ def main():
         page.wait_for_timeout(500)
         shot(page, "21-manifest-test-request")
 
+        request.get_by_text("Request details").click()
+        request.get_by_text("Response details").click()
+        page.wait_for_timeout(500)
+        shot(page, "28-manifest-test-response")
+
         page.get_by_role("tab", name="Connections").click()
         settle(page, "Configure")
         shot(page, "05-manifest-connections")

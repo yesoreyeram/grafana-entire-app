@@ -167,6 +167,10 @@ type queryModel struct {
 	Params  map[string]any `json:"params"`
 	// Draft runs the manifest's unpublished draft (used by the manifest editor's Test tab).
 	Draft bool `json:"draft"`
+	// Inspect asks for the upstream's response headers and the start of its
+	// body (the Test tab's response details, OBS-FR-05). Every query a user
+	// can run may set it; it only keeps other frames small.
+	Inspect bool `json:"inspect"`
 }
 
 // QueryData runs every query. Panels, alert rules and recorded queries all
@@ -237,10 +241,14 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	if err != nil {
 		return backend.ErrDataResponse(backend.StatusBadRequest, d.redact(err.Error()))
 	}
-	ex := exchange{request: summarizeRequest(req, credentialsOf(m), d.redact)}
+	creds := credentialsOf(m)
+	ex := exchange{request: summarizeRequest(req, creds, d.redact)}
 	started := time.Now()
 	res, err := doJSON(d.client, req, d.responseLimit)
 	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
+	if qm.Inspect {
+		ex.response.inspect(res, creds, d.redact)
+	}
 	rec.upstream = &ex.response
 	meta := ex.meta(origin{manifest: m.Name, revision: r.Revision, draft: qm.Draft})
 	if netguard.IsBlocked(err) {

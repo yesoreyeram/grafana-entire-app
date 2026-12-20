@@ -5,7 +5,7 @@ import { getBackendSrv } from '@grafana/runtime';
 import { Manifest } from '../../shared/manifest';
 import { Connection } from '../../shared/registry';
 import { TestTab } from './TestTab';
-import { RequestDetails, RequestSummary } from './RequestDetails';
+import { formatBody, RequestDetails, RequestSummary } from './RequestDetails';
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
@@ -57,6 +57,19 @@ describe('TestTab request view (UI-FR-06)', () => {
     expect(screen.getByText('2 rows')).toBeInTheDocument();
   });
 
+  it('asks the backend for the response details (OBS-FR-05)', async () => {
+    const fetch = jest.fn(() => of({ data: { results: { A: { frames: [frame(200)] } } } }));
+    (getBackendSrv as jest.Mock).mockReturnValue({ fetch });
+
+    await runTest();
+
+    expect(fetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ queries: [expect.objectContaining({ inspect: true })] }),
+      })
+    );
+  });
+
   it('shows the request that failed next to the error', async () => {
     mockFetch(
       throwError(() => ({
@@ -93,6 +106,42 @@ describe('RequestDetails (UI-FR-06)', () => {
     expect(within(headers).getByText('***')).toBeInTheDocument();
     expect(screen.getByLabelText(/request body/i)).toHaveTextContent('{"tenant":"***"}');
     expect(screen.getByText('Upstream 3.4 ms · 10 B · Total 9.0 ms')).toBeInTheDocument();
+  });
+
+  it('shows the redacted response headers and the body, indented when it is JSON (OBS-FR-05)', () => {
+    const response = {
+      status: 200,
+      durationMs: 3,
+      bytes: 20,
+      headers: [
+        { name: 'Content-Type', value: 'application/json' },
+        { name: 'Set-Cookie', value: '***' },
+      ],
+      body: '{"items":[1],"token":"***"}',
+    };
+    render(<RequestDetails request={request} response={response} />);
+    expect(screen.queryByRole('table', { name: /response headers/i })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Response details'));
+
+    const headers = screen.getByRole('table', { name: /response headers/i });
+    expect(within(headers).getByRole('row', { name: /Set-Cookie/ })).toHaveTextContent('***');
+    const body = screen.getByLabelText(/response body/i);
+    expect(body.textContent).toBe(formatBody(response.body));
+    expect(body.textContent).toContain('\n  "items"');
+  });
+
+  it('has no response details when the backend sent none', () => {
+    render(<RequestDetails request={request} response={{ status: 200, durationMs: 1, bytes: 0 }} />);
+    expect(screen.queryByText('Response details')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['{"a":1}', '{\n  "a": 1\n}'],
+    ['{"a":1…', '{"a":1…'],
+    ['<html>', '<html>'],
+  ])('formats body %s', (body, want) => {
+    expect(formatBody(body)).toBe(want);
   });
 
   it.each([

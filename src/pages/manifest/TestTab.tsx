@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { lastValueFrom } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
-import { Alert, Button, EmptyState, Field, Input, RadioButtonGroup, Select, Stack } from '@grafana/ui';
+import { Alert, Button, Combobox, EmptyState, Field, Input, RadioButtonGroup, Stack } from '@grafana/ui';
 import { Manifest } from '../../shared/manifest';
 import { Connection, DATASOURCE_TYPE } from '../../shared/registry';
 import { usePageStyles } from '../../components/shared';
@@ -99,6 +99,8 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
                 queryId: query.id,
                 params: values,
                 draft: target === 'draft',
+                // Ask for the response headers and body start, which dashboards don't get (OBS-FR-05).
+                inspect: true,
               },
             ],
           },
@@ -132,11 +134,12 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
     <Stack direction="column" gap={2}>
       <div className={s.panel}>
         <Stack gap={2} wrap="wrap" alignItems="flex-end">
-          <Field label="Connection" noMargin>
-            <Select
+          <Field label="Connection" htmlFor="test-connection" noMargin>
+            <Combobox
+              id="test-connection"
               width={32}
               options={connections.map((c) => ({ label: c.name, value: c.uid }))}
-              value={uid}
+              value={uid ?? null}
               onChange={(o) => setUid(o.value)}
             />
           </Field>
@@ -151,11 +154,12 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
               onChange={(v) => setTarget(v as 'draft' | 'published')}
             />
           </Field>
-          <Field label="Query" noMargin>
-            <Select
+          <Field label="Query" htmlFor="test-query" noMargin>
+            <Combobox
+              id="test-query"
               width={32}
               options={(draft?.queries ?? []).map((q) => ({ label: q.label ?? q.id, value: q.id }))}
-              value={query?.id}
+              value={query?.id ?? null}
               onChange={(o) => {
                 setQueryId(o.value);
                 setParams({});
