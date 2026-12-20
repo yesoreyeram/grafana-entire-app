@@ -23,6 +23,7 @@
 | AUTH-NFR-03 | Templates can't place a secret into the URL path or a non-auth header unless the field is declared for that use.                             | P1       | Todo                                                                                                           |
 | AUTH-NFR-04 | Sample credentials in the repo are clearly test values and never real.                                                                       | P0       | Done                                                                                                           |
 | AUTH-NFR-05 | Connection-scoped backend log lines go through a logger that redacts the connection's secrets, so a new log call can't leak one by accident. | P1       | Todo                                                                                                           |
+| AUTH-NFR-07 | Secrets echoed by an upstream are redacted from returned frames (http and sql), not only from errors and summaries.                          | P1       | Todo (#65)                                                                                                     |
 
 ## Where secrets are redacted
 
