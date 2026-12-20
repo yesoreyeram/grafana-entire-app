@@ -3,8 +3,9 @@
 Larger changes to the manifest format, the runtime or the security model start as an RFC: a
 design document reviewed before any code is written.
 
-Each RFC is a file `NNNN-<topic>.md` in this folder; its status (`Draft`, `Accepted`,
-`Rejected`, `Superseded`) is in its header table.
+Each RFC is a file `NNNN-<topic>.md` in this folder; its status (`Draft`, `Accepted`, `Dismissed`,
+`Rejected`, `Superseded`) is in its header table. The next number is one more than the highest number
+used by any file here **or** any open PR titled `RFC NNNN: …`, so concurrent drafts never collide.
 
 ## Process
 
@@ -36,3 +37,21 @@ Each RFC is a file `NNNN-<topic>.md` in this folder; its status (`Draft`, `Accep
    (`work-on-requirement` skill). Changes to an accepted design need an RFC amendment PR.
 
 An RFC whose PR is still open is not work to start: its requirements stay `Proposed`.
+
+## Dismissing an RFC
+
+An RFC is **dismissed** (or rejected) when reviews reach no strong agreement, a security finding can't be
+resolved, it conflicts with another RFC or a decision already taken, or its value doesn't justify its
+cost. Its document is then set to `Dismissed` (or `Rejected`) with a **Decision** section giving every
+reason and linking the review threads; its requirement rows are removed from `docs/requirements/` (the
+RFC keeps them as history); and its PR may be merged by the scheduled RFC run, so the record lives in
+the repository. Only RFCs with status `Dismissed` or `Rejected` may be merged that way; **accepted RFCs
+are merged by the owner only**.
+
+## RFC pipeline
+
+A scheduled run drafts at most **one** new RFC per run (a feature, design improvement, UX refresh,
+security hardening, tooling or developer-experience upgrade, testing improvement, or anything else that
+adds value), and keeps **at most 20 RFC PRs open**: when 20 are open, the run works on the open ones
+(answering reviews, revising, dismissing) instead of drafting. Every new RFC states its expected value
+and checks that no open or merged RFC, epic or requirement already covers it.
