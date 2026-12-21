@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 3)                                                                                                                                                                                                                                                                             |
+| Status         | Draft (revision 4)                                                                                                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                                     |
 | Area           | sql, manifest, security, ui                                                                                                                                                                                                                                                                    |
@@ -200,6 +200,8 @@ browser's `normalize()` disagrees, since Unicode versions differ):
   trailing whitespace; no empty part. Values that differ from their NFC form are refused, not
   normalised. `,` is refused because `applyTemplateVariables` formats variables as CSV
   (`src/datasource/datasource.ts:38-41`).
+- SQL Server: a part may not start with `#` (`#t` and `##t` are temporary tables in `tempdb`, where the
+  schema qualifier is ignored) or `@` (revision 4, `identifier_invalid`).
 - Scope comparison is byte-exact against the canonical name (the `allow` entry or the catalog row), and
   the **canonical name** is what's emitted, never the caller's spelling.
 
@@ -280,7 +282,13 @@ Before compiling, `checkIdentifiers(qt, v, catalog)` checks table params first, 
    `identifier_out_of_scope` and the statement isn't sent. This doesn't depend on the snapshot's age or
    size, so cached hits and oversized catalogs can't turn an allowed name into a foreign or remote
    table. A drop-and-replace racing between the two statements on the same connection is the
-   remaining window (§7 residual risks).
+   remaining window (§7 residual risks). **The database resolves the
+   name** (revision 4): `tableInfo` looks the object up the way the statement will (`to_regclass` on
+   PostgreSQL, `OBJECT_ID` with `OBJECT_SCHEMA_NAME` on SQL Server, `INFORMATION_SCHEMA` on MySQL,
+   `system.tables` on ClickHouse) and returns the schema **as the database resolved it**; a resolved
+   schema on the system deny list, or a SQL Server object with `is_ms_shipped = 1`, is refused. So
+   collation aliases the name rule can't see (an accent- or width-insensitive SQL Server collation
+   resolving `sýs` to `sys`) are caught by the database's own resolution, not by our folding.
 6. Any failure refuses the query with status 400 before the statement runs. Failures are downstream
    errors (REL-FR-01): the query is wrong, not the plugin.
 
@@ -465,6 +473,9 @@ schemas or values as labels or log fields (OBS-NFR-01).
   database's own quoting (`quote_ident`, `QUOTENAME`, `SELECT 1 AS <ident>`); pinned-session tests
   start MySQL with `ANSI_QUOTES,NO_BACKSLASH_ESCAPES` and PostgreSQL with
   `standard_conforming_strings=off` and assert the session settings are reapplied.
+- Revision 4: on SQL Server, `events.##shared` is refused at publish and run time and a real `##shared`
+  table isn't reachable; on an accent-insensitive SQL Server database, `sýs.objects` is refused by the
+  resolved-schema check; MariaDB `SPIDER` and `S3` tables are neither listed nor accepted.
 - Lexer tests: MySQL `"a\"${x}"` refused as a reference inside a string; ClickHouse backtick identifiers
   with backslashes.
 - Runtime tests: out-of-scope value refused with zero statements executed (counting `CatalogReader`
@@ -587,3 +598,7 @@ Decided in this draft, stricter option on security (the owner may revisit):
 | 25  | Copilot (medium, security)                                                                                                | Drop-and-replace with a remote table under a cached name runs for up to 5 min                                                                                                                                                                                        | Eligibility re-checked per query on the same connection and transaction, independent of the cache; remaining two-statement window stated with a Save & test `CREATE` warning (§6.4, §7)         |
 | 26  | Copilot (medium, security)                                                                                                | `browse` was mandatory even for allow-lists and discloses more than the query scopes                                                                                                                                                                                 | `browse` optional and an explicit, reviewed metadata grant, never implied by allow-lists; disclosure tests (§6.1, §6.6, D14)                                                                    |
 | 27  | Copilot (medium, security)                                                                                                | Per-key throttle doesn't bound aggregate catalog work across 5 000 valid keys                                                                                                                                                                                        | Per-instance budget (20 snapshot reads a minute, burst 5, 4 waiters, deadline covers admission); `catalog_budget_exhausted`; sequential distinct-table test (§6.5, D15)                         |
+| 28  | Codex (P1, [4998669264](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669264), security)      | MySQL/MariaDB deny-list admits `SPIDER` and `S3`                                                                                                                                                                                                                     | Already fixed in e1f4f25 (row 24): positive local-engine allow-list; `S3` and `SPIDER` named in the eligibility tests                                                                           |
+| 29  | Codex (P1, [4998669253](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669253), security)      | Allow-scoped tables skip eligibility                                                                                                                                                                                                                                 | Already fixed in e1f4f25 (row 23): per-query eligibility check for both scopes                                                                                                                  |
+| 30  | Codex (P2, [4998669279](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669279), security)      | SQL Server `#`/`##` temporary tables ignore the schema qualifier                                                                                                                                                                                                     | Parts starting with `#` or `@` refused on SQL Server; real-database test that `events.##shared` can't escape (§6.2, §9)                                                                         |
+| 31  | Codex (P2, [4998669274](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669274), security)      | Accent- or width-insensitive SQL Server collations make `sýs` resolve to `sys` past the case-folded deny list                                                                                                                                                        | `tableInfo` resolves the object through the database and checks the **resolved** schema and `is_ms_shipped`; accent-insensitive integration test (§6.4 step 5, §9)                              |
