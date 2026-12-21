@@ -201,14 +201,18 @@ jobs:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
       # Every analyzer the plugin catalog runs (CI-FR-03): the package analyzers on the zip and the
-      # source-code analyzers (osv-scanner on pnpm-lock.yaml and go.mod, gosec, code rules) on the
-      # checked-out source. Errors (including high and critical advisories) fail the job; warnings
-      # such as "unsigned plugin" are reported only.
+      # source-code analyzers (osv-scanner on pnpm-lock.yaml and go.mod, gosec, govulncheck, code
+      # rules, virus scan) on the tracked source, as the catalog sees it from the repository: a
+      # `git archive` copy, so node_modules and build output are not scanned. Errors (including high
+      # and critical advisories) fail the job; warnings such as "unsigned plugin" are reported only.
       - name: Validate plugin
         run: |
+          source_dir="${RUNNER_TEMP}/source"
+          mkdir -p "${source_dir}"
+          git archive HEAD | tar -x -C "${source_dir}"
           docker run --pull=always \
             -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
-            -v "$PWD:/src:ro" \
+            -v "${source_dir}:/src:ro" \
             grafana/plugin-validator-cli -sourceCodeUri file:///src /archive.zip
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
