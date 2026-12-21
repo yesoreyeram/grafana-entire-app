@@ -341,7 +341,7 @@ func column(fd manifest.Field, rows []any) (*data.Field, *data.Notice) {
 	case "time":
 		vals := make([]*time.Time, len(rows))
 		for i, r := range rows {
-			vals[i] = parseTime(manifest.EvalOne(fd.Path, r))
+			vals[i] = parseTimeIn(manifest.EvalOne(fd.Path, r), fd.Unit)
 		}
 		return data.NewField(fd.Name, nil, vals), nil
 	case "boolean":

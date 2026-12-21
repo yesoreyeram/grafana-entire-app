@@ -2922,6 +2922,139 @@
         ]
       },
       "error": "health: body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "a time field can declare an epoch unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "time",
+                  "unit": "ms"
+                },
+                {
+                  "name": "n",
+                  "path": "$.n",
+                  "type": "time",
+                  "unit": "ns"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an epoch unit outside s, ms, us and ns is rejected (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "time",
+                  "unit": "h"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/frame/fields/0/unit: must be one of \"s\", \"ms\", \"us\", \"ns\""
+    },
+    {
+      "name": "only a time field has an epoch unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "time"
+                },
+                {
+                  "name": "n",
+                  "path": "$.n",
+                  "type": "number",
+                  "unit": "s"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[1].unit: only a time field has a unit"
+    },
+    {
+      "name": "a string field (the default type) has no epoch unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "unit": "ms"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].unit: only a time field has a unit"
+    },
+    {
+      "name": "a field's path is checked before its unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "t",
+                  "unit": "ms"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].path: path \"t\" must start with $"
     }
   ]
 }

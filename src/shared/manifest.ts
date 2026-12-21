@@ -37,10 +37,15 @@ export interface ManifestRequest {
   body?: string;
 }
 
+/** Epoch units a time field can declare (HTTP-FR-11); mirrors nanosPerUnit in pkg/plugin/epoch.go. */
+export type EpochUnit = 's' | 'ms' | 'us' | 'ns';
+
 export interface ManifestField {
   name: string;
   path: string;
   type?: string;
+  /** The epoch unit of a time field's numbers; detected from the value when absent (HTTP-FR-09, HTTP-FR-11). */
+  unit?: EpochUnit;
 }
 
 export interface ManifestQuery {
@@ -582,11 +587,17 @@ function validateFrame(frame: ManifestQuery['frame']): string | undefined {
     if (fieldError) {
       return `frame.fields[${i}].path: ${fieldError}`;
     }
+    if (fields[i].unit !== undefined && fields[i].type !== 'time') {
+      return `frame.fields[${i}].unit: only a time field has a unit`;
+    }
   }
   return undefined;
 }
 
-/** Every query's frame paths are valid JSONPath (MAN-FR-21), as validateFrames in pkg/manifest/frame_rules.go. */
+/**
+ * Every query's frame paths are valid JSONPath (MAN-FR-21) and only time fields declare an epoch unit (HTTP-FR-11), as
+ * validateFrames in pkg/manifest/frame_rules.go.
+ */
 export function validateFrames(manifest: Manifest): string | undefined {
   for (const q of manifest.queries) {
     const error = validateFrame(q.frame);
@@ -861,6 +872,10 @@ export function compareManifests(
         breaking.push(`Query "${id}": column "${f.name}" removed`);
       } else if ((nf.type ?? 'string') !== (f.type ?? 'string')) {
         breaking.push(`Query "${id}": column "${f.name}" changed from ${f.type ?? 'string'} to ${nf.type ?? 'string'}`);
+      } else if ((nf.unit ?? '') !== (f.unit ?? '')) {
+        changes.push(
+          `Query "${id}": column "${f.name}" unit changed from ${f.unit ?? 'detected'} to ${nf.unit ?? 'detected'}`
+        );
       }
     }
     if (JSON.stringify(pq.request) !== JSON.stringify(nq.request)) {

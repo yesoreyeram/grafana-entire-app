@@ -106,6 +106,8 @@ func (s *ChangeSummary) compareQuery(pq, nq QueryType) {
 			s.breaking("Query %q: column %q removed", id, f.Name)
 		case typeOrString(nf.Type) != typeOrString(f.Type):
 			s.breaking("Query %q: column %q changed from %s to %s", id, f.Name, typeOrString(f.Type), typeOrString(nf.Type))
+		case nf.Unit != f.Unit:
+			s.change("Query %q: column %q unit changed from %s to %s", id, f.Name, unitOrDetected(f.Unit), unitOrDetected(nf.Unit))
 		}
 	}
 	if !reflect.DeepEqual(pq.Request, nq.Request) {
@@ -186,6 +188,14 @@ func typeOrString(t string) string {
 		return "string"
 	}
 	return t
+}
+
+// unitOrDetected names a time field's epoch unit; "detected" when it has none (HTTP-FR-11).
+func unitOrDetected(u string) string {
+	if u == "" {
+		return "detected"
+	}
+	return u
 }
 
 func orNone(s string) string {

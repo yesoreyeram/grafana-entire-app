@@ -5,21 +5,22 @@ data frame.
 
 ## Functional requirements
 
-| ID         | Requirement                                                                                                                                         | Priority | Status     |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
-| HTTP-FR-01 | Resolve the base URL from the URL mode; join paths safely (no double slashes, no escaping the base path).                                           | P0       | Done       |
-| HTTP-FR-02 | Render path, query, headers and body templates; URL-encode path segments and query values.                                                          | P0       | Done       |
-| HTTP-FR-03 | Methods `GET`, `POST`; `PUT`/`PATCH`/`DELETE` are rejected for queries.                                                                             | P0       | Done       |
-| HTTP-FR-04 | Responses are parsed as JSON; non-JSON responses return a clear error with status and content type.                                                 | P0       | Done       |
-| HTTP-FR-05 | Non-2xx responses become downstream errors that include status and a truncated, secret-free body.                                                   | P0       | Done       |
-| HTTP-FR-06 | Frames carry `executedQueryString` (redacted) and `custom.manifest`.                                                                                | P0       | Done       |
-| HTTP-FR-07 | Support multiple queries per request concurrently, bounded per request.                                                                             | P1       | Todo       |
-| HTTP-FR-08 | Pagination per MAN-FR-13.                                                                                                                           | P1       | Todo       |
-| HTTP-FR-09 | Time fields accept RFC 3339, epoch seconds and epoch milliseconds.                                                                                  | P0       | Done       |
-| HTTP-FR-10 | Alerting and recorded queries work (backend-only execution, no browser dependency).                                                                 | P0       | Done       |
-| HTTP-FR-11 | Time fields can declare an explicit epoch unit (`s`, `ms`, `us`, `ns`) or layout that overrides detection.                                          | P1       | Todo       |
-| HTTP-FR-12 | A query can declare `format: time_series` so a long JSON result (time, label and value columns) becomes wide series, as sql queries do (SQL-FR-06). | P1       | Todo       |
-| HTTP-FR-13 | Integers in JSON responses keep full precision: decoded as `json.Number`, never rounded through float64 above 2^53.                                 | P1       | Done (#68) |
+| ID         | Requirement                                                                                                                                                                        | Priority | Status     |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------- |
+| HTTP-FR-01 | Resolve the base URL from the URL mode; join paths safely (no double slashes, no escaping the base path).                                                                          | P0       | Done       |
+| HTTP-FR-02 | Render path, query, headers and body templates; URL-encode path segments and query values.                                                                                         | P0       | Done       |
+| HTTP-FR-03 | Methods `GET`, `POST`; `PUT`/`PATCH`/`DELETE` are rejected for queries.                                                                                                            | P0       | Done       |
+| HTTP-FR-04 | Responses are parsed as JSON; non-JSON responses return a clear error with status and content type.                                                                                | P0       | Done       |
+| HTTP-FR-05 | Non-2xx responses become downstream errors that include status and a truncated, secret-free body.                                                                                  | P0       | Done       |
+| HTTP-FR-06 | Frames carry `executedQueryString` (redacted) and `custom.manifest`.                                                                                                               | P0       | Done       |
+| HTTP-FR-07 | Support multiple queries per request concurrently, bounded per request.                                                                                                            | P1       | Todo       |
+| HTTP-FR-08 | Pagination per MAN-FR-13.                                                                                                                                                          | P1       | Todo       |
+| HTTP-FR-09 | Time fields accept RFC 3339, epoch seconds and epoch milliseconds.                                                                                                                 | P0       | Done       |
+| HTTP-FR-10 | Alerting and recorded queries work (backend-only execution, no browser dependency).                                                                                                | P0       | Done       |
+| HTTP-FR-11 | Time fields can declare an explicit epoch unit (`s`, `ms`, `us`, `ns`) that overrides detection.                                                                                   | P1       | Done (#90) |
+| HTTP-FR-12 | A query can declare `format: time_series` so a long JSON result (time, label and value columns) becomes wide series, as sql queries do (SQL-FR-06).                                | P1       | Todo       |
+| HTTP-FR-13 | Integers in JSON responses keep full precision: decoded as `json.Number`, never rounded through float64 above 2^53.                                                                | P1       | Done (#68) |
+| HTTP-FR-14 | Time fields can declare a text layout that overrides detection (e.g. `DD/MM/YYYY HH:mm`), checked by both validators when the manifest is validated; split from HTTP-FR-11 in #90. | P1       | Todo       |
 
 ## Non-functional requirements
 

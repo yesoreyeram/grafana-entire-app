@@ -250,6 +250,8 @@ editor shows exactly what publishing would report:
         "rows": "$.data",
         "fields": [
           { "name": "time", "path": "$.created_at", "type": "time" },
+          // unit (s, ms, us, ns) reads epoch numbers in that unit instead of detecting it.
+          { "name": "paid", "path": "$.paid_at_us", "type": "time", "unit": "us" },
           { "name": "total", "path": "$.amount", "type": "number" },
         ],
       },
@@ -373,8 +375,11 @@ HTTP connections are closed before the plugin exits.
 
 **Time fields:** a `time` column accepts RFC 3339 text with any offset (also with a space instead of
 `T`, without an offset, read as UTC, or a bare date), and epoch seconds or milliseconds as numbers or
-numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. Times are
-returned in UTC; anything else, or a time outside years 1 to 9999, becomes an empty cell.
+numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. A field that
+declares `"unit"` (`s`, `ms`, `us` or `ns`) skips detection: its value is always that many units since
+the epoch (a JSON number or numeric string, fractions allowed, nanoseconds exact), and text such as
+RFC 3339 becomes an empty cell. Only `time` fields take a unit. Times are returned in UTC; anything
+else, or a time outside years 1 to 9999, becomes an empty cell.
 
 **Number fields:** JSON numbers keep every digit. A `number` column is a float64 while that is exact;
 when its integers need more than 53 bits it becomes an int64 (or uint64) column, exact in alerts,
