@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Status         | Draft (revision 6, after Codex review)                                                                                                                                                           |
+| Status         | Draft (revision 7, after Codex review)                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                |
 | Created        | 2026-12-21                                                                                                                                                                                       |
 | Area           | registry, scalability, reliability, security                                                                                                                                                     |
@@ -377,13 +377,17 @@ control. To keep it (G5):
 **Which store is in use** is decided by `RegistryState`, writable only by the app's account, plus a
 marker that old builds and readers that can't reach the state can see. Every case fails closed:
 
-| `RegistryState`                                                | `jsonData.registryStore` marker | Readers                                                     | Writers                                                            |
-| -------------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------ |
-| kind not served, no marker                                     | absent                          | settings store (today)                                      | settings store (today)                                             |
-| absent, no object of any kind                                  | absent                          | settings store                                              | settings store; each save re-reads the state, uncached, first      |
-| `migrating`                                                    | any                             | settings store; `registryFrozen` once the marker is written | **refused**: `503` `registry_migrating`                            |
-| `active`                                                       | any                             | App Platform store                                          | App Platform store; settings writes refused                        |
-| absent or unreadable, but the marker or any kind object exists | any                             | **fail closed**: cached copy up to 10 min, then fail        | **refused**: `503` `registry_unavailable`; error log, audit, alert |
+| `RegistryState`                                                   | `jsonData.registryStore` marker | Readers                                                     | Writers                                                            |
+| ----------------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| kind not served, no marker                                        | absent                          | settings store (today)                                      | settings store (today)                                             |
+| absent, no registry object¹                                       | absent                          | settings store                                              | settings store; each save re-reads the state, uncached, first      |
+| `migrating`                                                       | any                             | settings store; `registryFrozen` once the marker is written | **refused**: `503` `registry_migrating`                            |
+| `active`                                                          | any                             | App Platform store                                          | App Platform store; settings writes refused                        |
+| absent or unreadable, but the marker or a registry object¹ exists | any                             | **fail closed**: cached copy up to 10 min, then fail        | **refused**: `503` `registry_unavailable`; error log, audit, alert |
+
+¹ A **registry object** is a `Manifest`, `ManifestRevision` or `ManifestDraft`. `RegistryJournal`
+records are written by design while the settings store is in use (step 5), so they never count as
+evidence that the App Platform store is in use.
 
 Migration of an **existing** registry starts **only** from the admin action (**Move registry
 storage**, §8), never automatically, because older builds don't read `RegistryState`: the admin
@@ -449,10 +453,12 @@ lease, so a holder that paused past its lease must be unable to change anything 
 
 - Every object the migration writes carries `entire.migration/epoch=<epoch>`. An object whose stamp
   differs from `RegistryState.epoch` is **inert**: readers (app and datasource, which read
-  `RegistryState` anyway) treat it as absent, writers never build on it, and the sweeper deletes it.
+  `RegistryState` anyway) treat it as absent, writers never build on it, and the sweeper deletes it, but **only while `RegistryState` is `active`**: during `migrating` and
+  `activating` the sweeper never touches an object carrying a migration stamp, whatever its epoch, so a
+  takeover can't lose the previous holder's work before re-stamping it.
 - A holder may update or delete only objects it **read** with its own epoch stamp, using that read's
   `resourceVersion` as the precondition. On takeover, the new holder first re-stamps every object of the
-  run with the new epoch (conditional writes), so any later write by the old holder fails its
+  run, **whatever epoch it carries**, with the new epoch (conditional writes) before any other step, so any later write by the old holder fails its
   precondition, and anything the old holder creates afterwards carries the old epoch and is inert.
 - At activation (step 4.1) `RegistryState` records the final epoch. Every normal registry write after
   activation removes the migration stamp from the object it commits, which changes its
@@ -689,3 +695,5 @@ tests green; docs and upgrade notes published; no open security finding.
 | 31  | Codex (P2)                     | Publish step 0 required a saved draft, breaking imports and direct publishes.                                                                                                                                                                         | Request content is published as today; a draft, if any, is checked against `Expected.Draft` and recorded; RFC 0004 and 0006 checks layer on top (§6.5 Publish).                                                                  |
 | 32  | Codex (P1)                     | A paused settings writer committing before the activation save is overwritten and undetectable.                                                                                                                                                       | Create-only `RegistryJournal` record before every settings-store write (no name or content), `lastOperationId` per entry, copied IDs in `sourceDigests`; uncopied journal entries reported with their audit lines (§6.8 step 5). |
 | 33  | Codex (P2)                     | Delete ignored `Expected.Draft` and could remove another editor's newer draft.                                                                                                                                                                        | Draft lock conditional on `Expected.Draft` before the tombstone commit; draft saves refused while locked; lock released if the commit fails (§6.5 Delete).                                                                       |
+| 34  | Codex (P1)                     | Pre-migration `RegistryJournal` records count as App Platform objects and make the settings store fail closed.                                                                                                                                        | Presence test counts only `Manifest`, `ManifestRevision` and `ManifestDraft` (§6.8 table, footnote).                                                                                                                             |
+| 35  | Codex (P1)                     | After a takeover bumps the epoch, the sweeper could delete the previous holder's objects before they are re-stamped.                                                                                                                                  | Sweeper deletes stale-epoch objects only while `active`; never touches migration-stamped objects during `migrating` or `activating`; takeover re-stamps every run object first (§6.8 fencing).                                   |
