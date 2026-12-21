@@ -82,15 +82,13 @@
     "ajv": "8.20.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^6.30.6",
+    "react-router-dom": "^7.18.8",
     "rxjs": "^7.8.2"
   },
   "packageManager": "pnpm@10.26.1",
   "pnpm": {
-    "auditConfig": {
-      "ignoreGhsas": [
-        "GHSA-x8j4-g9rr-8j87"
-      ]
+    "overrides": {
+      "react-router-dom-v5-compat>react-router": "^7.18.8"
     }
   }
 }
