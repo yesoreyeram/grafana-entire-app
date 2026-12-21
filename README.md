@@ -19,12 +19,12 @@ per API.
 
 ## Storage model
 
-| What                | Stored in                                                                      | Notes                                                                                                                                    |
-| ------------------- | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Manifest registry   | App plugin settings, `jsonData.registry` (one per org)                         | Each entry: the **published** manifest, an optional **draft**, and the last 10 published revisions                                       |
-| Connection settings | Datasource `url` and `jsonData` (`manifest`, `authType`, `username`, `config`) | One manifest → many connections                                                                                                          |
-| Connection secrets  | Datasource `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`)    | Encrypted by Grafana; redacted (`***`) in the query inspector, errors, logs and spans; secrets under 3 characters withhold those details |
-| Permissions         | Standard datasource RBAC                                                       | Per connection                                                                                                                           |
+| What                | Stored in                                                                      | Notes                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Manifest registry   | App plugin settings, `jsonData.registry` (one per org)                         | Each entry: the **published** manifest, an optional **draft**, and the last 10 published revisions                                                      |
+| Connection settings | Datasource `url` and `jsonData` (`manifest`, `authType`, `username`, `config`) | One manifest → many connections                                                                                                                         |
+| Connection secrets  | Datasource `secureJsonData` (`password`, `token`, `apiKey`, `config.<key>`)    | Encrypted by Grafana; redacted (`***`) in the query inspector, errors, logs, spans and returned data; secrets under 3 characters withhold those details |
+| Permissions         | Standard datasource RBAC                                                       | Per connection                                                                                                                                          |
 
 **Live manifests.** A connection stores only the manifest **name** and always runs the currently
 published manifest. There is no version pinning. Editing saves a **draft**, which you can run in

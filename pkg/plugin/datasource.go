@@ -266,6 +266,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	frame.RefID = q.RefID
 	frame.SetMeta(meta)
+	d.frameRedactor().apply(frame)
 	return backend.DataResponse{Frames: data.Frames{frame}}
 }
 

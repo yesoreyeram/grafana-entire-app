@@ -101,6 +101,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	if err != nil {
 		return withMeta(userError(backend.StatusBadRequest, fmt.Sprintf("query %q: %v", qt.ID, err)), q.RefID, meta)
 	}
+	d.frameRedactor().apply(frame)
 	frame.Name = qt.ID
 	frame.RefID = q.RefID
 	mergeMeta(frame, meta)
