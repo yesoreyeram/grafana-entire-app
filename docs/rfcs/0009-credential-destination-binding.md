@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 7)                                                                                                                                                                                             |
+| Status         | Draft (revision 8)                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -446,7 +446,7 @@ Grafana's authorization API as RFC 0004 does (fail closed: no ID token or no ans
 (`src/shared/manifest.ts:756`, message for message, shared fixtures) mark as **breaking** every change
 that would make bound credentials stop:
 
-- a `static` base URL whose canonical origin or path prefix changed (so a change of host case alone is
+- a `static` base URL whose canonical origin, path or base-URL query changed (so a change of host case alone is
   not breaking; today a same-type URL change is only listed under `Changes`, `compare.go:167-171`);
 - **any** change to a `template` base URL string, because its origin and path depend on connection values
   and can't be judged at publish time;
@@ -780,3 +780,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 46  | Copilot ([4997068328](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068328))           | `sql/effective` is admin-only and string connections are read-only                                                                                                                         | String-provisioned credentials are provisioning-only (§6.9)                                                                                                                                   |
 | 47  | Copilot (PR summary of round 1, item 7, security)                                                                  | An old key can be re-added by provisioning or the API after a one-time purge                                                                                                               | The purge runs as the last step immediately before rollback with datasource writes frozen, then a dry run must report zero old keys; test for a re-added key (§6.7)                           |
 | 48  | Copilot (PR summary of round 1, item 10)                                                                           | R3 needs an explicit owner decision, as in RFC 0008                                                                                                                                        | Recorded as §14 Q12 with the draft's position; items 1–9 of the summary are rows 29–46                                                                                                        |
+| 49  | Codex (P2)                                                                                                         | A static base-URL query change (`?tenant=a` → `?tenant=b`) stops connections but wasn't breaking                                                                                           | `Compare` and `compareManifests` compare the canonical base-URL query too; shared fixture (§6.8)                                                                                              |
