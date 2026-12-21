@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 18)                                                                                                                                                                                            |
+| Status         | Draft (revision 19)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -205,8 +205,8 @@ reverted needs no settings reload:
 
 | Envelope                                    | Keys                                                                                                                                                                   |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                                     |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                       |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                  |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                    |
 | OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy` and `setId`** (the amendments of §6.9) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
@@ -231,7 +231,19 @@ reverted needs no settings reload:
   credentials asks for all of them in the same save and gives every envelope a new `setId`. RFC 0008's
   `oauth2Client` joins the same set when both exist. A regression test replaces only the tenant secret
   and asserts the token is refused; another covers an OAuth2 connection with a secret routing field
-  (matching set passes, replacing only that field is refused).
+  (matching set passes, replacing only that field is refused). **Access tokens** (RFC 0008) belong to the
+  set of the `oauth2Client` envelope that obtained them: a cache entry records that envelope's `setId`, and
+  sending a token, cached or fresh, adds `oauth2Client` with that `setId` to the request's used set, so a
+  token can't be combined with routing secrets from another set.
+- `templatesDigest`: SHA-256 (JCS) over **every request template that uses this credential** in the
+  published manifest when it is entered, in query order: method, path, query and header templates, body,
+  SQL statement and the health request, plus every request of the same queries that **could** carry a
+  secret of the set. The runtime recomputes it from the manifest actually run and refuses a mismatch
+  (`request_changed`). This binds routing a publisher controls: replacing `X-Tenant-Key:
+${config.tenantKey}` with a literal tenant removes the routing secret from the used set, but changes the
+  template, so the retained token is refused before any upstream call. Cost: any change to a request that
+  uses a credential needs the credentials re-entered; `Compare` marks it breaking (§6.8). This settles
+  §14 Q12 the strict way.
 - `sqlTarget`: the driver, the lower-case IDNA host and the port with the driver's default filled in
   (`defaultPorts`, `endpoint.go:38`). For a connection string (RFC 0002) it's the string's effective
   target (§6.9).
@@ -359,7 +371,9 @@ manifest declares no health request (`pkg/plugin/datasource.go:310-314`), and a 
 `secret` fields queries use. Before any health result or network call, Save & test therefore runs a
 **binding preflight**, which separates absent from stored credentials: every **stored** `bound.*`
 envelope (the active auth type's credential and any `secret` field) must parse and match the current
-`apiBase`, `configDigest`, transport and positions; a **missing** envelope fails only for the active auth
+`apiBase`, `configDigest`, `templatesDigest`, transport and positions, and **all stored envelopes must
+share one `setId`** (a partial API update fails here even when the health request doesn't use the
+replaced secret, and when there is no health request; both tested); a **missing** envelope fails only for the active auth
 type's credential, a `required` secret field, or a field the health request uses. An optional secret
 field that was never set stays allowed, as `checkRequiredFields` allows it today
 (`pkg/plugin/required.go`); a query that later needs it fails then with `credential_unbound`. Otherwise
@@ -429,7 +443,7 @@ resource `GET credential-status` renders the current destination with the **stor
 returns, per key, `{key, states, boundAddress, boundTransport, currentTransport}`. `states` is the list of
 **every** mismatch found, or `["ok"]`, from the full reason set: `credential_unbound`,
 `legacy_credentials_present`, `api_address_changed`, `config_changed`, `tls_changed`, `ca_changed`,
-`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`, `credential_set_mismatch`.
+`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`, `credential_set_mismatch`, `request_changed`.
 `boundTransport` and
 `currentTransport` are the non-secret transport values (`scheme`, `tlsSkipVerify`, `serverName`,
 `caDigest`, `proxy`, or `tlsMode` for SQL), so the editor can show and confirm a downgrade from the
@@ -495,7 +509,8 @@ that would make bound credentials stop:
   defaults feed `configDigest` (§6.1);
 - a change of URL type;
 - a changed `auth.apiKey.in` or `name` (`compareAuth`, `compare.go:32`, compares only types today);
-- a change in `secretPositions(manifest, key)` for any `secret` field (U4);
+- a change in `secretPositions(manifest, key)` for any `secret` field (U4), and any change to a request
+  template that uses a credential (`templatesDigest`);
 - (already breaking) a SQL `driver` change (`compare.go:35`).
 
 The message says why: "Base URL changed (api.vendor.com → api2.vendor.com): connections with saved
@@ -511,7 +526,7 @@ host and path changes for non-OAuth2 credentials (§6.9).
   `redirect_outside_api_base`, plus this RFC's `credential_unbound`, `tls_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
   `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `credential_set_mismatch`; RFC 0008's `client_secret_unbound` stays for
+  `credential_set_mismatch`, `request_changed`; RFC 0008's `client_secret_unbound` stays for
   OAuth2) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
   are deliberate: OAuth2 refuses `serverName`, `http` and skip-verify outright, other credentials bind
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
@@ -571,7 +586,9 @@ upstream API or database, network observer, an older plugin build during rollbac
   not the owner's.
 - R2: The TLS client certificate is presented to whatever host the connection dials; the host learns
   the public certificate, not the key. Binding it would force a key re-entry on every URL change.
-- R3: Within the bound destination and positions a publisher still decides which paths and values a
+- R3 (narrowed in revision 19 by `templatesDigest`): requests that use **no** credential remain the
+  publisher's to change; within credential-bearing requests nothing changes without re-entry. Before
+  revision 19: within the bound destination and positions a publisher still decided which paths and values a
   query sends (RFC 0004 §6.8). Responses that echo credentials are redacted (AUTH-NFR-07).
 - R4: The canonical renderer is shared with RFC 0008; a bug there affects both. Fuzzing and shared
   fixtures are the control.
@@ -630,7 +647,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   first) with reasons `credential_unbound`, `api_address_changed`, `tls_changed`, `ca_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
   `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `credential_set_mismatch`, `redirect_outside_api_base`. Draft runs aren't
+  `credential_set_mismatch`, `request_changed`, `redirect_outside_api_base`. Draft runs aren't
   counted (`observeQuery` already skips them).
 - One `warn` log line per connection instance and reason, with `datasourceUid`, manifest, key name and
   reason; never the secret, envelope, URL path or host. The query span gets a `credential_refused`
@@ -784,12 +801,10 @@ Decided in this draft (stricter option on security; the owner may revisit):
     stays least-privilege: old keys refuse the connection on the new build, the purge is the documented
     upgrade step and rollback prerequisite, and automated purging is rejected (§10 alternative 9). If
     the owner prefers to grant the app `datasources:write` for an automatic purge, §6.7 changes.
-12. **Publisher changes within the bound base** (R3: a publisher can change request paths and query
-    values under the bound `apiBase` without re-entry). **Owner decision**, as in RFC 0008. This draft
-    takes the stricter option available without binding every request: `Compare` already marks as
-    breaking every change to a `secret` field's positions and to the base URL; path and query changes
-    that use no secret stay non-breaking, because binding every rendered request would make every
-    query edit a credential re-entry. RFC 0004 §6.8 still gates such changes in drafts.
+12. **Publisher changes within the bound base** (R3). **Decided strict** in revision 19 after review
+    showed a publisher could drop a routing secret from a request: every request template that uses a
+    credential is bound (`templatesDigest`, §6.1) and changing one needs re-entry. Requests that use no
+    credential stay free to change. Still an owner decision to relax, as in RFC 0008.
 
 ## 15. Review log
 
@@ -863,3 +878,6 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 66  | Copilot re-review of revision 15                                                                                                                                                                                                                                                                                 | No regression test for the no-reload kind revert; `credential_kind_changed` missing from the reason list and the metric                                                                    | Test added (§9); reason added to §6.9's vocabulary and `entire_secret_refused_total`                                                                                                          |
 | 67  | Copilot round 5 ([4997269826](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997269826), security)                                                                                                                                                                                       | A secret field can route (tenant key in a header); replacing only it redirects a retained token, since `configDigest` excludes secrets                                                     | `setId` shared by every envelope of one credential set; every credential a request uses must match; replacing one means re-entering all; regression test (§6.1)                               |
 | 68  | Codex (P2)                                                                                                                                                                                                                                                                                                       | `oauth2Client` joins the credential set but its exact key set lacks `setId`                                                                                                                | `setId` added to the OAuth2 key set and RFC 0008 amendments; OAuth2 plus routing-secret test (§6.1, §6.9)                                                                                     |
+| 69  | Copilot re-review of revision 17, item 1 (security)                                                                                                                                                                                                                                                              | A publisher can replace a routing secret with a literal, dropping it from the used set so the set check passes                                                                             | `templatesDigest` binds every request template that uses a credential; `request_changed`; `Compare` breaking; Q12 decided strict (§6.1, §6.8, §14)                                            |
+| 70  | Copilot re-review of revision 17, item 2 (security)                                                                                                                                                                                                                                                              | OAuth2 set membership end to end, including cached tokens                                                                                                                                  | `setId` in the OAuth2 key set (row 68); tokens carry their client envelope's `setId` into the used set (§6.1)                                                                                 |
+| 71  | Copilot re-review of revision 17, item 3                                                                                                                                                                                                                                                                         | Save & test preflight doesn't check set consistency                                                                                                                                        | All stored envelopes must share one `setId` in the preflight; tests without and with a health request (§6.4)                                                                                  |
