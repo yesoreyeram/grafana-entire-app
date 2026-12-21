@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 26)                                                                                                                                                          |
+| Status         | Draft (revision 27)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -323,7 +323,10 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   or pages than it said **counted from the requested start** (expected items = `max(0, total - start)`
   for `offset`; expected pages = `max(0, totalPages - (start - firstPage))` for `page`, where `firstPage` (0 or 1,
   default 1) is the API's numbering base and `start` defaults to `firstPage`), and not by `max_pages`, the query fails; so does a count **above** the start-adjusted total at
-  any point (`total: 0` with a non-empty page): the API capped `per_page` below
+  any point (`total: 0` with a non-empty page). Received pages and items are counted only for
+  **non-empty** pages, so the empty discovery page of a zero result (`{"totalPages": 0, "items": []}`), or
+  an empty page when `start` is past the last page, ends the query successfully with no rows; fixtures
+  for both: the API capped `per_page` below
   `size` or changed underneath, and the result is partial.
 - **Call budgets beyond one query.** `maxPages` bounds one query, but one `QueryData` request can carry
   many refs and many requests can run at once. Phase 1 therefore adds, per replica: a **per-request
@@ -925,3 +928,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 124 | Copilot r9 (4998585068)                                                                                         | Resolved URLs can grow unbounded; example lacks scope                                                                                                                                                                                                 | 8 KiB cap after resolution and for redirects; example declares an approved scope                                                                                                                                             |
 | 125 | Copilot r9 (4998585107)                                                                                         | Scope compared without the base path                                                                                                                                                                                                                  | Rendered scope joined to the base path before comparison; non-root base fixture                                                                                                                                              |
 | 126 | Copilot r9 (4998585140)                                                                                         | Initial `page=1` bound                                                                                                                                                                                                                                | Already fixed in revision 22 (row 108)                                                                                                                                                                                       |
+| 127 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998604506))          | Empty discovery page with `totalPages: 0` treated as too many pages                                                                                                                                                                                   | Only non-empty pages count against totals; zero-result and start-past-end fixtures                                                                                                                                           |
