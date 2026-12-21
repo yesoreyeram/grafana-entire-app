@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 25)                                                                                                                                                          |
+| Status         | Draft (revision 26)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -176,8 +176,13 @@ Validation rules (both validators, same messages, fixtures in `pkg/manifest/test
   spelling (`[*]`, `.*`, `['*']`), e.g. `$.orders[*].lines[*]` or `$.orders.*.lines.*`; the evaluator
   supports no filters or recursive descent, which validation already rejects: the default would count lines
   instead of orders, skipping orders or ending early on a page of orders without lines. The default
-  (`frame.rows`) is allowed only for a single-collection path such as `$.items`, `$.items[*]` or `$`.
-- `link` may not be combined with a `secret` connection field (or `${config.<secret>}`) in `request.query`:
+  (`frame.rows`) is allowed only when it is a **property path with at most one terminal wildcard**
+  (`$`, `$.items`, `$.data.items[*]`); an index (`$.orders[0].lines[*]`) or a non-terminal wildcard
+  (`$.orders[*].lines`) anywhere requires an explicit `items`. Validation and runtime fixtures cover both.
+- `link` may not be combined with a `secret` connection field (or `${config.<secret>}`) in `request.query`,
+  `request.path` or `scope` (check 5a would keep it in every link and step 6 would refuse every link);
+  for the other strategies, a redirect that keeps a secret URL component is refused by step 6 as well.
+  Same rule:
   the runtime never re-adds a secret to an upstream-named URL, and a link that echoes it is refused by
   step 6. Credentials reach next links only through `setAuth` and the API-key setter.
 - `link` only with `method: GET` **and no `request.body`** (`buildRequest` renders bodies for GET too, and
@@ -280,7 +285,8 @@ for page := 1; ; page++ {
     req  := page 1 or strategy == cursor/offset/page ? buildRequest(ctx, m, qt.Request, vars+pageState)
                                                      : buildNextRequest(ctx, m, nextURL, vars)   // §6.5
     res  := doJSON(client, req, budget.remaining)   // per-page read limited by what's left
-    rows := toRows(qt.Frame, res.body)              // frame.rows evaluated per page, raw body dropped
+    rows := toRows(qt.Frame, res.body)              // unwraps only collection selectors, never enumerating ones
+    allRows = append(allRows, rows...)              // accumulated before the completion check; raw body dropped
     items := count(pagination.items or frame.rows match, res.body) // raw items, before flattening
     budget.remaining -= res.bytes
     next, stop := strategy.advance(res, items)      // raw item count, never frame rows
@@ -301,7 +307,13 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   and the runtime, never by spelling), counts
   its matches, so an item that is itself an array counts as one; a **collection** selector, without a
   trailing wildcard (`$.items`, `$`), must match exactly one array and counts its elements, and
-  anything else (no match is zero; an object or several matches) is an error. A short page (fewer items than
+  anything else is an error. **Missing is not empty**: the selector's parent must exist and, for a
+  collection, be an array; a 200 response without it (`{"error":"rate limited"}`) fails the query instead of
+  ending it, and only an existing empty array (or zero wildcard matches over an existing array) counts as
+  zero items. For `page` without `totalPages`, a non-empty page shorter than `size` makes advancement ambiguous
+  (the API may number pages by the requested width but cap rows), so the query **fails closed** with a
+  message to declare `totalPages` or lower `size`; `offset` has no such ambiguity because it advances by
+  items received. A short page (fewer items than
   `size`) does **not** end the loop: APIs silently cap `per_page`, and a short page then looks like the
   last one. Without `total`/`totalPages` the loop asks for one more page and ends on an empty one; with
   them it ends when they are reached. `link`: no `rel="next"` link or an empty `next`. The offset advances by the page's **raw item count** (never by frame rows, never by the requested
@@ -334,7 +346,9 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   copied into the frame, including object values serialized by `stringify`) may total at most the
   connection's response limit, counted before each copy; exceeding any of these stops with `bytes`
   ("result too large"). This catches 1 000 fields each selecting a 10 MiB object. Frame mapping
-  runs under the same deadline as the network reads and checks it every 10 000 rows.
+  runs under the same deadline as the network reads and checks it every 10 000 rows **and** inside
+  collection traversal and value serialization (every 10 000 nodes visited), so one large mapped value
+  can't outlive the deadline; test with a single row whose field selects a huge array.
 - **Time.** The loop derives a context with the deadline; each page request inherits it, so the HTTP
   client's per-request timeout and the overall deadline both apply, whichever comes first.
   Cancellation (REL-FR-05) stops the loop between and during pages; pages already fetched are dropped.
@@ -380,10 +394,11 @@ A next link is **untrusted upstream data**. `nextLink` accepts it only if all ho
 otherwise stops with `refused` **before** building a request. Refusal messages, logs and spans never
 quote the link or a cursor.
 
-1. Length at most 8 KiB; it parses as a URL reference; a relative reference is resolved against the
+1. Length at most 8 KiB **before and after** resolution (the resolved URL, and every redirect URL, is
+   capped at 8 KiB before it is stored or sent, so repeated relative links can't grow it); it parses as a URL reference; a relative reference is resolved against the
    **final URL of the current page's response** (after its redirects, each of which already passed the
    same checks; RFC 3986 §5), so `/v1/a` redirected to `/v1/b/` with `Link: <?page=2>` asks for
-   `/v1/b/?page=2`.
+   `/v1/b/?page=2` (which needs a declared and approved `scope: "/v1/"` to pass check 5a).
 2. Scheme `http` or `https`, no user info, fragment dropped.
 3. **Same origin** as the API base, by a new `canonicalOrigin` helper (lower-case scheme and host, IDNA
    A-label, default port removed). The redirect guard's `sameOrigin` is left as it is. An `https` base
@@ -406,7 +421,9 @@ quote the link or a cursor.
    link, because a tenant often lives in `request.path` or `request.query`, not in the base URL: the
    link's escaped path must **equal** page 1's rendered path (`/api/tenants/a/items`), unless the
    manifest declares `pagination.scope`, a path template rendered like `request.path` (for example
-   `/api/tenants/${config.tenant}/`) that the link's path must then start with segment by segment. The
+   `/api/tenants/${config.tenant}/`) that the link's path must then start with segment by segment, **after joining the rendered scope to
+   the base URL's path** exactly as `joinPath` joins `request.path` (base `/api`, scope `/tenants/acme` →
+   `/api/tenants/acme`); a non-root base URL fixture covers it. The
    scope must be a segment prefix of `request.path`'s **template** that keeps every templated segment
    (so `/api/tenants/` is invalid for `/api/tenants/${config.tenant}/items`): a scope can widen the static
    tail, never drop a tenant-bearing segment. At runtime the rendered scope must also contain page 1's
@@ -896,3 +913,15 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 112 | Copilot r8 (comment 7905620603)                                                                                 | HTTP-PAG-20 contradicts `continuationKeys`                                                                                                                                                                                                            | Requirement aligned; page-1 `page=1` → `page=2` case                                                                                                                                                                         |
 | 113 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998413677))          | Pre-mapping `next` replacement erases a record's numeric ID used as cursor                                                                                                                                                                            | Replacement only for opaque tokens outside the records `frame.rows` selects; record fields, numeric and short cursors stay intact; fixture with a numeric record ID as cursor                                                |
 | 114 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998434335))          | Merged-frame redaction still masks long record-backed string cursors                                                                                                                                                                                  | Record-backed cursors are not registered as frame tokens; still masked in URLs, summaries, traces, logs; UUID record-ID fixture                                                                                              |
+| 115 | Copilot r9 (4998584242)                                                                                         | Default item selector unsafe for indexes and non-terminal wildcards                                                                                                                                                                                   | Default only for property paths with at most one terminal wildcard; fixtures                                                                                                                                                 |
+| 116 | Copilot r9 (4998584611)                                                                                         | `toRows` unwraps tuples; rows never accumulated                                                                                                                                                                                                       | Only collection selectors unwrap; rows accumulated before the completion check; one-tuple final page test                                                                                                                    |
+| 117 | Copilot r9 (4998584776)                                                                                         | Missing collection treated as completion                                                                                                                                                                                                              | Missing is not empty: absent parent or wrong shape fails the query; test after a non-empty page                                                                                                                              |
+| 118 | Copilot r9 (4998584816)                                                                                         | Page-number strategy with capped rows skips records                                                                                                                                                                                                   | `page` without `totalPages` fails closed on a non-empty short page; separate test                                                                                                                                            |
+| 119 | Copilot r9 (4998584853)                                                                                         | Literal tenant segment                                                                                                                                                                                                                                | Already fixed in revision 23 (row 111, connection-approved scope)                                                                                                                                                            |
+| 120 | Copilot r9 (4998584899)                                                                                         | POST redirects change method/body                                                                                                                                                                                                                     | Already fixed in revision 22 (row 103)                                                                                                                                                                                       |
+| 121 | Copilot r9 (4998584944)                                                                                         | `continuationKeys` undefined                                                                                                                                                                                                                          | Already fixed in revision 22 (row 109)                                                                                                                                                                                       |
+| 122 | Copilot r9 (4998584990)                                                                                         | Secrets in `request.path` or `scope` with `link`                                                                                                                                                                                                      | Validation rejects them; redirects keeping secret URL components refused for all strategies                                                                                                                                  |
+| 123 | Copilot r9 (4998585036)                                                                                         | Cancellation only between rows                                                                                                                                                                                                                        | Checks inside traversal and serialization; large single-row test                                                                                                                                                             |
+| 124 | Copilot r9 (4998585068)                                                                                         | Resolved URLs can grow unbounded; example lacks scope                                                                                                                                                                                                 | 8 KiB cap after resolution and for redirects; example declares an approved scope                                                                                                                                             |
+| 125 | Copilot r9 (4998585107)                                                                                         | Scope compared without the base path                                                                                                                                                                                                                  | Rendered scope joined to the base path before comparison; non-root base fixture                                                                                                                                              |
+| 126 | Copilot r9 (4998585140)                                                                                         | Initial `page=1` bound                                                                                                                                                                                                                                | Already fixed in revision 22 (row 108)                                                                                                                                                                                       |
