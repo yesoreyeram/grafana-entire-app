@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 12)                                                                                                                                                          |
+| Status         | Draft (revision 13)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -419,6 +419,12 @@ header is masked whole in inspected responses; the value at the `next` JSONPath 
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
 
+**Error bodies.** For pages after the first, the error snippet of a non-2xx response (`errorSnippet`,
+`pkg/plugin/response.go:54-55`) is redacted for the page's own continuation values too: every
+occurrence of the cursor or next-link URL (and its path suffix and query values), raw and in any
+percent-encoded or JSON-escaped spelling, becomes `<continuation>` **before** the snippet is cut, the
+same redact-then-cut order as AUTH-NFR-01. Test: page 2 answers 400 with a body echoing its token.
+
 **Inspection metadata is bounded.** Inspected queries keep response headers only for page 1 and the last
 page, at most 16 KiB of headers per page and 64 KiB per query (the rest replaced by a "headers
 truncated" marker); per-page summaries of the other pages carry status, rows, bytes and duration only.
@@ -719,3 +725,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 52  | Copilot r1 (4997900915)                                                                                         | Alerting behaviour assumed, not verified                                                                                                                                                                                                              | Phase 0 gate with evidence on minimum and latest Grafana (§13)                                                                                                                                                      |
 | 53  | Copilot r1 (4997900502, 534, 599, 622, 648, 697, 867)                                                           | Array count, capped pages, relative-link base, `%3b`, encoded secrets, redirect base query, phase-1 redirect policy                                                                                                                                   | Already fixed in revisions 4-7 (rows 24, 28-33, 35-36); review was of 528053f                                                                                                                                       |
 | 54  | Copilot r1 (4997900674)                                                                                         | A secret query value has no working continuation with `link`                                                                                                                                                                                          | Validators reject `link` with a secret connection field in `request.query`; credentials only via `setAuth`/API-key setter (§6.1); fixture                                                                           |
+| 55  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997901213))          | A non-2xx continuation page can echo its token in the error snippet                                                                                                                                                                                   | Continuation-aware redaction before truncation for pages after the first (§6.5 Error bodies); test with page 2 returning 400 that echoes its token (HTTP-PAG-18)                                                    |
