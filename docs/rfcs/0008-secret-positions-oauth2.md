@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 19)                                                                                                                                                                                                         |
+| Status         | Draft (revision 20)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -162,12 +162,12 @@ already uses, so composite manifests need no second schema:
 }
 ```
 
-| Placement      | Allowed template locations                                                                                                                                     | Extra rules                                                                                                                                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `headers: [n]` | The value of `request.headers[n]` (name compared case-insensitively) in queries and `health`.                                                                  | `n` passes `CheckHeader` (SEC-FR-04); it is **never** `Authorization` or `Proxy-Authorization` (Basic, bearer and `oauth2` own them), nor the `auth.apiKey` header name when the manifest offers `apiKey` (§6.2). |
-| `query: [n]`   | The value of `request.query[n]`.                                                                                                                               | Not the `auth.apiKey` query name when the manifest offers `apiKey` in the query. Listed as security-relevant in the publish review ("sends a secret in the URL").                                                 |
-| `body: true`   | `request.body` of a request whose `method` is `POST`, escaped by position (SEC-FR-10); a secret in a `GET` body is refused by both validators and at run time. | —                                                                                                                                                                                                                 |
-| `sql: true`    | A `sql` query statement, where the compiler always binds it as a parameter (SQL-FR-03) and never inlines it.                                                   | Only on `kind: sql` manifests.                                                                                                                                                                                    |
+| Placement      | Allowed template locations                                                                                                                                     | Extra rules                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `headers: [n]` | The value of `request.headers[n]` (name compared case-insensitively) in queries and `health`.                                                                  | `n` passes `CheckHeader` (SEC-FR-04); it is **never** `Authorization` or `Proxy-Authorization` (Basic, bearer and `oauth2` own them), nor the **effective** API-key name when the manifest offers `apiKey` (§6.2): the declared `auth.apiKey.name`, or the runtime default `X-API-Key` (header) or `api_key` (query) when it is omitted (`apiKeyName`, `runtime.go:274`). Validators, runtime and redirect checks share one `effectiveAPIKeyName` helper. |
+| `query: [n]`   | The value of `request.query[n]`.                                                                                                                               | Not the `auth.apiKey` query name when the manifest offers `apiKey` in the query. Listed as security-relevant in the publish review ("sends a secret in the URL").                                                                                                                                                                                                                                                                                         |
+| `body: true`   | `request.body` of a request whose `method` is `POST`, escaped by position (SEC-FR-10); a secret in a `GET` body is refused by both validators and at run time. | —                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `sql: true`    | A `sql` query statement, where the compiler always binds it as a parameter (SQL-FR-03) and never inlines it.                                                   | Only on `kind: sql` manifests.                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 **Never allowed**, whatever `placement` says: `url.value`, `request.path`, query and header **names**,
 frame mappings and step `params` (RFC 0001). A secret field without `placement` can't be referenced at
@@ -228,15 +228,19 @@ query value of one of that secret's declared `query` placements, or, for the bui
 `auth.apiKey.in: query`, a same-origin value of that one query parameter (its implicit placement);
 across origins, anywhere at all.
 A `307`/`308` would replay the request body: when the body rendered a secret (`body` placement), a
-cross-origin `307`/`308` is refused before the body is resent. Negative tests cover `?key=%73ecret`, a
+cross-origin `307`/`308` is refused before the body is resent. The set of values looked for in every layer is the
+connection's secrets **plus** `sentCredentials()` (the Basic forms, both OAuth2 client forms and the
+captured token), because decoding can't turn an echoed Basic credential back into the password. The
+`Referer` header, which Go's client fills with the previous URL on every redirect, is **removed on
+every hop**, so a key left in an earlier same-origin URL can't follow a later cross-origin redirect. Negative tests cover `?key=%73ecret`, a
 same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), a secret containing
 a literal escape (`ab%63def` reached through `/%61b%2563def`), a 4 000-level nested encoding (refused
 within the budget), and both status codes with a secret body.
 
 **Compare** (AUTH-FR-16; `pkg/manifest/compare.go`, `compareManifests` in TypeScript). `ChangeSummary` gains a third
 list, `security`, next to `breaking` and `changes`. Adding a header or body placement is a change;
-adding a `query` placement, and changing a `static`/`template` base URL's host or path while the
-manifest offers any credential (an auth type other than `none`, or a secret field with a placement),
+adding a `query` placement, and changing a `static`/`template` base URL's scheme, host, effective port
+or path while the manifest offers any credential (an auth type other than `none`, or a secret field with a placement),
 are **security-relevant**; removing a placement is breaking. For a manifest offering `oauth2`, any
 change of a `static`/`template` base URL that can change a connection's rendered `apiBase` (host, port
 or path) is **breaking**, because it invalidates every connection's binding (§6.3). Compare sees
@@ -362,7 +366,9 @@ hex. Shared vectors cover key order, escaping, non-ASCII and omitted defaults.
 shared fixtures (MAN-NFR-02): lower-case scheme and host, IDNA A-label host, default port removed,
 trailing-dot hosts and user info refused, no query or fragment. The **path is checked, not
 normalised**: after percent-decoding once, any `.` or `..` segment, an empty segment (`//`), a
-backslash, an encoded separator (`%2f`, `%5c`, any case) or a double-encoded `%25` is **refused**, so
+backslash, a semicolon (literal or `%3b`, which servers such as Tomcat treat as path parameters, so
+`/tenant-a/..;/tenant-b` would route elsewhere), an encoded separator (`%2f`, `%5c`, any case) or a
+double-encoded `%25` is **refused**, so
 `/tenant-a/%2e%2e/tenant-b/data` can never pass a prefix check that a gateway would later resolve
 elsewhere; percent-encodings of unreserved characters are decoded and hex is upper-cased, so each
 path has one spelling. The prefix check compares these canonical paths at a `/` boundary. The same renderer checks the envelope values, the first request and every redirect hop, in two
@@ -454,9 +460,12 @@ every security-relevant default:
     certificate (AUTH-FR-08), which belong to the API, not the IdP.
   - **Proxies:** with Grafana's secure socks proxy or an HTTP proxy, the proxy resolves the name and
     the guarded dialer can't check the resolved address (the comment above `clientOptions` in
-    `httpclient.go`). The token request then proceeds only if the token host matches an explicit
-    **hostname allow rule** of the admin's host policy (SEC-FR-01); otherwise it fails closed with
-    `refused_policy`. A proxied test with a denied target address covers it.
+    `httpclient.go`). An explicit hostname allow rule isn't enough: the name could still resolve to a
+    denied address at the proxy. Token requests and token-bearing API requests through a proxy
+    therefore **fail closed** (`refused_policy`) unless the server admin sets the plugin setting
+    `proxyEnforcesHostPolicy`, stating that the proxy applies the same address deny-list; the setting
+    is off by default and documented as an assertion the admin is responsible for. Tests: an allowed
+    hostname resolving to a denied address through the proxy is refused with the setting off.
   - **Tracing:** its own tracing middleware records only scheme, host, method, status and outcome.
     The redacting tracer used for API calls records the full URL in `http.url` and the raw transport
     error, which would leak tenant or realm paths, so it isn't used here; tests assert every emitted
@@ -496,7 +505,9 @@ so the IdP sees up to N replicas × the per-replica rates below.
   in it could be reset by anyone who can change an unrelated setting (the timeout, say) and then call
   Save & test. The fetch spacing, failure backoff, 401-invalidation and health-check timestamps
   therefore live in a **per-replica limiter record** keyed by org ID and datasource UID, outside the
-  instance, in a bounded table of 10 000 records. A record is **never evicted while any of its deadlines
+  instance, in a bounded table of 10 000 records, of which one org may hold at most 1 000, so one org
+  filling its share fails closed only for itself (tested: exhausting one org's quota doesn't affect
+  another). A record is **never evicted while any of its deadlines
   is still running** (fetch spacing, backoff, 401 or health window), so churning other connections can't
   shorten them; only idle records (every deadline passed) are evicted, least recently used first. If
   the table is full of active records, a connection without a record fails closed with
@@ -538,7 +549,15 @@ so the IdP sees up to N replicas × the per-replica rates below.
   message, so a secret or token crossing the cut keeps its prefix. The snippet is redacted with the
   connection's secrets and the request's captured token **before** it is truncated, and a value cut at
   the boundary can't survive. This gap exists today for every secret, so it is filed separately to be
-  fixed ahead of this RFC (#76) and AUTH-SEC-03 requires it for tokens.
+  fixed ahead of this RFC (#76) and AUTH-SEC-03 requires it for tokens. The same holds for the
+  response preview (`exchange.go:20-23`, `previewWindowBytes`): its window becomes at least three
+  times the longest secret or token (the URL-escaped worst case) beyond the preview length, so a
+  16 KiB token can't straddle the cut. JSON bodies are redacted **after decoding**: strings and keys
+  are parsed, redacted and re-encoded before a snippet or preview is cut, so `abc\/def` or a
+  `\u` escape can't hide a token; a JSON-typed body that doesn't parse is withheld from snippets.
+- **Numeric echoes.** IdPs may issue all-digit tokens and the frame redactor skips numbers
+  (`framesecrets.go:77-81`, AUTH-NFR-08). For `oauth2` connections a number field value equal to the
+  current or captured token is nulled with a frame notice, ahead of AUTH-NFR-08 for other secrets.
 - **Memory only.** Tokens are never written to settings, disk, logs or spans, and `Dispose` drops them.
 
 ### 6.6 Health check (AUTH-FR-15)
@@ -605,8 +624,8 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
 
 - R1: A registry editor can still move an API key, bearer token, password or `secret` connection field
   of the **other** auth types by changing a `static` or `template` base URL, as today. This RFC doesn't
-  make that worse and flags such a host change as security-relevant in the publish review when a secret
-  has a placement; §14 Q5 records the follow-up.
+  make that worse and flags any change of scheme, host, effective port or path as security-relevant in
+  the publish review whenever the manifest offers a credential; §14 Q5 records the follow-up.
 - R2: An IdP or API that logs requests sees the secret in its legitimate position. That's inherent.
 - R3: `query` placements still put secrets in URLs. They're opt-in, declared and flagged in the publish
   review, because some APIs require them.
@@ -860,3 +879,13 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 78  | Copilot (PR comment on cab56c1)                                                                                                                                                                                    | `configDigest` covers every non-secret field but the editor rebuilt the envelope only for URL/param fields, so a later unrelated edit saved a stale envelope                                                                                 | Rebuild on every field that feeds a bound value (`bindingKeys` returns all non-secret fields, URL, client ID, CA); editor regression (§6.3, AUTH-UI-01)                                                                                               |
 | 79  | Codex (P2, [4997028125](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997028125))                                                                                                         | A changed default of a query-only field changes `configDigest` without a breaking warning                                                                                                                                                    | For `oauth2` manifests, any change to the set of non-secret fields or any of their defaults is breaking; query-only-field fixture (§6.1, AUTH-FR-16)                                                                                                  |
 | 80  | Codex (P2, [4997028119](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997028119))                                                                                                         | Editor rebuild set narrower than `configDigest`                                                                                                                                                                                              | Already fixed in revision 18 (row 78)                                                                                                                                                                                                                 |
+| 81  | Copilot (security, 4997116696)                                                                                                                                                                                     | Go's `Referer` carries an earlier same-origin URL with a key across a later cross-origin hop                                                                                                                                                 | `Referer` removed on every hop; chain test (§6.1, AUTH-SEC-08)                                                                                                                                                                                        |
+| 82  | Copilot (security, 4997116715)                                                                                                                                                                                     | Redirect checks miss echoed Basic credentials, which decoding can't recover                                                                                                                                                                  | `sentCredentials()` checked in every layer, OAuth2 client forms included (§6.1, AUTH-SEC-08)                                                                                                                                                          |
+| 83  | Copilot (security, 4997116676)                                                                                                                                                                                     | Validators ignore the default API-key names                                                                                                                                                                                                  | One `effectiveAPIKeyName` helper (declared name or `X-API-Key`/`api_key`) for validators, runtime and redirects; unnamed-key fixtures (§6.1, AUTH-FR-10)                                                                                              |
+| 84  | Copilot (security, 4997116770)                                                                                                                                                                                     | `/tenant-a/..;/tenant-b` passes on servers that strip `;` parameters                                                                                                                                                                         | Literal and encoded semicolons refused in canonical paths (§6.3, AUTH-SEC-07)                                                                                                                                                                         |
+| 85  | Copilot (security, 4997116795)                                                                                                                                                                                     | A hostname allow rule doesn't enforce the address deny-list at a proxy                                                                                                                                                                       | Proxied token and token-bearing requests fail closed unless the admin asserts `proxyEnforcesHostPolicy` (§6.4, AUTH-SEC-01)                                                                                                                           |
+| 86  | Copilot (4997116749)                                                                                                                                                                                               | Scheme and port changes move credentials without a warning                                                                                                                                                                                   | Compare flags scheme, host, effective port or path changes when any credential is offered; R1 aligned (§6.1, §7, AUTH-FR-16)                                                                                                                          |
+| 87  | Copilot (4997116813)                                                                                                                                                                                               | One org can fill the shared limiter table                                                                                                                                                                                                    | Per-org cap of 1 000 records within the 10 000 global bound (§6.5, AUTH-FR-14)                                                                                                                                                                        |
+| 88  | Copilot (security, 4997116852)                                                                                                                                                                                     | Reversible JSON escapes (`\/`, `\u`) hide tokens from redaction                                                                                                                                                                              | JSON bodies redacted after decoding and re-encoded before cutting; unparseable JSON withheld (§6.5, AUTH-SEC-03)                                                                                                                                      |
+| 89  | Copilot (security, 4997116833)                                                                                                                                                                                     | `exchange.go` preview window can cut an escaped 16 KiB token                                                                                                                                                                                 | Window at least 3× the longest secret beyond the preview length (§6.5, AUTH-SEC-03)                                                                                                                                                                   |
+| 90  | Copilot (security, 4997116648)                                                                                                                                                                                     | All-digit tokens echoed as numbers aren't redacted                                                                                                                                                                                           | Numeric values equal to the current or captured token nulled with a notice for `oauth2` connections (§6.5, AUTH-SEC-03)                                                                                                                               |
