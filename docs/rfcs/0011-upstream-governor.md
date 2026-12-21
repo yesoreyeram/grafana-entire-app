@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 8)                                                                                                                                                                                                                            |
+| Status         | Draft (revision 9)                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -197,43 +197,41 @@ saturating any gate with interactive traffic, from one connection or many, can't
 
 Limits are re-read from the new settings when an instance is created: a lower limit applies to the
 next acquisition (the semaphore is a counter under a mutex, not a fixed-size `x/sync/semaphore`;
-in-flight attempts finish). A **new** connection entry starts with its bucket at one quarter of its
-capacity and **no** retry tokens (revision 4), so deleting and recreating a connection hands out no
+in-flight attempts finish). A **new** connection entry starts with its bucket at the alert reserve plus one reservation chunk,
+`25 % + max(1, floor(capacity/10))` of capacity (revision 9: so the first `Reserve` on a fresh governor
+succeeds), and **no** retry tokens (revision 4), so deleting and recreating a connection hands out no
 fresh budget; retries also need the destination's retry budget, which connection churn can't refill
 (§6.4). The per-connection breaker **resets** when the upstream-affecting hash changes, so an admin who
 fixes a URL or credential isn't locked out (U9); the destination breaker doesn't.
 
-**Registry bounds** (revision 6). At most 10 000 connection and 10 000 destination entries per process.
+**Registry bounds** (revision 9). At most 10 000 connection and 10 000 destination entries per process.
 Only entries that are **in use** (with holders or waiters) are pinned, and those are bounded by the
-process caps (256 in flight plus 1 024 waiters, far below the table size). Eviction is **lossless**:
+process caps (256 in flight plus 1 024 waiters, far below the table size). Every other entry leaves the
+table in one of three ways, none of which can make a key's state more permissive:
 
-- An idle entry whose state is **no more permissive than a new entry's** (breaker closed with **no
-  fault history**: no fault in the rolling window and zero consecutive faults; bucket at or above a new
-  entry's quarter level; retry budgets at or above a new entry's zero) is simply deleted:
-  re-creating it can't grant anything the evicted entry didn't have.
-- Any other idle entry is **compacted** to a **tombstone** holding its full accounting (breaker state,
-  cool-down level and end, the consecutive-fault count and the rolling window's per-bucket counts, bucket level and timestamp, both retry budgets; 64 bytes). A re-created entry
-  resumes from the tombstone, with the bucket refilled for the elapsed time. A tombstone is deleted once
-  its state has recovered to a new entry's (the bucket refills to a quarter within 15 s; the fault
-  window empties within 30 s; the breaker
-  closes after its cool-down, at most 5 min plus its probe), so tombstones are short-lived.
-- **Breaker tombstones decay to suspect markers** (revision 8). Bucket and fault-history tombstones
-  recover within 30 s and are then deleted. A breaker tombstone can't recover on its own (only a
-  successful probe closes a breaker), so after one hour without traffic for its key, or earlier under
-  storage pressure, it decays to an 8-byte **suspect marker** (key hash) in a fixed ring of 65 536
-  markers (512 KiB). A re-created entry whose key is a suspect starts **half-open**: its first attempt is
-  the probe, so decay is never more permissive than one probe.
-- **Bounds and fairness.** Tombstones are bounded process-wide (20 000) and per org at **half** of that
-  at most and otherwise by the fair share `max(64, capacity / number of orgs holding entries or
-tombstones)`. When storage is full, the oldest breaker tombstone of the org holding the most
-  tombstones decays to a suspect marker, which always frees space, so an org below its fair share is
-  always admitted, live entries included (eviction takes the least recently used entry from the org
-  holding the most). The suspect ring overwrites its oldest marker, and each org may hold at most half
-  of it, so one org can't push out another's markers faster than its own.
+- **Deleted** when its state is no more permissive than a new entry's: breaker closed with no fault in
+  the window (the consecutive count lives in the window, §6.5), bucket at or above a new entry's start
+  level, retry budgets at or above zero.
+- **Compacted** to a **tombstone** with its full accounting (breaker state, cool-down level and end,
+  window counts, bucket level and timestamp, both retry budgets; 64 bytes). A re-created entry resumes
+  from it, refilled for the elapsed time. Every part of that state recovers to a new entry's with time:
+  the window within 30 s, the bucket from its floor within 75 s, retry debt from its floor of −10 within
+  about 17 min; a breaker only by a probe. A tombstone is deleted once its state has recovered.
+- **Decayed** to a **conservative marker**: an 8-byte key hash in a fixed ring of 65 536 markers
+  (512 KiB). A re-created entry whose key is marked starts in the **most restrictive state any entry can
+  be in**: breaker half-open (its first attempt is the probe), bucket at its floor (`−capacity`) and both
+  retry budgets at their floor (−10). Because every quantity has a floor, that state is never more
+  permissive than whatever the tombstone held, so decay is lossless in the only sense that matters: it
+  never grants anything. Tombstones decay after one hour without traffic for their key, or earlier
+  under storage pressure, **whatever they hold** (revision 9: closed breakers with debt included).
 
-Neither eviction, compaction nor decay resets a bucket, a retry budget or a breaker to a more permissive
-state than one half-open probe. Residual R6: a key idle for longer than the suspect ring's turnover may
-restart closed.
+**Bounds and fairness.** Tombstones are bounded process-wide (20 000); an org may hold at most half of
+them and of the marker ring, and otherwise its fair share `max(64, capacity / number of orgs holding
+entries or tombstones)`. When storage is full, the oldest tombstone of the org holding the most decays
+to a marker, which always frees space, so an org below its fair share is always admitted, live entries
+included (eviction takes the least recently used entry from the org holding the most). The ring
+overwrites its oldest marker. Residual R6: a key idle for longer than the ring's turnover may restart in
+a new entry's state.
 
 ### 6.2 Limits and who sets them
 
@@ -404,7 +402,8 @@ It is a small own implementation with an injected clock (~80 lines), because it 
 - **Retry budgets** (revision 4): a retry needs one token from the **connection** budget and one from
   the **destination** budget. Each first attempt deposits 0.1 token into both (cap 10 each). A new
   connection or destination entry starts with **no** tokens (revision 6: also destinations, so eviction
-  can never replenish them). Connection churn can't refill the destination budget, so retries stay near 10 % of a destination's traffic however many
+  can never replenish them). A budget below zero (replay debt, below) also recovers with time, by 0.1
+  token every 10 s up to zero, never above (revision 9), and both budgets have a floor of −10. Connection churn can't refill the destination budget, so retries stay near 10 % of a destination's traffic however many
   connections are created. With either budget empty, a failing attempt returns its own error. U4
   therefore holds for a connection and destination that have already served traffic (ten first
   attempts earn one retry).
@@ -450,8 +449,9 @@ On the pooled transport, internal replays are observed with `httptrace` **per tr
 thin RoundTripper directly around the transport opens a trace scope for each call, so a redirect hop
 (a new `RoundTrip`, already admitted by `AdmitHop`) is never mistaken for a replay; only a second
 `GotConn` inside one scope is. Each replay is **charged after the fact** to both buckets and both retry
-budgets, which may go **below zero without a floor**, so every replay is paid for exactly by delaying
-later attempts. A replay after the request was written (an HTTP/1 idle close) counts against
+budgets, which may go below zero down to a **floor** (revision 9): minus one minute of budget
+(`−capacity`) for a bucket and −10 for a retry budget. At the floor every later attempt already waits a
+full minute (or gets no retry), so further replays add nothing to the delay; they still count in metrics. A replay after the request was written (an HTTP/1 idle close) counts against
 `maxRetries` and as a retry in metrics; a replay of a request the upstream provably never processed
 (nothing written, `REFUSED_STREAM`, uncovering `GOAWAY`) counts as `kind="transport_replay"` but not
 against `maxRetries`, since the upstream processed it at most once. Tests against a trap server over
@@ -481,7 +481,8 @@ States per connection and per destination: `closed` → `open` → `half-open` �
   uses to start an attempt; only an attempt cut off before that point is excluded. A stalled upstream that
   accepts connections and never answers therefore still opens the breaker, while local queueing can't.
 - **Opening.** A rolling 30 s window (10 buckets) with at least 20 attempts and ≥ 50 % faults, or 10
-  consecutive faults.
+  consecutive faults **within the window** (revision 9: the consecutive count resets when the window
+  holds no fault, so fault history always clears within 30 s of the last fault).
 - **Open.** Interactive attempts fail at once with 503, `downstream`, and the static message
   `connection paused after repeated upstream failures` (no host, no countdown; the next check time is in
   `limits-status`). The cool-down starts at 30 s and doubles after each failed probe up to 5 min.
@@ -631,7 +632,7 @@ bundled dashboard). R2: a viewer who can make the upstream fail can pause intera
 connection for a cool-down; alerts keep running. R3: an upstream that answers 200 with an error body is
 invisible to the breaker. R4: on pooled HTTP/2 connections Go may still re-send a stream the upstream provably never processed;
 these are charged after the fact (no floor), not admitted beforehand. HTTP/1 post-write replays need a
-send permit (§6.4). R6: a breaker key idle beyond the suspect ring's turnover may restart closed (§6.1). R5: slots and queues are enforced from the first release, so a
+send permit (§6.4). R6: a key idle beyond the marker ring's turnover may restart in a new entry's state (§6.1). R5: slots and queues are enforced from the first release, so a
 connection that today runs more than 8 attempts at once (or queues more than 64) is limited on upgrade.
 
 ## 8. UX
@@ -850,3 +851,7 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 73  | Copilot re-review of d4ef560, item 1 (security) | The pooled transport can exceed `maxRetries` through a post-write HTTP/1 replay of the last permitted retry                                                                                                                                                     | Transport chosen per send (the last permitted send always single-use); a write barrier on pooled HTTP/1 connections requires a send permit before any byte; test: status retry then post-write replay (§6.4) (revision 8)                       |
 | 74  | Copilot re-review of d4ef560, item 2 (security) | Protected breaker tombstones can fill storage and deny a new org                                                                                                                                                                                                | Breaker tombstones decay to 8-byte suspect markers (half-open on re-creation) after 1 h or under pressure; per-org cap of half the storage; R6 (§6.1) (revision 8)                                                                              |
 | 75  | Codex (P2), §6.5                                | A misconfigured connection's TLS failures pause healthy connections to the same destination                                                                                                                                                                     | Certificate-verification and client-certificate failures count only for the connection; shared-destination test (§6.5) (revision 8)                                                                                                             |
+| 76  | Copilot re-review of 1a419f4, item 1 (security) | Breaker decay to a key-only marker resets the bucket and retry debt                                                                                                                                                                                             | Every quantity has a floor; a marked key restarts at the most restrictive state (half-open, bucket at `−capacity`, retry budgets at −10), never more permissive than the tombstone (§6.1, §6.4) (revision 9)                                    |
+| 77  | Copilot re-review of 1a419f4, item 2 (security) | Retry debt never recovers, so closed-breaker tombstones with debt can fill storage                                                                                                                                                                              | Retry debt recovers with time to zero; any tombstone, not only breaker ones, decays under pressure; floors bound debt (§6.1, §6.4) (revision 9)                                                                                                 |
+| 78  | Codex (P2), §6.1                                | A new bucket at exactly the reserve can't serve the first `Reserve`                                                                                                                                                                                             | New entries start at 25 % + one reservation chunk; first-call test (§6.1) (revision 9)                                                                                                                                                          |
+| 79  | Codex (P2), §6.1                                | A leftover consecutive-fault count never clears, so tombstones pile up                                                                                                                                                                                          | Consecutive faults counted within the 30 s window; any tombstone decays under pressure (§6.1, §6.5) (revision 9)                                                                                                                                |
