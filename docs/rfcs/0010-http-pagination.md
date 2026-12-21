@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 17)                                                                                                                                                          |
+| Status         | Draft (revision 18)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -417,6 +417,12 @@ would carry the token to a sibling prefix, because today's `redirectPolicy` keep
 same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time host policy
 (`pkg/netguard`) still apply.
 
+**Strategy-owned keys on redirects.** For `cursor`, `offset` and `page`, the query keys whose values
+were rendered from page variables on the request being redirected (`offset`, `limit`, `cursor`, …) are
+**pinned**, not free: a redirect hop must keep each of them with exactly the value sent (order may
+change, since servers canonicalise query order), so the same page can be redirected but not moved to
+another one; every other key follows check 5a as usual.
+
 **RFC 0009 (#78).** When it lands, its single send-site check (canonical API base with path prefix,
 positions) is **added to** these checks and runs on every page and every hop; this RFC's checks stay as
 the earlier, page-specific refusal. Nothing here weakens RFC 0009; it doesn't need to land first because
@@ -441,12 +447,15 @@ continuation value seen in the query; and transport errors for pages after the f
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
 
-**Error bodies.** For pages after the first, **every** error snippet of the page (`errorSnippet`: the
+**Error bodies.** For every page after the first, **and** for any page (page 1 included) that was
+reached through a redirect carrying upstream-chosen continuation values, **every** error snippet of the page (`errorSnippet`: the
 non-2xx path, `pkg/plugin/response.go:54-55`, and the decoding-error path in `decodeJSON` for a 200
 non-JSON body such as an HTML login page) is redacted for the page's own continuation values too: every
 occurrence of the cursor or next-link URL (and its path suffix and query values), raw and in any
 percent-encoded or JSON-escaped spelling, becomes `<continuation>` **before** the snippet is cut, the
-same redact-then-cut order as AUTH-NFR-01. Tests: page 2 answers 400 with a body echoing its token, and 200 `text/html` echoing it.
+same redact-then-cut order as AUTH-NFR-01. Tests: page 2 answers 400 with a body echoing its token, and 200 `text/html` echoing it; page 1
+redirected to `?cursor=opaque-token` then answering 400 or 200 HTML that echoes it; an offset page
+redirected to the same path with its keys reordered (allowed) or with another `offset` (refused).
 
 **Inspection metadata is bounded.** Inspected queries keep response headers only for page 1 and the last
 page, at most 16 KiB of headers per page and 64 KiB per query (the rest replaced by a "headers
@@ -773,3 +782,5 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 74  | Copilot r3 (4998046734)                                                                                         | Pseudocode passes rows, never fills `seen`                                                                                                                                                                                                            | Pseudocode fixed: `advance(res, items)`, `seen` seeded and updated                                                                                                                                                  |
 | 75  | Copilot r3 (4998046780)                                                                                         | Frozen rendered segments with `%2F` fail the allow-list                                                                                                                                                                                               | Frozen segments exempt; the allow-list applies to the upstream-chosen suffix only (§6.5 step 4)                                                                                                                     |
 | 76  | Copilot r3 (4998046804)                                                                                         | HTTP-PAG-06 wording contradicts §6.5                                                                                                                                                                                                                  | Requirement row aligned: final response URL, refusal with or without credentials, unauthenticated off-base hop and duplicated base-query value cases                                                                |
+| 77  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998074170))          | Page-1 redirect to a continuation URL followed by an error echoing it                                                                                                                                                                                 | Continuation-aware error redaction also on any page reached through a continuation-bearing redirect; page-1 redirect/error fixtures                                                                                 |
+| 78  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998074166))          | Check 5a on redirects rejects strategy-owned page keys                                                                                                                                                                                                | Strategy-owned keys pinned to the values sent (order free) on redirects; same-scope redirect test in phase 1                                                                                                        |
