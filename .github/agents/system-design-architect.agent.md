@@ -37,3 +37,7 @@ You are the system design architect for **Entire**, a Grafana app plugin with a 
   detect and surface what still slips through; never auto-apply it.
 - **Rolling upgrades:** a protocol that older builds don't understand starts only by an admin action
   that checks every replica's version.
+- **One governor for upstream calls** (RFC 0011): every outbound attempt, retries and redirect hops
+  included, takes a slot and a bucket token from the connection's governor under one deadline per logical
+  call; RFCs that loop over requests (pipelines, pagination) reserve from it instead of defining their own
+  buckets, and acquire their own semaphores before its slots.

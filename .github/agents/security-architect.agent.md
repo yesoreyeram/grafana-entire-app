@@ -76,3 +76,13 @@ You are the security architect for **Entire**. Manifests let users make the Graf
 - **Budgets apply to the whole operation, not to each request** (RFC 0010 D1/D2): a loop of requests gets
   one byte budget and one deadline, otherwise `N ×` limits hide from operators. Alert evaluation never
   gets silently partial data: truncation is an error there.
+- **A header that grants must be unforgeable** (RFC 0011 §6.3): `FromAlert` may deny (drafts) on its own,
+  but before it grants priority, slots or exemptions, a phase 0 gate shows a browser can't send it, or a
+  second, non-browser signal is required; a forged signal gains at most a bounded share.
+- **Protection state outside the instance** (RFC 0011 §6.1): rate buckets, retry budgets and breakers
+  must survive a settings save and a delete-and-recreate of the connection, and aggregate per destination
+  so more connections don't multiply limits; a full state registry fails closed instead of evicting live
+  state.
+- **Retries never cross a control** (RFC 0011 §6.4): only idempotent requests, only before the request is
+  written or on 429/502/503/504; policy, binding, redirect and size refusals are never retried; each retry
+  is a clone of the original request through the same send path.
