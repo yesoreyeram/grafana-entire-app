@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                                          |
+| Status         | Draft (revision 7)                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -244,15 +244,23 @@ which rule applies (it isn't confidential):
   policy itself (§6.1a). A test interleaves a policy change with a draft save in one process and
   asserts neither is lost.
 
-### 6.1a Witness (`secureJsonData.registryApprovalWitness`)
+### 6.1a Witness (`secureJsonData.registryApprovalPolicy` and `secureJsonData.registryApprovalWitness`)
 
 `jsonData` is replaceable by any whole-settings write: a stale save from another replica (A reads
 `off`, B enables `required`, A writes its old settings back), an older build, or a provisioning reload.
 None of those carries `secureJsonData`, which Grafana keeps when a settings write omits it
 (`pkg/registry/grafana.go`'s `SaveSettings` sends only `enabled` and `jsonData`; phase 0 confirms the
 keep-on-omit behaviour on the Grafana matrix and on a provisioning reload). So the rule's
-authoritative state lives in an encrypted value the browser can't read and stale `jsonData` writes
-can't revert:
+authoritative state lives in encrypted values the browser can't read and stale `jsonData` writes can't
+revert. It is split into **two secure keys with different writers**, because Grafana's settings store
+has no conditional write across replicas (RFC 0004 §6.7):
+
+- **`registryApprovalPolicy`** — the rule's state. Written **only** by `POST policy` and the
+  provisioning bootstrap (§6.1); no publish, restore, delete or draft write ever sends it. So a stale
+  publish on replica A can't write back an old `off` after replica B enabled the rule: A's save doesn't
+  carry this key, and Grafana keeps it (phase 0 confirms that a settings write naming one secure key
+  keeps the others). Two concurrent policy changes on different replicas are both settings-administrator
+  actions; the later save wins, both are audited, and the reconciliation shows the order.
 
 ```json
 {
@@ -260,7 +268,16 @@ can't revert:
   "approval": "required",
   "policyEtag": "p-6f1c…",
   "since": "…",
-  "baseline": { "billing-api": { "revision": 7, "sha256": "…", "entryGen": "g-91a2…" } },
+  "baseline": { "billing-api": { "revision": 7, "sha256": "…", "entryGen": "g-91a2…" } }
+}
+```
+
+- **`registryApprovalWitness`** — approval history and the latest authorized state, written by every
+  publish, restore and delete under the rule:
+
+```json
+{
+  "v": 1,
   "approved": {
     "billing-api": [
       {
@@ -270,7 +287,16 @@ can't revert:
         "contributorHashes": ["ah1:3c9e…"],
         "complete": true,
         "automation": false,
-        "evidenceSha256": "…"
+        "evidenceSha256": "…",
+        "publicEvidence": {
+          "kind": "publish",
+          "policy": "required",
+          "satisfied": true,
+          "approvedBy": { "login": "ben", "kind": "user" },
+          "contributors": [{ "login": "ana", "kind": "user" }],
+          "contributorCount": 1,
+          "automationAck": false
+        }
       }
     ]
   },
@@ -278,16 +304,24 @@ can't revert:
 }
 ```
 
-- **Written** only by the app backend: by `POST policy` (state, `policyEtag`, `baseline`) and by every
-  publish or restore under the rule (`approved`: the last 11 approved revisions per manifest, with up to
+- **Written** only by the app backend. `registryApprovalPolicy` as above. `registryApprovalWitness` by
+  every publish or restore under the rule (`approved`: the last 11 approved revisions per manifest, with up to
   5 contributor hashes each and `complete: false` when there were more; `evidenceSha256` is the
   SHA-256 of the JCS encoding of the revision's whole public `approval` block, so approver, contributor
-  logins and `automationAck` are bound too). `head` is the latest **authorized** current state per
+  logins and `automationAck` are bound too; `publicEvidence` is a copy of that block, so the repair of
+  §6.1 can rebuild the public evidence exactly after an older writer strips it). `head` is the latest **authorized** current state per
   manifest — every publish, restore and delete through the backend updates it, with a `seq` that only
   grows (a delete records `revision: 0`). Phase 0 also confirms that a
   `secureJsonData` write of one key keeps the other keys (RFC 0005's `registryDrafts`).
-- **Effective policy** is the witness's state. A `registryPolicy` whose `policyEtag` differs from the
-  witness's, or a missing one, is a stale or replaced copy: the backend enforces the witness, logs
+- **Cross-replica lost updates of `registryApprovalWitness`** are RFC 0004 §6.7's race and fail
+  closed: a stale witness save can drop another replica's newer `head` or `approved` entry, which makes
+  that manifest's current revision read as `stale_replay` (a false alarm) or its rollback unavailable,
+  never an approval that didn't happen. The next publish of that manifest repairs `head`. The
+  `stale_replay` warning says "This may be a lost update between Grafana servers; republish to
+  confirm." REG-FR-10's compare-and-swap store removes the race; a test interleaves publishes of two
+  manifests on two backends and asserts the outcome is only ever stricter.
+- **Effective policy** is `registryApprovalPolicy`'s state. A `registryPolicy` whose `policyEtag`
+  differs from it, or a missing one, is a stale or replaced copy: the backend enforces the witness, logs
   `error` "Approval policy in settings doesn't match the stored rule; enforcing the stored rule", sets
   the policy gauge to `required_inferred`, and rewrites `registryPolicy` on the next registry write. The
   `jsonData` markers and revision evidence above remain as a second line when the witness itself is
@@ -305,8 +339,12 @@ can't revert:
   though not read, secure fields); that stays inside the trust boundary (§1) and is visible as a
   `policy-change`-free change of state in the reconciliation (§6.7). Turning the rule off through
   `POST policy` is the only path the backend itself takes.
-- **Budget.** At most 11 entries per manifest of about 300 bytes; 200 manifests stay under 700 KiB
-  before encryption, a separate value from RFC 0005's envelope. APR-NFR-01's test measures it.
+- **Budget.** `registryApprovalPolicy` is small (the baseline is ~150 bytes per manifest).
+  `registryApprovalWitness` holds at most 11 entries per manifest of about 600 bytes with
+  `publicEvidence`; 200 manifests stay under 1.3 MiB before encryption, separate from RFC 0005's
+  envelope. Phase 0 measures Grafana's largest accepted secure value; if it is lower, `approved` keeps
+  fewer entries per manifest (at least 2, so `history[0]` rollback always works) and the README states
+  it. APR-NFR-01's test measures both values.
 
 ### 6.2 Contributors (draft-side data)
 
@@ -529,15 +567,18 @@ Settings administrators can still write `jsonData.registry` directly. The app ma
   evidence's `candidateSha256`, and recomputes `contentDigest` from the stored current bytes and
   `history[0]` (the revision it replaced; none for a first publish) plus the entry name and namespace.
   Evidence that doesn't match is treated as absent (`reason="evidence_mismatch"`).
-- **Classification**, in this order, under `required` (set or inferred): no or any evidence, and
-  revision number, manifest hash and entry generation all equal to the first-enable `baseline` →
-  **Before approval rule** (`before_rule`) — checked first, because phase 1 records `policy: "off"` on
-  every publish before the rule is ever enabled; evidence `policy: "off"` on a revision newer than the
+- **Classification**, in this order, under `required` (set or inferred): if the witness has a `head`
+  for the manifest and the current revision isn't it → `stale_replay` — checked first, so writing back
+  the first-enable snapshot after a later approved publish can't hide behind the baseline; then, no
+  or any evidence, and revision number, manifest hash and entry generation all equal to the
+  first-enable `baseline` with no `head` newer than it → **Before approval rule** (`before_rule`) —
+  checked before `rule_off`, because phase 1 records `policy: "off"` on every publish before the rule
+  is ever enabled; evidence `policy: "off"` on a revision newer than the
   baseline → **Published while the rule was off** (`rule_off`); matching `satisfied: true`
   evidence that the witness confirms — the current revision equals its `head`, and its `approved` list
   holds the revision with the same `candidateSha256` and `evidenceSha256` (so approver, contributors
-  and `automationAck` shown in History are bound, not just the bytes) → approved; a current revision
-  older than `head` → `stale_replay`; anything else → **Not approved**
+  and `automationAck` shown in History are bound, not just the bytes) → approved; anything else →
+  **Not approved**
   (`unapproved` or `evidence_mismatch`). Each registry load in each
   process recomputes
   `entire_registry_current_revisions_outside_rule{reason="unapproved"|"evidence_mismatch"|"stale_replay"|"before_rule"|"rule_off"}`
@@ -675,6 +716,14 @@ names follow RFC 0005.
   30-day window, is `stale_replay`; rewriting only `approvedBy`, a contributor login or
   `automationAck` is `evidence_mismatch`; a re-created user with a 100-character login matching a
   contributor's is refused.
+- Go (revision 7): an enable on one backend interleaved with a publish on another keeps the rule on
+  (the publish never writes `registryApprovalPolicy`); two backends publishing different manifests
+  with a lost witness update end stricter, never looser; writing back the first-enable snapshot after a
+  later approved publish is `stale_replay`; after a simulated pre-phase-1 save strips evidence, the next
+  write rebuilds it byte-identically from `publicEvidence` and classification is approved again; an
+  automation-authored historical revision can't be restored by a service account with
+  `serviceAccountApprovers: true`; a provisioned `required` with no witness bootstraps both secure keys,
+  baseline and markers; a provisioned `off` against an existing `required` is stale and logged.
 - Fuzz: decoding `registryPolicy`, the witness, `contributors` and `approval` evidence from arbitrary JSON never
   panics and never yields an eligible publisher.
 - Budget: 200 manifests with full history and maximal evidence within REG-NFR-01; 100 drafts with 16
@@ -819,3 +868,7 @@ stored; the README tells operators to turn the rule off first so the change is a
 | 55  | Copilot (4996314030)                                                 | `rule_off` precedence misclassifies pre-enable publishes recorded as `off` in phase 1.                                                                                                       | Byte-bound baseline checked first, `rule_off` only for revisions newer than it (§6.7).                                                                                                                                                                                                                                                                                                  |
 | 56  | Copilot (4996313957)                                                 | Evidence would push a representative registry over 4 MiB.                                                                                                                                    | Already compacted in revision 4 (row 43); the measured budget test decides the stated capacity under the rule.                                                                                                                                                                                                                                                                          |
 | 57  | Copilot (4996313822, 4996313847, 4996313916, 4996313935, 4996314012) | Review of 22d9cec repeating findings fixed later.                                                                                                                                            | Already fixed: rows 35, 29, 44, 45 and 39 respectively; forged `policy: "off"` evidence can't claim approval because approval needs a witness entry (row 45).                                                                                                                                                                                                                           |
+| 58  | Codex (4996335430)                                                   | Security: publishes rewrite the same witness that holds the policy, so a stale publish on another replica can restore `off`.                                                                 | Policy state moved to its own secure key written only by `POST policy` and the provisioning bootstrap; publishes never send it; witness lost updates fail closed (false `stale_replay`, fewer rollbacks) until REG-FR-10 (§6.1a).                                                                                                                                                       |
+| 59  | Codex (4996335434)                                                   | Writing back the first-enable snapshot after a later publish is grandfathered by the baseline before `stale_replay` is checked.                                                              | `head` is checked first; baseline only when no newer `head` exists (§6.7).                                                                                                                                                                                                                                                                                                              |
+| 60  | Codex (4996335438)                                                   | The witness can't rebuild stripped public evidence (logins, `automationAck`).                                                                                                                | Witness entries keep `publicEvidence`, a copy of the public block; repair is byte-identical and tested; budget revised (§6.1a).                                                                                                                                                                                                                                                         |
+| 61  | Copilot (PR comment on 1d2bc19)                                      | Acceptance cases for automation-authored historical restore, provisioned bootstrap and provisioned downgrade.                                                                                | Added to §9 and APR-FR-01/05.                                                                                                                                                                                                                                                                                                                                                           |
