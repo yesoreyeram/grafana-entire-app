@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 37)                                                                                                                                                          |
+| Status         | Draft (revision 38)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -325,8 +325,9 @@ for page := 1; ; page++ {
     if stop == end                       -> done
     if next in seen                      -> error "loop" (the upstream repeated a page)
     record next                                     // seenCursors or seenURLs, by strategy
-    if budget exhausted (§6.3 call budgets)  -> budget (429), before the next page is sent
-    if page == maxPages                  -> truncated (§6.4)
+    if page == maxPages                  -> truncated (§6.4)   // checked before any budget
+    reserve one unit of each call budget  -> budget (429) if none left; reserved only now, when the
+                                            next request will actually be sent
     // doJSON returns errResponseTooLarge -> "bytes"; the derived deadline -> "time"
 }
 frame := buildFrame(qt.Frame, allRows)              // inferred fields from the first merged row, as today
@@ -343,16 +344,18 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   anything else is an error. **Missing is not empty**: the selector's parent must exist and, for a
   collection, be an array; a 200 response without it (`{"error":"rate limited"}`) fails the query instead of
   ending it, and only an existing empty array (or zero wildcard matches over an existing array) counts as
-  zero items. For `page`, a page with **more** raw items than `size` fails the query (502, "page 3 returned more items than `size`"): numbered pages advance by `size`, so a larger page overlaps the next one (400 records served 200 at a time from `(page-1)*100` would otherwise return 700 rows); fixture. A non-empty page shorter than `size` is accepted **only** as the last page of a run that
+  zero items. The same shape check applies to `frame.rows` on every page of **every** strategy, so a
+  `cursor` or `link` page answering 200 `{"error":"rate limited"}` (no rows, no next) fails instead of
+  ending the loop as complete; a genuinely empty collection still ends it (fixtures for both). For `page`, a page with **more** raw items than `size` fails the query (502, "page 3 returned more items than `size`"): numbered pages advance by `size`, so a larger page overlaps the next one (400 records served 200 at a time from `(page-1)*100` would otherwise return 700 rows); fixture. A non-empty page shorter than `size` is accepted **only** as the last page of a run that
   starts at `firstPage` and declares an item `total` that the cumulative items received match exactly
   (with or without `totalPages`; a 100/100/50 run with `total: 250` succeeds). Every other short page
   fails closed, including any short page when `start` skips earlier pages (a skipped prefix can't prove
   the effective page width: `size=200`, `start=2`, `total=300` capped at 100 would otherwise pass), with a
   message to declare `total` or lower `size`; `offset` has no such ambiguity because it advances by
-  items received. A short page (fewer items than
-  `size`) does **not** end the loop: APIs silently cap `per_page`, and a short page then looks like the
-  last one. Without `total`/`totalPages` the loop asks for one more page and ends on an empty one; with
-  them it ends when they are reached. `link`: no `rel="next"` link or an empty `next`. The offset advances by the page's **raw item count** (never by frame rows, never by the requested
+  items received. For `offset`, a short page (fewer items
+  than `size`) does **not** end the loop: APIs silently cap `limit`, and a short page then looks like the
+  last one. Without `total` the loop asks for one more page and ends on an empty one; with it, it ends
+  when `total` is reached. `link`: no `rel="next"` link or an empty `next`. The offset advances by the page's **raw item count** (never by frame rows, never by the requested
   `size`), so nested `frame.rows` (`$.orders[*].lines[*]`) can't skip
   or repeat items.
 - **Totals that disagree.** When `total` or `totalPages` is declared and the loop ends with fewer items
@@ -366,12 +369,13 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   `size` or changed underneath, and the result is partial.
 - **Call budgets beyond one query.** `maxPages` bounds one query, but one `QueryData` request can carry
   many refs and many requests can run at once. Phase 1 therefore adds, per replica: a **per-request
-  page budget** (all paginated refs of one `QueryData` together, default 200 pages, hard cap 1 000); a
+  page budget** (all paginated refs of one `QueryData` together, 200 pages); a
   **per-connection concurrency limit** of 4 paginated queries in flight (a semaphore; waiting counts
-  against the query's deadline); and a **per-connection token bucket** of 600 pages per minute (hard
-  cap 6 000). Exhausting any of them stops the query with `budget` (429, downstream) before the next
-  request is sent. These don't wait for SCL-FR-03 or RFC 0001; when those land, the stricter limit
-  applies (HTTP-PAG-19).
+  against the query's deadline); and a **per-connection token bucket** of 600 pages per minute. Exhausting any of them stops the query with `budget` (429, downstream) before the next
+  request is sent. In this RFC these are **fixed constants** (200 pages per request, 4 in flight, 600 pages per minute per
+  connection and replica), not settings: no editor, no `jsonData` key, nothing to validate, so every
+  implementation exposes the same amplification bound. They don't wait for SCL-FR-03 or RFC 0001; if
+  RFC 0001 later makes call budgets configurable, it may only lower them (HTTP-PAG-19).
 - **One revision per query.** The manifest is resolved once; every page uses that revision even if the
   registry cache refreshes during the loop.
 - **Headers and redirect hops count.** Every response of the query, redirect hops included, charges
@@ -531,7 +535,8 @@ quote the link or a cursor.
    pairs), and only the validated pairs are re-encoded and sent. The runtime-owned API key parameter is
    removed first and excluded from the compared key sets of checks 5 and 5a, then set again only by the
    shared setter, so an echoed or stale key neither fails check 5a nor survives.
-6. **No connection secret** in the URL other than the API key query parameter: for a query-param API key
+6. **No connection secret** in the URL, **host and user info included** (checked before dialling, so a
+   secret never reaches DNS; test with a secret-bearing host), other than the API key query parameter: for a query-param API key
    (`apiKey.in: query`) the parameter named `apiKeyName(m)` is **removed** from the link and set again by
    the runtime's own rule. The check compares the raw secrets **and every form the runtime sends** (`sentCredentials()`, e.g. Basic's
    `base64(username:password)`) against the complete decoded request target (path, `?` and query
@@ -560,8 +565,9 @@ would carry the token to a sibling prefix, because today's `redirectPolicy` keep
 same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time host policy
 (`pkg/netguard`) still apply.
 
-**Method and body on redirects.** Any paginated request **with a body** (POST, or GET with a body, which
-the cursor, offset and page strategies allow) may follow only `307`/`308`,
+**Method and body on redirects.** Any paginated request that is **not a GET**, or has a body (POST with or
+without a body, or GET with a body, which the cursor, offset and page strategies allow), may follow only
+`307`/`308`,
 which keep the method and body; a `301`/`302`/`303`, which Go turns into a `GET` without the body, is
 refused, so a redirect can't drop the cursor and filters while keeping credentials. Phase-1 tests cover
 each status.
@@ -580,7 +586,10 @@ were rendered from page variables on the request being redirected (`offset`, `li
 **pinned**, not free: a redirect hop must keep each of them with exactly the value sent (order may
 change, since servers canonicalise query order), so the same page can be redirected but not moved to
 another one (a `link` page `?page=1` can't be redirected to `?page=5`: advancement happens only through
-next links); every other key follows check 5a as usual.
+next links); every other key follows check 5a as usual. The **path** is pinned the same way for `link`
+pages after the first: a redirect hop must keep the escaped path of the request being redirected byte for
+byte, since a link's continuation can live in the path (`/v1/continue/token-A` can't be redirected to
+`/v1/continue/token-B`, test). Page 1 and the other strategies keep check 5's path rule.
 
 **Approvals are credential-bound (RFC 0009).** `jsonData` is writable by anyone who can edit the
 connection, and a widening approval can let a link reach a sibling resource with the stored token. So
@@ -633,7 +642,11 @@ are tracked per query; reaching that bound stops the query with `budget` before 
 work checks the query context every 10 000 cells, so redaction can't run
 past the deadline or a cancellation; and transport errors for pages after the first name the
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
-on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
+on exception messages recorded on spans. Because the tracing middleware ends each HTTP span before the
+body is decoded, values discovered later can't be masked after the fact: for a paginated query, every
+hop's `http.url` attribute (page 1 included) records the path and query **keys** only, every query value
+written as `<redacted>`, with no value-based masking needed (test: a bound page-1 value later returned as
+the cursor never appears in any span).
 
 **Error bodies.** For every page after the first, **and** for any page (page 1 included) that was
 reached through a redirect carrying upstream-chosen continuation values, **every** error snippet of the page (`errorSnippet`: the
@@ -643,7 +656,8 @@ page-3 error echoing a page-1 `previous_cursor` is covered): every occurrence of
 URL (and its path suffix, query keys and values), raw and in any
 percent-encoded or JSON-escaped spelling, becomes `<continuation>` **before** the snippet is cut, the
 same redact-then-cut order as AUTH-NFR-01. Tests: page 2 answers 400 with a body echoing its token, and 200 `text/html` echoing it; page 1
-redirected to `?cursor=opaque-token` then answering 400 or 200 HTML that echoes it; an offset page
+redirected to `?cursor=opaque-token` is refused (it introduces a pinned key) with a message that names no
+value; a page 2 redirected with its cursor unchanged then answering 400 or 200 HTML that echoes it; an offset page
 redirected to the same path with its keys reordered (allowed) or with another `offset` (refused).
 
 **All exported metadata, not only designated locations.** Every continuation value seen in the query
@@ -1095,3 +1109,15 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 182 | Copilot r16 (comment 7907684565, #1)                                                                            | Row and node checks run after `json.Unmarshal` decoded the whole body                                                                                                                                                                                 | Paged path decodes with a streaming, budgeted decoder: 1 000 000 decoded values per query (unselected subtrees included), depth 64, stops before allocating; 3 000 000 `{}` test; HTTP-PAG-09                                |
 | 183 | Copilot r16 (comment 7907684565, #2)                                                                            | U2 says offset stops on a short page                                                                                                                                                                                                                  | U2 now continues to an empty page or a validated `total`                                                                                                                                                                     |
 | 184 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4999244569))          | `json.Number` from the streaming decoder breaks frame mapping                                                                                                                                                                                         | `kindOf`, `toFloat` and `parseTime` accept `json.Number` in phase 1; paged vs single-page frame-equality fixtures for inferred numbers, explicit numeric fields and epoch times                                              |
+| 185 | Copilot r17 (4999396334)                                                                                        | `Compare` can't see approvals                                                                                                                                                                                                                         | Already fixed in ce4ce40 (row 170): manifest-only rule                                                                                                                                                                       |
+| 186 | Copilot r17 (4999396228)                                                                                        | HTTP-PAG-17 omits row and node bounds                                                                                                                                                                                                                 | HTTP-PAG-17 lists 1 000 000 raw rows and the decoding budget (1 000 000 values, depth 64) with the `{}` acceptance case                                                                                                      |
+| 187 | Copilot r17 (4999396412)                                                                                        | Missing collection ends cursor/link loops as complete                                                                                                                                                                                                 | `frame.rows` shape check on every page of every strategy; rate-limited 200 fixture for cursor and link                                                                                                                       |
+| 188 | Copilot r17 (4999396448)                                                                                        | `budget` preempts `max_pages`                                                                                                                                                                                                                         | `maxPages` checked first; a budget unit is reserved only when another request will be sent                                                                                                                                   |
+| 189 | Copilot r17 (4999396686)                                                                                        | Path-borne link continuation can change on redirect                                                                                                                                                                                                   | Redirect hops of `link` pages after the first keep the escaped path byte for byte; token-A → token-B test                                                                                                                    |
+| 190 | Copilot r17 (4999396285)                                                                                        | HTTP-PAG-20 lets redirects change continuation keys                                                                                                                                                                                                   | HTTP-PAG-20: only next links change them, redirect hops keep every strategy-owned key; page-1 cursor-introducing redirect fixture now expects refusal                                                                        |
+| 191 | Copilot r17 (4999396375)                                                                                        | Secret in base URL host reaches DNS                                                                                                                                                                                                                   | Validation rejects it since ce4ce40 (row 171); step 6 now also checks host and user info before dialling; pre-DNS test                                                                                                       |
+| 192 | Copilot r17 (4999396536)                                                                                        | Budget settings undefined                                                                                                                                                                                                                             | Call budgets are fixed constants (no settings); a later RFC 0001 may only lower them; HTTP-PAG-19                                                                                                                            |
+| 193 | Copilot r17 (4999396727)                                                                                        | Span `http.url` recorded before continuation values are known                                                                                                                                                                                         | Paginated spans record query keys only, every value `<redacted>`; bound-value-later-returned test                                                                                                                            |
+| 194 | Copilot r17 (4999396498)                                                                                        | Short-page paragraph contradicts the `page` rule                                                                                                                                                                                                      | Paragraph scoped to `offset` and `total`                                                                                                                                                                                     |
+| 195 | Copilot r17 (4999396604)                                                                                        | POST without body follows 301/302/303                                                                                                                                                                                                                 | Every non-GET paginated request follows only 307/308                                                                                                                                                                         |
+| 196 | Copilot r17 (4999396571)                                                                                        | Decoding before bounds                                                                                                                                                                                                                                | Already fixed in 7a5b382 (row 182): one streaming budgeted decoder, cursor lookup included; `{}` regression                                                                                                                  |
