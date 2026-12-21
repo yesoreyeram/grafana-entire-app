@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 7)                                                                                                                                                           |
+| Status         | Draft (revision 8)                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -372,8 +372,9 @@ the first paginated strategy (cursor, offset and page requests can be redirected
 session-bound continuation tokens), and today's redaction only knows the connection's own secrets.
 So, structurally and not by value matching: a query value or JSON body value rendered from `${__page.cursor}` is
 shown as `<cursor>` in request summaries (the body preview is built from a masked render, before
-truncation), `executedQueryString`, the trace URL (`traceableURL`) and logs; a next
-link's query values other than the base query keys are shown as `<continuation>`; the `Link` response
+truncation), `executedQueryString`, the trace URL (`traceableURL`) and logs; for pages that came from a next
+link, the path **after the API base path** is shown as `/<continuation>` and every query value other
+than the base query keys as `<continuation>` (a token can sit in either); the `Link` response
 header is masked whole in inspected responses; the value at the `next` JSONPath is replaced by
 `<continuation>` in inspected body previews; and transport errors for pages after the first name the
 host and page number only, never the URL (HTTP-PAG-18).
@@ -511,7 +512,8 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
   `/v1%2Fx`, a changed base query value, a secret echoed as `%73…` or double-encoded, a redirect followed
   by a relative link (resolved against the final URL), `$.items` array with exactly `size` and with
   fewer items than `size` (loop continues to the empty page), 10 000 inferred keys × 500 000 rows
-  (refused before allocation), cursor masked in summary/trace/log (query and JSON body), `Link` header and `next` value masked
+  (refused before allocation), cursor masked in summary/trace/log (query and JSON body), a next link with a token in its path
+  (`/v1/continue/opaque-token`) masked in summary and trace, `Link` header and `next` value masked
   in inspected output, `prefix-${__page.cursor}` written past the validator (runtime refusal), a redirect that changes or removes a base query value (`302` to
   `?tenant=b` or without `tenant`), offset with nested `frame.rows`, a capped `per_page` with
   `total`, a non-scalar `next`, a manifest with `${__page.cursor}` in a header written past the
@@ -638,3 +640,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 34  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997775732)) | Cursor in a JSON request body not masked in summaries                                                                                                                                                                                                 | Body values rendered from `${__page.cursor}` are masked as `<cursor>`, the preview built from a masked render before truncation; body-cursor summary test                                                           |
 | 35  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997789886)) | Phase 1 strategies can be redirected but the stricter redirect policy was deferred to phase 2                                                                                                                                                         | `pagedRedirectPolicy` and its trap tests move to phase 1; only next-link following waits for phase 2 (§13, §14)                                                                                                     |
 | 36  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997789876)) | `/v1/..%3B/admin` passes the deny-list                                                                                                                                                                                                                | Step 4 is now an allow-list: only unreserved and safe sub-delims, percent escapes only for non-ASCII bytes and `%20`; `%3B` in any case refused; trap tests and fuzz seeds                                          |
+| 37  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997803829)) | Continuation tokens in a next link's path are not masked                                                                                                                                                                                              | The path suffix after the API base path of a next-link page is shown as `/<continuation>` in summaries, traces and logs; path-token test (HTTP-PAG-18)                                                              |
