@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 35)                                                                                                                                                          |
+| Status         | Draft (revision 36)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -117,7 +117,8 @@ reasons in the bundled dashboard.
   and accept `?cursor=abc`. The author declares `cursor` with `next: "$.next_cursor"` and the query
   value `"cursor": "${__page.cursor}"`.
 - **U2. Offset and limit.** An internal inventory API takes `?offset=0&limit=200` and returns a plain
-  array. The author declares `offset` with `size: 200`; the loop stops on a short page.
+  array. The author declares `offset` with `size: 200`; the loop advances by the items received and stops on an
+  empty page (or a validated `total`), never on a short one, since the API may cap `limit`.
 - **U3. Page number with a total.** A ticketing API takes `?page=1&per_page=100` and returns
   `{"total_pages": 7, "data": […]}`. The author declares `page` with `totalPages: "$.total_pages"`.
 - **U4. Link header.** GitHub's REST API returns `Link: <https://api.github.com/…&page=2>; rel="next"`.
@@ -384,6 +385,12 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   can't allocate past the total (`readBody` already reads at most `limit+1`).
 - **Raw bodies** are dropped after rows are extracted, except page 1's and the last page's when the
   query is inspected (Test tab); their bytes count against the budget.
+- **Bounded decoding.** The paged path never decodes a page with `json.Unmarshal`: it decodes with a
+  streaming `json.Decoder` (token by token, `UseNumber`) that charges **every** value it builds,
+  unselected subtrees included, against a per-query budget of 1 000 000 decoded JSON values and a depth
+  limit of 64, and stops with `bytes` ("result too large") **before** allocating past it. So a 19 MiB page
+  of millions of `{}` fails during decoding, not after (test: 3 000 000 `{}` within the byte limit; a
+  concurrent-queries variant checks peak heap stays under a stated bound).
 - **Row and node bounds.** Independently of fields, a query retains at most 1 000 000 raw rows and visits
   at most 10 000 000 decoded JSON nodes during selection, counted while selecting and before rows are
   kept, so millions of `{}` records (zero inferred fields) can't hold hundreds of MiB. Selection is
@@ -1080,3 +1087,5 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 179 | Copilot r15 (4999192974)                                                                                        | Approval binds the scope template, not its rendering                                                                                                                                                                                                  | Approval stores rendered scope and rendered initial values; changed default or connection value needs re-approval                                                                                                            |
 | 180 | Copilot r15 (4999193022)                                                                                        | Record-backed cursor across pages                                                                                                                                                                                                                     | Already fixed in revision 33 (row 162)                                                                                                                                                                                       |
 | 181 | Copilot r15 (4999192661)                                                                                        | Redirect destinations not in the visited set                                                                                                                                                                                                          | Already fixed in revision 34 (row 164)                                                                                                                                                                                       |
+| 182 | Copilot r16 (comment 7907684565, #1)                                                                            | Row and node checks run after `json.Unmarshal` decoded the whole body                                                                                                                                                                                 | Paged path decodes with a streaming, budgeted decoder: 1 000 000 decoded values per query (unselected subtrees included), depth 64, stops before allocating; 3 000 000 `{}` test; HTTP-PAG-09                                |
+| 183 | Copilot r16 (comment 7907684565, #2)                                                                            | U2 says offset stops on a short page                                                                                                                                                                                                                  | U2 now continues to an empty page or a validated `total`                                                                                                                                                                     |
