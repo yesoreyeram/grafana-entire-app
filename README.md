@@ -220,6 +220,8 @@ editor shows exactly what publishing would report:
       // required: the query editor flags it and the backend refuses the query while it is empty.
       // Every param also accepts a dashboard variable ($var). Declared options restrict select and
       // multiselect values to those options (or a variable); without options any value is allowed.
+      // In a multiselect, an entry that is only a variable ($var, ${var}, [[var]]) adds one value
+      // per selected option, commas included; text around a variable makes one value.
       "params": [
         { "key": "status", "type": "multiselect", "options": ["open", "paid"], "required": true },
         { "key": "customer", "type": "string", "placeholder": "any" },
