@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 16)                                                                                                                                                          |
+| Status         | Draft (revision 17)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -57,15 +57,15 @@ reasons in the bundled dashboard.
 
 ## 2. Glossary
 
-| Term          | Meaning                                                                                                                                                                                            |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Page          | One upstream request and its response within one query.                                                                                                                                            |
-| Strategy      | How the next page is requested: `cursor`, `offset`, `page` or `link` (§6.1).                                                                                                                       |
-| Page variable | A reserved template variable `${__page.*}` that the runtime sets per page (§6.2).                                                                                                                  |
-| Next link     | An absolute or relative URL that the upstream names as the next page, from the `Link` header (RFC 8288, `rel="next"`) or from the body.                                                            |
-| API base      | The connection's resolved base URL (`baseURL`, `pkg/plugin/urlbuild.go:21-44`): scheme, host, port and path prefix. Same meaning as RFC 0009's `apiBase` before that RFC's canonicalisation lands. |
-| Stop reason   | Why the loop ended: `end` (no next page), `max_pages`, `bytes`, `time`, `loop`, `refused` (next link failed the destination check), `error` (a page failed), `cancelled`.                          |
-| Truncated     | The loop stopped for `max_pages` while the upstream still announced a next page. `bytes` and `time` are errors, not truncation (§6.4).                                                             |
+| Term          | Meaning                                                                                                                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page          | One upstream request and its response within one query.                                                                                                                                                                                           |
+| Strategy      | How the next page is requested: `cursor`, `offset`, `page` or `link` (§6.1).                                                                                                                                                                      |
+| Page variable | A reserved template variable `${__page.*}` that the runtime sets per page (§6.2).                                                                                                                                                                 |
+| Next link     | An absolute or relative URL that the upstream names as the next page, from the `Link` header (RFC 8288, `rel="next"`) or from the body.                                                                                                           |
+| API base      | The connection's resolved base URL (`baseURL`, `pkg/plugin/urlbuild.go:21-44`): scheme, host, port and path prefix. Same meaning as RFC 0009's `apiBase` before that RFC's canonicalisation lands.                                                |
+| Stop reason   | Why the loop ended: `end` (no next page), `max_pages`, `bytes`, `time`, `loop`, `refused` (next link failed the destination check), `error` (a page failed), `cancelled`.                                                                         |
+| Truncated     | The loop stopped for `max_pages` without confirmed completion: the upstream announced a next page, or (offset/page without totals) the last page was non-empty, so more data **may** exist. `bytes` and `time` are errors, not truncation (§6.4). |
 
 ## 3. Motivation
 
@@ -255,7 +255,7 @@ returning empty text. Tests cover forbidden fields, partial values and JSON keys
 ```text
 deadline := now + connection timeout        (HTTP-NFR-01, whole query)
 budget   := connection response limit       (HTTP-NFR-02, sum of all pages)
-seen     := {}                               (cursors or canonical next URLs)
+seen     := {canonical(page 1 request URL)}   (cursors and canonical next URLs)
 for page := 1; ; page++ {
     req  := page 1 or strategy == cursor/offset/page ? buildRequest(ctx, m, qt.Request, vars+pageState)
                                                      : buildNextRequest(ctx, m, nextURL, vars)   // §6.5
@@ -263,9 +263,10 @@ for page := 1; ; page++ {
     rows := toRows(qt.Frame, res.body)              // frame.rows evaluated per page, raw body dropped
     items := count(pagination.items or frame.rows match, res.body) // raw items, before flattening
     budget.remaining -= res.bytes
-    next, stop := strategy.advance(res, rows)       // end, or the next cursor/offset/page/URL
+    next, stop := strategy.advance(res, items)      // raw item count, never frame rows
     if stop == end                       -> done
     if next in seen                      -> error "loop" (the upstream repeated a page)
+    seen += next                                    // canonical form of the cursor or link
     if page == maxPages                  -> truncated (§6.4)
     // doJSON returns errResponseTooLarge -> "bytes"; the derived deadline -> "time"
 }
@@ -274,8 +275,11 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 
 - **End of data.** `cursor`: `next` missing, `null` or empty (a non-scalar or multiple matches is an
   error, not an end). `offset`/`page`: a page whose **raw item count** is **zero**, or `total`/`totalPages`
-  reached. The raw item count is the length of the array when `items` (default `frame.rows`) matches
-  one array (`$.items`, a root array), otherwise the number of matches. A short page (fewer items than
+  reached. The raw item count is defined syntactically by the
+  selector (default `frame.rows`): an **enumerating** selector, ending in `[*]` (`$.items[*]`), counts
+  its matches, so an item that is itself an array counts as one; a **collection** selector, without a
+  trailing wildcard (`$.items`, `$`), must match exactly one array and counts its elements, and
+  anything else (no match is zero; an object or several matches) is an error. A short page (fewer items than
   `size`) does **not** end the loop: APIs silently cap `per_page`, and a short page then looks like the
   last one. Without `total`/`totalPages` the loop asks for one more page and ends on an empty one; with
   them it ends when they are reached. `link`: no `rel="next"` link or an empty `next`. The offset advances by the page's **raw item count** (never by frame rows, never by the requested
@@ -303,7 +307,10 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 - **Frame size.** Bytes don't bound frame memory: a tiny first row with 10 000 keys and 500 000 empty
   rows would make 5 billion cells. The merged result is bounded **before allocation**: at most 1 000
   inferred fields (`MaxInferredFields`) and at most 5 000 000 cells (rows × fields, `MaxFrameCells`),
-  checked as rows are appended; exceeding either stops with `bytes` ("result too large"). Frame mapping
+  checked as rows are appended, and the **materialized** values (every string, number and time value
+  copied into the frame, including object values serialized by `stringify`) may total at most the
+  connection's response limit, counted before each copy; exceeding any of these stops with `bytes`
+  ("result too large"). This catches 1 000 fields each selecting a 10 MiB object. Frame mapping
   runs under the same deadline as the network reads and checks it every 10 000 rows.
 - **Time.** The loop derives a context with the deadline; each page request inherits it, so the HTTP
   client's per-request timeout and the overall deadline both apply, whichever comes first.
@@ -332,7 +339,7 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 When `max_pages` stops a loop that still had a next page:
 
 - `onTruncate: warn` (default): the frame keeps the rows and gets a **warning notice**
-  (`data.Notice`, as `framesecrets.go` does today): "Showing the first N pages: the API has more. Raise
+  (`data.Notice`, as `framesecrets.go` does today): "Showing the first N pages: the API may have more. Raise
   `maxPages` in the manifest (up to 100) or the connection's page limit, or narrow the query." N is
   the effective limit (the lower of the manifest's and the connection's). `meta.custom.pagination.truncated` is
   `true`.
@@ -362,10 +369,13 @@ quote the link or a cursor.
    escaped path segment by segment, byte for byte (RFC 0009 §6.4 rule 2): `/v1` accepts `/v1/x`, not
    `/v1x` or `/v1%2Fx`. In the remainder after the base path the escaped path is checked against an
    **allow-list**, not a deny-list: each segment may contain only `A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , = : @`
-   and percent escapes of bytes **outside** printable ASCII (non-ASCII UTF-8 and `%20`). Every other
+   and percent escapes only for `%20` and for sequences that form **valid, shortest-form non-ASCII
+   UTF-8** (so `%00`, `%0D`, overlong `%C0%AF` and stray continuation bytes are refused). Every other
    escape (so `%3B`/`%3b`, `%2E`, `%2F`, `%5C`, `%25` in any hex case), a literal `;`, a backslash and
    `.`/`..` segments are refused, which also closes `/v1/..%3B/admin` for gateways that decode before
-   handling matrix parameters. `checkSegments` is not
+   handling matrix parameters. The allow-list applies to the **upstream-chosen** part only: segments equal
+   byte for byte to page 1's rendered path or the rendered `scope` (frozen by check 5a, and produced by
+   `renderPath`, which may emit `%2F` or `%28`) are exempt; the suffix after them is checked. `checkSegments` is not
    reused: it decodes once and is safe only for manifest paths that `url.PathEscape` already encoded.
 5. **Base query kept.** Every query key of the API base keeps its exact ordered values in the link
    (`?tenant=a` can't become `?tenant=b`).
@@ -375,13 +385,17 @@ quote the link or a cursor.
    manifest declares `pagination.scope`, a path template rendered like `request.path` (for example
    `/api/tenants/${config.tenant}/`) that the link's path must then start with segment by segment. Every
    query key declared in `request.query` that page 1 sent (other than page variables) must appear in the
-   link with exactly the rendered values. An upstream that drops or changes them is refused; the author
-   can't loosen this except through `scope` for the path.
+   link with exactly the rendered values. The link may add or change only **continuation keys**: those
+   declared in `pagination.continuationKeys` (for `link`, e.g. `["page", "cursor", "$skiptoken"]`); any
+   other added key (`all_tenants=true`) is refused, and a declared `request.query` key can only be a
+   continuation key if it isn't otherwise bound. An upstream that drops or changes bound keys is
+   refused; the author can't loosen this except through `scope` for the path and `continuationKeys`.
 6. **No connection secret** in the URL other than the API key query parameter: for a query-param API key
    (`apiKey.in: query`) the parameter named `apiKeyName(m)` is **removed** from the link and set again by
    the runtime's own rule. Every other component (each path segment, each query key and value) is
    **percent-decoded** (any hex case, every byte, so `%73` for `s` counts) and compared with the
-   connection's secrets; a match, or a component that still holds a percent escape after one decode
+   connection's secrets, and so are the **fully decoded path and the fully decoded query string** as
+   wholes (a secret like `abc/def` across two segments); a match, or a component that still holds a percent escape after one decode
    (double encoding), refuses the link. `containsAny`'s three fixed spellings are not enough. Summaries
    and logs redact every percent-encoded spelling the same way (as RFC 0008 #74 row 112 requires for
    all redaction).
@@ -413,11 +427,17 @@ the first paginated strategy (cursor, offset and page requests can be redirected
 session-bound continuation tokens), and today's redaction only knows the connection's own secrets.
 So, structurally and not by value matching: a query value or JSON body value rendered from `${__page.cursor}` is
 shown as `<cursor>` in request summaries (the body preview is built from a masked render, before
-truncation), `executedQueryString`, the trace URL (`traceableURL`) and logs; for pages that came from a next
-link, the path **after the API base path** is shown as `/<continuation>` and every query value other
-than the base query keys as `<continuation>` (a token can sit in either); the `Link` response
-header is masked whole in inspected responses; the value at the `next` JSONPath is replaced by
-`<continuation>` in inspected body previews; and transport errors for pages after the first name the
+truncation), `executedQueryString`, the trace URL (`traceableURL`) and logs; for every URL the upstream chose (a next link,
+or any redirect hop on **any** page, page 1 included), the path after the frozen rendered path or scope
+is shown as `/<continuation>` and every query **key and value** other than the bound keys as
+`<continuation>` (a token can sit in the path, a value or a key name); the `Link` response
+header is masked whole in inspected responses; in inspected body previews **every continuation
+value seen so far in the query** (all cursors and links, raw and in any escaped spelling, wherever they
+appear, e.g. a `previous_cursor` echo) is replaced by `<continuation>` before truncation, and a preview
+that can't be sanitized is withheld; continuation values never reach returned frames: the node at the
+`next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame mapping (so
+`frame.rows: "$"` with inferred fields shows `<continuation>`), and `frameRedactor` also masks every
+continuation value seen in the query; and transport errors for pages after the first name the
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
 
@@ -464,6 +484,7 @@ type Pagination struct {
     TotalPages string `json:"totalPages,omitempty"`
     Source     string `json:"source,omitempty"`
     Scope      string `json:"scope,omitempty"`
+    ContinuationKeys []string `json:"continuationKeys,omitempty"`
     OnTruncate string `json:"onTruncate,omitempty"`
 }
 // QueryType gains: Pagination *Pagination `json:"pagination,omitempty"`
@@ -736,3 +757,19 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 58  | Copilot r2 (#3)                                                                                                 | Totals with a nonzero start                                                                                                                                                                                                                           | Already relative to `start` since revision 11 (row 46), including `start >= total` (expected 0)                                                                                                                     |
 | 59  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997930439))          | `totalPages` arithmetic wrong for zero-based page numbers                                                                                                                                                                                             | New `firstPage` (0 or 1) separate from `start`; expected pages = `max(0, totalPages - (start - firstPage))`; zero-based fixture (`firstPage: 0`, `totalPages: 3`, `maxPages: 3` completes untruncated)              |
 | 60  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997943207))          | Decoding-error snippets of a 200 non-JSON page can echo the token                                                                                                                                                                                     | Continuation-aware redaction covers every `errorSnippet` path, including `decodeJSON`; 200 HTML fixture (HTTP-PAG-18)                                                                                               |
+| 61  | Copilot r3 (4998046330)                                                                                         | Array-valued items counted as their elements                                                                                                                                                                                                          | Enumerating vs collection selectors defined syntactically (§6.3); array-valued-item fixture (HTTP-PAG-11)                                                                                                           |
+| 62  | Copilot r3 (4998046368)                                                                                         | Cell caps don't bound materialized bytes                                                                                                                                                                                                              | Materialized-value byte budget counted before each copy (§6.3); repeated object-valued mapping test (HTTP-PAG-17)                                                                                                   |
+| 63  | Copilot r3 (4998046423)                                                                                         | Error bodies echo continuation tokens                                                                                                                                                                                                                 | Already fixed in revisions 13 and 16 (rows 55, 60)                                                                                                                                                                  |
+| 64  | Copilot r3 (4998046456)                                                                                         | Non-ASCII escape rule admits control bytes and overlong UTF-8                                                                                                                                                                                         | Only `%20` and valid shortest-form non-ASCII UTF-8 (§6.5 step 4); trap and fuzz seeds                                                                                                                               |
+| 65  | Copilot r3 (4998046480)                                                                                         | Next links can add widening keys; bound keys block `page=2`                                                                                                                                                                                           | `pagination.continuationKeys`; other added keys refused (§6.5 check 5a, HTTP-PAG-20)                                                                                                                                |
+| 66  | Copilot r3 (4998046509)                                                                                         | Secrets across path segments                                                                                                                                                                                                                          | Fully decoded path and query string also checked (§6.5 step 6, HTTP-PAG-07)                                                                                                                                         |
+| 67  | Copilot r3 (4998046544)                                                                                         | Redirects omit check 5a                                                                                                                                                                                                                               | Already fixed in revision 14 (row 56)                                                                                                                                                                               |
+| 68  | Copilot r3 (4998046570)                                                                                         | Tokens in query key names                                                                                                                                                                                                                             | Keys and values beyond the bound keys masked (§6.5)                                                                                                                                                                 |
+| 69  | Copilot r3 (4998046596)                                                                                         | Page-1 redirect URLs not masked                                                                                                                                                                                                                       | Every upstream-chosen URL, any page, masked (§6.5)                                                                                                                                                                  |
+| 70  | Copilot r3 (4998046617)                                                                                         | Echoed earlier cursors in previews                                                                                                                                                                                                                    | All continuation values seen in the query masked before truncation; unsanitizable previews withheld                                                                                                                 |
+| 71  | Copilot r3 (4998046640)                                                                                         | Continuation token returned as a frame column                                                                                                                                                                                                         | `next` node replaced before frame mapping; `frameRedactor` masks seen continuation values; test without inspection (HTTP-PAG-18)                                                                                    |
+| 72  | Copilot r3 (4998046669)                                                                                         | Page numbering base ambiguous                                                                                                                                                                                                                         | Already fixed in revision 15 (`firstPage`, row 59)                                                                                                                                                                  |
+| 73  | Copilot r3 (4998046697)                                                                                         | Truncation claims more data when completion is unconfirmed                                                                                                                                                                                            | Glossary and notice say "may have more"; alerts still fail closed; test with exactly `maxPages` data pages                                                                                                          |
+| 74  | Copilot r3 (4998046734)                                                                                         | Pseudocode passes rows, never fills `seen`                                                                                                                                                                                                            | Pseudocode fixed: `advance(res, items)`, `seen` seeded and updated                                                                                                                                                  |
+| 75  | Copilot r3 (4998046780)                                                                                         | Frozen rendered segments with `%2F` fail the allow-list                                                                                                                                                                                               | Frozen segments exempt; the allow-list applies to the upstream-chosen suffix only (§6.5 step 4)                                                                                                                     |
+| 76  | Copilot r3 (4998046804)                                                                                         | HTTP-PAG-06 wording contradicts §6.5                                                                                                                                                                                                                  | Requirement row aligned: final response URL, refusal with or without credentials, unauthenticated off-base hop and duplicated base-query value cases                                                                |
