@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 7)                                                                                                                                                                                                          |
+| Status         | Draft (revision 8)                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -454,8 +454,12 @@ so the IdP sees up to N replicas × the per-replica rates below.
   in it could be reset by anyone who can change an unrelated setting (the timeout, say) and then call
   Save & test. The fetch spacing, failure backoff, 401-invalidation and health-check timestamps
   therefore live in a **per-replica limiter record** keyed by org ID and datasource UID, outside the
-  instance, in a bounded LRU (10 000 entries; an evicted record starts in a 5 s backoff, never with a
-  free fetch). `Dispose` drops the token, never the limiter record.
+  instance, in a bounded table of 10 000 records. A record is **never evicted while any of its deadlines
+  is still running** (fetch spacing, backoff, 401 or health window), so churning other connections can't
+  shorten them; only idle records (every deadline passed) are evicted, least recently used first. If
+  the table is full of active records, a connection without a record fails closed with
+  `token_rate_limited` instead of getting a fresh one; a test evicts under churn during an active 60 s
+  backoff. `Dispose` drops the token, never the limiter record.
 - **Scope.** One token slot per datasource instance (`Datasource`). Grafana's instance manager disposes the
   instance when settings change (`Dispose`, `pkg/plugin/datasource.go:147`; phase 0 gate b), so a new
   secret, client ID or URL always starts empty. The slot records the auth digest it was minted for;
@@ -484,6 +488,12 @@ so the IdP sees up to N replicas × the per-replica rates below.
   the limiter record's spacing and backoff allow it.
   A health-fetched token replaces the cached one.
 - **Redaction of rotating values.** Each request captures the token it sent into its own redaction set,
+  **Redact before truncating.** API error messages quote the start of the response body
+  (`errorSnippet`, `pkg/plugin/response.go:119-123`, 200 characters) and callers redact the final
+  message, so a secret or token crossing the cut keeps its prefix. The snippet is redacted with the
+  connection's secrets and the request's captured token **before** it is truncated, and a value cut at
+  the boundary can't survive. This gap exists today for every secret, so it is filed separately to be
+  fixed ahead of this RFC (#76) and AUTH-SEC-03 requires it for tokens.
   in addition to the connection's secrets, so a slow response that echoes a token rotated meanwhile is
   still hidden. The connection-level set (`secrets()`, `hasShortSecret()`) becomes guarded by a lock.
 - **Memory only.** Tokens are never written to settings, disk, logs or spans, and `Dispose` drops them.
@@ -769,3 +779,5 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 52  | Copilot (security, 4996778727)                                                                             | Proxies resolve names, defeating post-DNS checks                                                                                                                                                                                             | Proxied token requests require an explicit hostname allow rule, else fail closed; proxied test (§6.4, T21)                                                                                                             |
 | 53  | Copilot (4996778943)                                                                                       | Short lifetimes leave a no-fetch gap with undefined behaviour                                                                                                                                                                                | Use until real expiry; expired and no fetch allowed fails fast with `token_rate_limited` (§6.5, AUTH-FR-14)                                                                                                            |
 | 54  | Copilot (security, 4996778759)                                                                             | A datasource writer can swap the custom CA                                                                                                                                                                                                   | `caDigest` in the envelope; `ca_changed` (§6.3, §6.4, T19)                                                                                                                                                             |
+| 55  | Copilot (PR comment on e64484b, P1)                                                                        | `errorSnippet` truncates an API error body before redaction, so an echoed token crossing the 200-character cut leaks its prefix                                                                                                              | Redact before truncating with the connection's secrets and the captured token (§6.5, AUTH-SEC-03); pre-existing for every secret, filed as #76                                                                         |
+| 56  | Copilot (PR comment on e64484b, P2)                                                                        | Churning 10 000 limiter records evicts a connection's history and shortens its deadlines                                                                                                                                                     | Records with a running deadline are never evicted; a full table of active records fails closed with `token_rate_limited`; eviction-under-churn test (§6.5, AUTH-FR-14)                                                 |
