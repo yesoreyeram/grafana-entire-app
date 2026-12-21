@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Status         | Draft (revision 4, after Codex review)                                                                                                                                                           |
+| Status         | Draft (revision 5, after Codex review)                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                |
 | Created        | 2026-12-21                                                                                                                                                                                       |
 | Area           | registry, scalability, reliability, security                                                                                                                                                     |
@@ -295,9 +295,13 @@ after it is clean-up that a later write or the sweeper finishes.
 | Delete             | A **draft-only** entry (never published) is deleted by deleting its `ManifestDraft` conditional on `Expected.Draft`, with no `Manifest` or tombstone, so its name never becomes visible. A published entry: connections are looked up first, as today (REG-FR-06). **Commit:** `PutManifest` conditional on `Expected.Published` with `spec.deleted = true` (a tombstone; connections see "not found" from here). Then delete the draft and the revisions with this incarnation's label, then the `Manifest` object conditional on the tombstone's version. A create on a tombstoned name finishes this clean-up first.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 **Unknown outcomes.** When the commit times out or the connection drops, the service re-reads the
-object (P11). A publish is known to have landed if its revision name is in `current` **or** `history`;
-a delete if the object is tombstoned or gone with the same incarnation; a draft write if the draft's
-version moved and its decrypted digest matches. Otherwise the result is `503`
+object (P11). Every write carries a random 128-bit **operation ID**, committed with it: in
+`spec.current.operationId` (copied into the `ManifestRevision`, so it survives in `history`), in the
+tombstone (`spec.deletedBy.operationId`), and inside the draft ciphertext. A publish is known to have
+landed only if a revision with **its operation ID** is `current` or in `history` (the revision name or
+number alone is not enough: two publishers from the same base both target `N+1`); a delete only if the
+tombstone carries its operation ID, or the object is gone and the audit trail of this incarnation shows
+its tombstone; a draft write only if the decrypted draft carries its operation ID. Otherwise the result is `503`
 `outcome_unknown` ("We couldn't confirm the change was saved. Load the latest version to check before trying again."),
 audited with `outcome=unknown`, never retried by the server, so nothing lands twice.
 
@@ -330,8 +334,12 @@ control. To keep it (G5):
   check values (a whole-settings write, a restore, tampering), the backend **never regenerates it**: it
   refuses draft saves and publishes with `503` `keyring_mismatch` (deleting an unreadable draft stays allowed), logs an error, audits it and shows registry
   admins an `Alert`. Published manifests keep working.
-- Rotation adds a new active key; the sweeper re-encrypts every draft with one conditional write each;
-  old keys are dropped when `RegistryState` records the pass complete.
+- Rotation adds a new active key used for every new encryption. The sweeper re-encrypts every
+  **mutable** sealed object (drafts, `Manifest.spec.sealed`, `RegistryState.spec.sealed`) with one
+  conditional write each. `ManifestRevision`s are immutable, so they are never re-encrypted: a key is
+  **retired** (no new encryption) but kept, with its key-check value, until no object references its
+  key ID. The sweeper records referenced key IDs per kind in `RegistryState`; a key is removed only when
+  that count is zero for every kind, which for revisions happens as history is trimmed.
 - A lost key ring makes drafts unreadable, not published manifests. The UI offers **Discard unreadable
   draft**; the audit log records it. Backups must include plugin settings (documented, RST-FR-08).
 - Published content is **not** encrypted: it is readable by every user who can query a connection
@@ -660,3 +668,5 @@ tests green; docs and upgrade notes published; no open security finding.
 | 26  | Codex (P1)                     | A crash after the settings save but before `active` replays the copy against an emptied source and tombstones everything.                                                                                                                             | Three checkpointed activation writes with an `activating` phase; no replay of steps 2–3 after it; resume from the verified frozen copy (§6.8 step 4).                                                                       |
 | 27  | Codex (P2)                     | The app account's permission list omitted `datasources:read`, which the delete check needs.                                                                                                                                                           | Kept, scoped as today (T10, RST-SEC-04).                                                                                                                                                                                    |
 | 28  | Codex (P1)                     | A migration holder paused past its lease could resume after takeover or activation and overwrite newer entries; conditional object writes don't prove the lease.                                                                                      | Epoch fencing: objects stamped with the holder's epoch, stale-epoch objects inert to every reader, re-stamp on takeover, stamp removed by every normal write after activation; pause-and-resume fault tests (§6.8 fencing). |
+| 29  | Codex (P1)                     | Unknown-outcome resolution by revision name can report a losing publish as successful (both target `N+1`).                                                                                                                                            | Operation IDs committed with every write and kept in revisions, tombstones and draft ciphertext; success only on a matching ID (§6.5).                                                                                      |
+| 30  | Codex (P2)                     | Rotation drops keys still needed by sealed `Manifest`, `RegistryState` and immutable `ManifestRevision` data.                                                                                                                                         | Rotation re-encrypts every mutable sealed object; keys are retired, not removed, until no object references them; revisions keep theirs until trimmed (§6.5a).                                                              |
