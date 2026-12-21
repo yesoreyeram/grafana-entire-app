@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 23)                                                                                                                                                                                                         |
+| Status         | Draft (revision 24)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -54,15 +54,15 @@ response, `error_description` echo) all fail closed.
 
 ## 2. Glossary
 
-| Term            | Meaning                                                                                                                                                                                                           |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Position        | A place in a rendered request where a template value lands: URL path, base URL, a query value, a header value, the body, a SQL bound parameter.                                                                   |
-| Placement       | The positions a `secret` field declares it may fill (§6.1).                                                                                                                                                       |
-| Token endpoint  | The OAuth2 authorization server URL that issues access tokens (RFC 6749 §3.2).                                                                                                                                    |
-| Client envelope | The single `secureJsonData` value that holds the client secret together with the destinations and auth block it was entered for (§6.3).                                                                           |
-| Canonical URL   | A URL normalised the same way in Go and TypeScript (§6.3): lower-case scheme and host, IDNA A-label host, default port removed, trailing-dot hosts refused, no user info, query or fragment.                      |
-| Binding         | The canonical token URL, API base, client ID, config digest, CA digest and auth digest recorded in the client envelope; the runtime sends the secret, or a token obtained with it, only when all six still match. |
-| Auth digest     | SHA-256 of the canonical JSON of the **rendered** `auth.oauth2` block: canonical token URL, client auth, scopes and every `params` value **after** substituting connection fields (§6.3).                         |
+| Term            | Meaning                                                                                                                                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Position        | A place in a rendered request where a template value lands: URL path, base URL, a query value, a header value, the body, a SQL bound parameter.                                                                                                         |
+| Placement       | The positions a `secret` field declares it may fill (§6.1).                                                                                                                                                                                             |
+| Token endpoint  | The OAuth2 authorization server URL that issues access tokens (RFC 6749 §3.2).                                                                                                                                                                          |
+| Client envelope | The single `secureJsonData` value that holds the client secret together with the destinations and auth block it was entered for (§6.3).                                                                                                                 |
+| Canonical URL   | A URL normalised the same way in Go and TypeScript (§6.3): lower-case scheme and host, IDNA A-label host, default port removed, trailing-dot hosts refused, no user info, query or fragment.                                                            |
+| Binding         | The manifest reference, canonical token URL, API base, client ID, config digest, CA digest and auth digest recorded in the client envelope; the runtime sends the secret, or a token obtained with it, only when all seven still match.                 |
+| Auth digest     | SHA-256 of the JCS form of exactly `{grant, tokenUrl, clientAuth, scopes, params}` **as rendered** for the connection: `tokenUrl` the canonical URL string, scopes in manifest order, every `params` value after substituting connection fields (§6.3). |
 
 ## 3. Motivation
 
@@ -214,6 +214,19 @@ empty (required-field checks then refuse the query), and a `jsonData.config` ent
 field's key is ignored and reported once in the configure log. A plaintext-config regression test
 covers it.
 
+**Config references come only from the connection** (prerequisite, phase 1). On `mvp` a query's
+`params` map takes every key the request sends, declared or not (`pkg/plugin/datasource.go:226-234`), and
+`addQueryValue`'s multi-value fast path reads `v.params[m[1]]` before `config.` is resolved
+(`pkg/plugin/runtime.go:232-245`). For `?tenant=${config.tenant}` a Viewer sending
+`params: {"config.tenant": ["other-tenant"]}` therefore picks the tenant, whatever the connection says.
+This RFC requires, before any placement or binding check is meaningful: undeclared param keys are
+refused (`unknown_param`, user error 400), so `config.*` and `__*` can never be param keys; and every
+renderer (`lookup`, `value`, `addQueryValue`) resolves `config.*` and the `__from`/`__to` names from
+the connection and time range only, never from `params`. Regression: the request above fails with
+`unknown_param` and, for an `oauth2` connection, the mock API receives nothing. The gap exists today for
+every connection, so it is to be tracked as its own issue and fixed ahead of this RFC (phase 1 at the
+latest).
+
 **Redirects** (AUTH-SEC-08). Placement is also enforced on what a redirect would send, because
 today's guard (`redirectPolicy`, `pkg/plugin/redirect.go:28-42`) returns early for same-origin
 redirects and, across origins, looks only for raw or conventionally escaped secrets. On **every** hop,
@@ -235,19 +248,27 @@ captured token), because decoding can't turn an echoed Basic credential back int
 wraps around a `CheckRedirect` refusal carries the target URL (with any encoded credential), so it is
 never formatted into query or health errors, logs or spans. **Short secrets:** a secret shorter than
 8 bytes can't be searched for in URLs without false hits on ordinary hosts and paths, so it isn't;
-instead a connection holding one refuses **every cross-origin redirect** (`short_secret_redirect`,
-with a value-free message telling the admin to use a longer secret), and same-origin hops are allowed.
+instead a connection holding one refuses **every redirect, same origin included** (`short_secret_redirect`,
+with a value-free message telling the admin to use a longer secret): an upstream that received the
+6-byte header secret `abc123` could otherwise answer `Location: /echo/abc123` and have the plugin write it
+into a path and the upstream's access log.
 The `Referer` header, which Go's client fills with the previous URL on every redirect, is **removed on
 every hop**, so a key left in an earlier same-origin URL can't follow a later cross-origin redirect. Negative tests cover `?key=%73ecret`, a
 same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), a secret containing
 a literal escape (`ab%63def` reached through `/%61b%2563def`), a 4 000-level nested encoding (refused
-within the budget), and both status codes with a secret body.
+within the budget), both status codes with a secret body, and, for a connection with the 6-byte
+header secret `abc123`, a same-origin redirect to `/echo/abc123` and one to `/data?x=abc123` (both
+refused with `short_secret_redirect`, the target receiving nothing).
 
 **Compare** (AUTH-FR-16; `pkg/manifest/compare.go`, `compareManifests` in TypeScript). `ChangeSummary` gains a third
 list, `security`, next to `breaking` and `changes`. Adding a header or body placement is a change;
 adding a `query` placement, and changing a `static`/`template` base URL's scheme, host, effective port
 or path while the manifest offers any credential (an auth type other than `none`, or a secret field with a placement),
-are **security-relevant**; removing a placement is breaking. For a manifest offering `oauth2`, any
+are **security-relevant**, and so is, while the manifest offers `apiKey`, changing `auth.apiKey.in` from
+`header` to `query` or changing the effective query name (`effectiveAPIKeyName`) while it is `query`:
+that moves every existing connection's key into URLs and upstream access logs, yet today's
+`compareAuth` (`pkg/manifest/compare.go:32`) compares only `auth.types`. A shared Go/TS fixture covers
+the `header`→`query` change with unchanged types. Removing a placement is breaking. For a manifest offering `oauth2`, any
 change of a `static`/`template` base URL that can change a connection's rendered `apiBase` (host, port
 or path) is **breaking**, because it invalidates every connection's binding (§6.3). Compare sees
 manifests, not connections, so it can't compute rendered digests; instead, for an `oauth2` manifest it
@@ -325,17 +346,23 @@ changes the binding of every connection (§6.3).
 
 ### 6.3 Connection settings and the client envelope (AUTH-FR-13)
 
-| Where            | Key              | Value                                                                                                                                                                                                                                       |
-| ---------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jsonData`       | `authType`       | `oauth2`                                                                                                                                                                                                                                    |
-| `jsonData`       | `oauth2ClientId` | The client ID (not secret, ≤ 256 bytes).                                                                                                                                                                                                    |
-| `jsonData`       | `oauth2Binding`  | A **display copy** of the binding (`{tokenUrl, apiBase, clientId, configDigest, caDigest, authDigest}`), so the editor can warn on load (§8). The backend never trusts it.                                                                  |
-| `secureJsonData` | `oauth2Client`   | The **client envelope**: `{"v":1,"secret":"…","tokenUrl":"https://login.example.com/t1/oauth2/v2.0/token","apiBase":"https://graph.microsoft.com/v1.0","clientId":"…","configDigest":"sha256:…","caDigest":"none","authDigest":"sha256:…"}` |
+| Where            | Key              | Value                                                                                                                                                                                                                                                          |
+| ---------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jsonData`       | `authType`       | `oauth2`                                                                                                                                                                                                                                                       |
+| `jsonData`       | `oauth2ClientId` | The client ID (not secret, ≤ 256 bytes).                                                                                                                                                                                                                       |
+| `jsonData`       | `oauth2Binding`  | A **display copy** of the binding (`{manifest, tokenUrl, apiBase, clientId, configDigest, caDigest, authDigest}`), so the editor can warn on load (§8). The backend never trusts it.                                                                           |
+| `secureJsonData` | `oauth2Client`   | The **client envelope**: `{"v":1,"secret":"…","manifest":"graph","tokenUrl":"https://login.example.com/t1/oauth2/v2.0/token","apiBase":"https://graph.microsoft.com/v1.0","clientId":"…","configDigest":"sha256:…","caDigest":"none","authDigest":"sha256:…"}` |
 
 **What is bound.** Origins alone are too weak on shared hosts: on a path-routed gateway or a shared IdP
 (`https://gw.example.com/${config.tenant}/token`, Keycloak `/realms/${config.realm}`) a changed tenant
 sends the secret to another tenant's backend on the same origin. The envelope therefore binds:
 
+- `manifest`: the connection's manifest reference exactly as stored in `jsonData.manifest` (name, and
+  the `@revision` pin when there is one, `pkg/models/settings.go:27`). `jsonData` is writable without the
+  secret, so a datasource writer could otherwise switch the connection to another published manifest
+  with the same OAuth2 block, API base and fields but other request paths or tenant queries, and every
+  other binding would still match. A different reference refuses with `manifest_changed`; changing the
+  manifest (or its pin) in the editor rebuilds the envelope, so it needs the secret re-entered;
 - `tokenUrl`: the full canonical rendered token URL;
 - `apiBase`: the canonical scheme, host, port and **path prefix** of the rendered base URL; a request
   is allowed when its canonical URL starts with `apiBase` at a `/` boundary;
@@ -347,10 +374,14 @@ sends the secret to another tenant's backend on the same origin. The envelope th
   changes any field must re-enter the secret (`config_changed`). This is deliberately stricter than
   binding only the fields that look routing-relevant. The **preimage** is exactly the JCS form of
   `{"baseQuery": "", "fields": {<key>: <string>}}` with one entry per non-secret field the manifest
-  declares (sorted by key), each value the string the runtime renders (`stringify`, `runtime.go`),
-  the field default when unset, and `""` when neither exists; numbers and booleans are rendered as
-  their template strings. Shared Go/TS vectors cover defaults, missing values, numbers, booleans and
-  non-ASCII. **Secret connection fields** can't be bound this way (they are write-only and separately
+  declares (sorted by key), each value the **typed** effective value exactly as `vars.value`
+  (`runtime.go:70-83`) would substitute it into a JSON body (string, JSON number, boolean, array or
+  object as stored, the field default when unset, `null` when neither exists). Binding only the text
+  rendering is not enough: `stringify` maps both `"tenant-a,tenant-b"` and `["tenant-a","tenant-b"]` to
+  the same text while a whole-value JSON-body substitution keeps their types, so a datasource writer
+  could change a body-based tenant selector without changing the digest. The text rendering is a
+  function of the typed value, so both are bound. Shared Go/TS vectors cover defaults, missing values,
+  numbers, booleans, non-ASCII and that string/array pair, whose digests must differ. **Secret connection fields** can't be bound this way (they are write-only and separately
   writable), so an `oauth2` manifest may not declare `secret` connection fields at all
   (`oauth2_secret_field`): the token is the connection's only credential;
 - `caDigest`: SHA-256 of the connection's custom CA PEM (`tlsCACert`), or `none`. The CA is a separate
@@ -364,7 +395,20 @@ sends the secret to another tenant's backend on the same origin. The envelope th
   Basic→OAuth2 conversion and a tampered display copy;
 - `authDigest`: the auth digest of the `auth.oauth2` block **as rendered for this connection**, so a
   connection field used only in `params` (`"audience": "${config.audience}"`) is bound too: changing
-  it changes the digest and refuses the token request until the secret is re-entered.
+  it changes the digest and refuses the token request until the secret is re-entered. The preimage is
+  exactly the JCS form of `{"grant": "client_credentials", "tokenUrl": "<canonical rendered token URL
+string>", "clientAuth": "header"|"body", "scopes": [<in manifest order, not sorted or deduplicated>],
+"params": {<key>: "<rendered string>"}}`, with no other member: never the manifest's `tokenUrl`
+  object (`{type, value}`) or any other key of the block. Scope order is kept because it is the order
+  sent; reordering scopes therefore changes the digest (breaking in Compare, §6.2).
+
+**Client certificates.** The SDK's TLS options (`HTTPClientOptions`, used by `clientOptions` in
+`pkg/plugin/httpclient.go`) still present a client certificate (`jsonData.tlsAuth`,
+`secureJsonData.tlsClientCert`/`tlsClientKey`), and those are writable without the client secret. On a
+gateway that routes by client-certificate identity a datasource writer could replace the certificate and
+forward the bearer token to another tenant with every binding unchanged. `oauth2` connections
+therefore **refuse a configured client certificate** (`oauth2_client_cert`, before any request; mTLS
+client auth is a non-goal, §4), on the token client as before (§6.4) and now on the API client too.
 
 **Digest form.** The editor, the provisioning helper and the backend compute the same bytes: the
 rendered block as JSON canonicalised by **RFC 8785 (JCS)** (sorted keys, ECMAScript number and string
@@ -394,7 +438,7 @@ raw `Host` comparison of `sameOrigin` (`redirect.go:46`) for binding checks; `re
 
 **How the editor writes it.** While the admin types a secret, the editor holds the envelope in
 `secureJsonData.oauth2Client` and **rebuilds it on every change** to anything a bound value is
-computed from: the URL, the client ID, the CA and **every non-secret connection field** (all of them
+computed from: the manifest reference, the URL, the client ID, the CA and **every non-secret connection field** (all of them
 feed `configDigest`; `bindingKeys(manifest)`, new in `src/shared/manifest.ts`, returns that full set),
 so the saved envelope always matches the saved form. An editor test changes an unrelated field after
 entering the secret and asserts the saved envelope's `configDigest` matches. The `SecretInput` shows
@@ -406,10 +450,10 @@ so **nobody can change the binding without re-entering the secret**: a datasourc
 know it can change the URL or the tenant field, but not the envelope.
 
 **Run-time check.** Before any token request, and before sending a token, the backend renders the token
-URL and base URL canonically and compares all six bound values (`tokenUrl`, `apiBase`, `clientId`,
-`configDigest`, `caDigest`, `authDigest`). A mismatch fails the query before any
-network call with `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `config_changed`,
-`ca_changed` or
+URL and base URL canonically and compares all seven bound values (`manifest`, `tokenUrl`, `apiBase`,
+`clientId`, `configDigest`, `caDigest`, `authDigest`). A mismatch fails the query before any
+network call with `manifest_changed`, `token_endpoint_changed`, `api_address_changed`,
+`client_id_changed`, `config_changed`, `ca_changed` or
 `auth_changed`; all are downstream errors (the connection's settings or the published manifest caused
 them, REL-FR-01) with status 400 and the same user-facing copy (§8).
 
@@ -420,7 +464,11 @@ carry the token to another tenant. For `oauth2` connections the API client's `Ch
 hop's canonical URL against `apiBase` (same origin **and** path prefix at a `/` boundary) and **refuses**
 a redirect outside it (`redirect_outside_api_base`, downstream error), instead of following it without
 the token. The same check runs on the first request, so a `path` template can't leave the prefix
-either.
+either. A hop may also **not change the query**: a redirect from `/api?tenant=a` to `/api?tenant=b`
+stays inside `apiBase`, but a gateway routing on that value would hand the token to another tenant, and
+`configDigest` can't see an upstream's redirect. Every hop's decoded query parameters (names and
+values, as a multiset; order ignored) must equal the first request's, otherwise the hop is refused
+(`redirect_query_changed`, downstream error); AUTH-SEC-07 tests it.
 
 **No server-name override.** The SDK's TLS options keep `jsonData.serverName`, which a datasource
 writer can change without the secret; a certificate valid for that name could then authenticate the
@@ -435,7 +483,14 @@ allows `http`, SEC-FR-02) and `tlsSkipVerify`, on the first request and on every
 **Drafts** (SEC-FR-09). A registry editor can run an unpublished draft against a real connection
 (`pkg/plugin/drafts.go`). A draft whose auth digest differs from the envelope's is refused with
 `auth_changed`, so a draft can't mint tokens with other scopes, audience or token URL using a
-connection's secret without publish review and the connection admin re-entering it.
+connection's secret without publish review and the connection admin re-entering it. R5 relies on the
+publish review for request templates, which a draft run would bypass, so on an `oauth2` connection a
+draft run is also refused (`draft_unreviewed_change`, before any token request) whenever Compare
+(§6.1) of the revision the connection resolves against the draft reports **any breaking or
+security-relevant change**; for `oauth2` manifests that is every change to a request template (method,
+path, query, headers, body) or a param default (AUTH-FR-16). Drafts that change only descriptions,
+frames or other non-routing parts still run. A regression runs a draft that changes only `request.path`
+under the bound base and asserts the refusal and 0 requests.
 
 **Unbound values.** An envelope that doesn't parse, has another `v`, or lacks a bound value is refused
 (`client_secret_unbound`), never used as a plain secret. A raw secret written by the API or by
@@ -519,14 +574,19 @@ so the IdP sees up to N replicas × the per-replica rates below.
   in it could be reset by anyone who can change an unrelated setting (the timeout, say) and then call
   Save & test. The fetch spacing, failure backoff, 401-invalidation and health-check timestamps
   therefore live in a **per-replica limiter record** keyed by org ID and datasource UID, outside the
-  instance, in a bounded table of 10 000 records, of which one org may hold at most 1 000, so one org
-  filling its share fails closed only for itself (tested: exhausting one org's quota doesn't affect
-  another). A record is **never evicted while any of its deadlines
-  is still running** (fetch spacing, backoff, 401 or health window), so churning other connections can't
-  shorten them; only idle records (every deadline passed) are evicted, least recently used first. If
-  the table is full of active records, a connection without a record fails closed with
-  `token_rate_limited` instead of getting a fresh one; a test evicts under churn during an active 60 s
-  backoff. `Dispose` drops the token, never the limiter record.
+  instance. Records live in **one table per org**, each bounded at 1 000 records; there is no shared
+  pool, so no number of other orgs can take an org's capacity (a shared 10 000-record table with a
+  1 000-per-org cap would let ten orgs fill it and lock out an eleventh). Memory stays bounded per org
+  (a record is a few timestamps and counters). A record is **never evicted while any of its deadlines
+  is still running** (fetch spacing, backoff, 401 or health window) **or while it remembers a failure**:
+  a record whose last fetch failed stays active until 120 s (twice the maximum backoff) after that
+  failure, so churning idle records between failures can't reset the consecutive-failure count and
+  hold a failing connection at the 5 s minimum; the count resets only on a success. Only idle records
+  are evicted, least recently used first. If an org's table is full of active records, a connection of
+  that org without a record fails closed with `token_rate_limited` instead of getting a fresh one, and
+  only that org is affected. Tests: eviction under churn during an active 60 s backoff; churn after a
+  backoff expires, followed by another failure, still backs off 10 s; one org's full table leaves
+  another org's connections working. `Dispose` drops the token, never the limiter record.
 - **Scope.** One token slot per datasource instance (`Datasource`). Grafana's instance manager disposes the
   instance when settings change (`Dispose`, `pkg/plugin/datasource.go:147`; phase 0 gate b), so a new
   secret, client ID or URL always starts empty. The slot records the auth digest it was minted for;
@@ -545,7 +605,11 @@ so the IdP sees up to N replicas × the per-replica rates below.
   token is refreshed at 5 s only if 10 s have passed since the last fetch, otherwise used to 10 s, and a
   query between expiry and the next allowed fetch fails fast.
 - **Failure backoff.** After a failed fetch, callers get the same classified error without a network
-  call for 5 s, doubling to 60 s on consecutive failures, reset by a success. **Precedence:** an
+  call for 5 s, doubling to 60 s on consecutive failures, reset by a success. The cached error is
+  tagged with the **credential generation** that produced it (the SHA-256 of the envelope); a new
+  instance with another envelope (the admin re-entered the secret) keeps the record's deadline but
+  gets `token_rate_limited` with the time to wait, never the previous credential's `invalid_client`,
+  matching Save & test below. A regression replaces the secret during a backoff. **Precedence:** an
   unexpired token is always used, whatever the backoff or spacing state (a failed proactive refresh
   never interrupts queries); with no usable token, a running backoff returns the last classified fetch
   error, otherwise a running spacing window returns `token_rate_limited`. Tests cover a failed
@@ -568,30 +632,53 @@ so the IdP sees up to N replicas × the per-replica rates below.
   (`errorSnippet`, `pkg/plugin/response.go:119-123`, 200 characters) and callers redact the final
   message, so a secret or token crossing the cut keeps its prefix. The snippet is redacted with the
   connection's secrets and the request's captured token **before** it is truncated, and a value cut at
-  the boundary can't survive. This gap exists today for every secret, so it is filed separately to be
-  fixed ahead of this RFC (#76) and AUTH-SEC-03 requires it for tokens. The same holds for the
+  the boundary can't survive. This gap existed for every secret and is fixed on `mvp` (#76,
+  `redactThenCut` in `pkg/plugin/redact.go`); AUTH-SEC-03 extends it to the captured token. The same holds for the
   response preview (`exchange.go:20-23`, `previewWindowBytes`): its window becomes at least three
   times the longest secret or token (the URL-escaped worst case) beyond the preview length, so a
   16 KiB token can't straddle the cut. JSON bodies are redacted **after decoding**: strings and keys
   are parsed, redacted and re-encoded before a snippet or preview is cut, so `abc\/def` or a
   `\u` escape can't hide a token; a JSON-typed body that doesn't parse is withheld from snippets.
+- **Percent-encoded spellings.** `redactValues` (`redact.go:86-98`) matches a secret raw and as
+  `url.QueryEscape`/`url.PathEscape` produce it, upper-case hex only, so a token `abc/def` echoed as
+  `abc%2fdef` or `ab%63/def` survives, and JSON decoding doesn't decode URL text. Redaction matches each
+  secret and token in **every percent-encoded spelling**: any byte may appear literally or as `%XX`
+  with either hex case (and a space as `+`), implemented as one matcher per value rather than a list of
+  encodings. It runs before any snippet, preview or frame value is produced or cut. AUTH-SEC-03 adds
+  lower-case and partially encoded cases.
 - **Numeric echoes.** IdPs may issue all-digit tokens and the frame redactor skips numbers
-  (`framesecrets.go:77-81`, AUTH-NFR-08). For `oauth2` connections a number field value equal to the
-  current or captured token is nulled with a frame notice, ahead of AUTH-NFR-08 for other secrets.
+  (`framesecrets.go:77-81`, AUTH-NFR-08). `decodeJSON` (`response.go:80`) parses numbers into
+  `float64`, so `9007199254740993` becomes `9007199254740992` before any check, and equality misses a
+  token embedded in a longer number (`123456` in `91234567`) or written another way (`1e21` for the
+  token `1000000000000000000000`). For `oauth2` connections the body is therefore decoded with
+  `UseNumber`, keeping each number's **literal text** until token matching is done, and a JSON number
+  node is redacted when its literal contains a digit-only secret or token, **or** its exact decimal
+  value (`math/big`, so exponents and fractions compare exactly) equals one. This runs on the decoded
+  tree **before** frames, error snippets and inspector previews are produced, nested values included:
+  in frames the value is nulled with a frame notice; in snippets and previews the node is re-encoded
+  as `"***"`. Conversion to `float64` happens only afterwards. Ahead of AUTH-NFR-08 for other secrets.
 - **Memory only.** Tokens are never written to settings, disk, logs or spans, and `Dispose` drops them.
 
 ### 6.6 Health check (AUTH-FR-15)
 
 Save & test (`CheckHealth`) with `oauth2` fetches a token as §6.5 allows and reports "Token endpoint
-login.example.com issued a token (expires in 59 min)" before running the manifest's `health` request
-with it. A binding mismatch, unbound envelope or token failure is reported with the messages of §8. The
+login.example.com issued a token (expires in 59 min)" before running the manifest's health query
+(below), if it names one, with it. A binding mismatch, unbound envelope or token failure is reported with the messages of §8. The
 result appears in Grafana's own test-status box under the form, which the config editor can't read, so
 the backend message is the approved copy. The short-secret warning (AUTH-NFR-06) applies to the client
-secret. **Authorization:** Save & test grants nothing a query doesn't: whoever may query this
-datasource can already make it use the token, and a health check runs no request a query couldn't. The
-rule is therefore that the health check requires at least the permission to query this datasource,
-and, so that it can't do more than a query, an `oauth2` manifest's `health` request must be a `GET`
-without a body (validation error `oauth2_health_method`);
+secret. **Authorization:** Save & test must grant nothing a query doesn't: whoever may query this
+datasource can already make it use the token for the manifest's queries. A separate `health` request,
+even a body-less `GET`, can target an endpoint no query uses, and GET endpoints can have side effects,
+so restricting its method is not enough. An `oauth2` manifest therefore may **not declare a `health`
+request** (validation error `oauth2_health_request`, replacing revision 22's `oauth2_health_method`);
+it may instead name one of its own queries in `healthQuery` (`"healthQuery": "me"`), which Save & test
+runs through the query path with that query's param defaults, exactly as a query by the same user
+would run (same templates, placement, binding and redirect checks). Without `healthQuery`, Save & test
+checks only the token. Validator fixtures refuse an `oauth2` manifest with a `health` GET to a
+distinct, state-changing endpoint (`GET /admin/rotate`) and accept one with `healthQuery`; a runtime
+test with a `Decode`-only stored revision carrying such a `health` request refuses it and the mock
+endpoint's counter stays at 0. The health check requires at least the permission to query this
+datasource;
 phase 0 gate d records which Grafana permission guards the health endpoint, with evidence, and a CI
 test asserts that a user without query access on the datasource gets Grafana's refusal and causes no
 token request. If the gate finds a weaker guard than query access, the RFC returns for revision. The
@@ -641,6 +728,12 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
 | T16 | Old revisions, `Decode`-only paths, JSON bodies, SQL or presence checks bypass the publish-time rule.                                        | One accessor `vars.secret(key, position)` for every path; lint test; never a field default.                                                                                                                                                         | AUTH-FR-11              |
 | T18 | An API redirect within the same origin sends the token to another tenant's path.                                                             | Every hop checked against the bound API base (origin and path prefix); redirects outside it refused.                                                                                                                                                | AUTH-SEC-07             |
 | T17 | URL strings differ between browser and Go (default port, IDN, trailing dot), so checks pass or fail wrongly.                                 | One canonical URL renderer in Go and TypeScript with shared fixtures and a fuzz target.                                                                                                                                                             | AUTH-FR-13              |
+| T22 | A datasource writer switches `jsonData.manifest` to another manifest with the same OAuth2 block and API base but other routes.               | `manifest` reference bound in the envelope; mismatch refuses (`manifest_changed`).                                                                                                                                                                  | AUTH-FR-13              |
+| T23 | A datasource writer swaps the API client certificate to reach another tenant on a certificate-routed gateway.                                | `oauth2` connections refuse any client certificate (`oauth2_client_cert`).                                                                                                                                                                          | AUTH-SEC-07             |
+| T24 | An API redirect inside `apiBase` changes a tenant query value (`?tenant=a` → `?tenant=b`).                                                   | A hop whose query differs from the first request's is refused (`redirect_query_changed`).                                                                                                                                                           | AUTH-SEC-07             |
+| T25 | A registry editor runs a draft that reroutes requests under the bound base, bypassing publish review.                                        | Draft runs on `oauth2` connections refused when Compare reports a breaking or security-relevant change (`draft_unreviewed_change`).                                                                                                                 | AUTH-FR-13              |
+| T26 | Save & test calls a distinct, side-effecting endpoint a query user couldn't call.                                                            | `oauth2` manifests can't declare a `health` request; Save & test runs a named query (`healthQuery`) through the query path.                                                                                                                         | AUTH-FR-15              |
+| T27 | A query user overrides a connection field by sending a `config.*` param.                                                                     | Undeclared param keys refused (`unknown_param`); `config.*` resolved only from the connection.                                                                                                                                                      | AUTH-FR-11              |
 
 **Residual risks.**
 
@@ -655,10 +748,11 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
   nothing can detect it.
 - R5: Within the bound API base, the **manifest** decides which paths and query parameters a request
   uses. A registry editor who changes a request template (method, path, query, headers, body, of a
-  query or of `health`) or a param default of an `oauth2` manifest can send the token elsewhere under
+  query, including the one `healthQuery` names) or a param default of an `oauth2` manifest can send the token elsewhere under
   the same base, including to another tenant selected by a header or body value. Registry editors are
   trusted with the API surface; the publish review lists **every** such change of an `oauth2` manifest
-  as **security-relevant** (AUTH-FR-16), and RFC 0006's two-person rule applies where enabled. Admins
+  as **security-relevant** (AUTH-FR-16), and RFC 0006's two-person rule applies where enabled; draft
+  runs with such a change are refused on `oauth2` connections (§6.3), so the review can't be skipped. Admins
   should bind the narrowest base URL that isolates their tenant.
 
 ## 8. UX
@@ -695,7 +789,13 @@ All controls are `@grafana/ui`, in the existing config editor (`ConfigEditor.tsx
   own heading with a `warning` icon; the publish `ConfirmModal` (`ManifestPage.tsx:366`) opens for
   `breaking` **or** `security` changes, is titled "Publish breaking or security-relevant changes?", and
   states the number of connections using the manifest ("3 connections will stop working until their
-  client secret is re-entered"), which it doesn't show today.
+  client secret is re-entered"), which it doesn't show today. The list is also consumed **after**
+  publish: History's `RevisionChanges` (`src/pages/manifest/HistoryTab.tsx:101-104`) renders
+  `security` items with the same `warning` icon next to `breaking` and `changes`, and the publish audit
+  line (`auditArgs`, `pkg/app/app.go:149-150`) logs a `securityChanges` count beside
+  `breakingChanges` and `otherChanges`. A stored revision summary without `security` (published before
+  this RFC) is read as an empty list in Go and TypeScript; RTL and Go tests cover a security-only
+  revision in History and in the audit line, and an old summary without the key.
 - **Copy:** sentence case; "client ID", "client secret", "token endpoint", "scope"; one message per event.
 - Light/dark themes and 1280 px width checked as in UI-NFR-02.
 
@@ -704,7 +804,8 @@ All controls are `@grafana/ui`, in the existing config editor (`ConfigEditor.tsx
 **Observability** (AUTH-OBS-01, bounded labels per OBS-NFR-01, through a `tokenObserver` interface
 on `runtimeMetrics` and `nopMetrics` built by `newRuntimeMetrics(reg)`, `pkg/plugin/metrics.go`). Draft
 runs are not counted, as `observeQuery` already skips them, so unpublished names never become label
-values.
+values; the one exception is the `draft_unreviewed_change` refusal, which only arises against a
+published revision and is labelled with that revision's name.
 
 - `entire_oauth2_token_requests_total{manifest, outcome}`: `outcome` is `ok`, one of the six RFC 6749
   §5.2 codes, `oauth_error_other`, `http_error`, `network`, `timeout`, `too_large`,
@@ -716,7 +817,10 @@ values.
   `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `ca_changed`, `auth_changed`,
   `client_secret_unbound`, `redirect_outside_api_base`, `redirect_encoding_refused`,
   `oauth2_server_name_override`, `oauth2_requires_verified_https`,
-  `token_rate_limited`.
+  `token_rate_limited`, `config_changed`, `oauth2_base_query`, `short_secret_redirect`,
+  `manifest_changed`, `oauth2_client_cert`, `redirect_query_changed`, `draft_unreviewed_change`, and
+  `oauth2_health_request` (a stored revision refused at run time). This is the complete set of run-time
+  refusals in §§6.1–6.6; a test asserts every refusal constant maps to one of these values.
 - An "OAuth2 token request" span (child of the first caller's query span) with host, outcome and token
   lifetime; never the path, query, client ID or token. Waiters add a "waited for token" event.
 - One `info` log line per change of token outcome (ok ↔ failing) per connection, with `datasourceUid`,
@@ -824,6 +928,16 @@ Decided in this draft (stricter option on security; the owner may revisit):
 8. **Feature toggle?** Decided **none** (§12).
 9. **Missing `expires_in`?** Decided **60 s**, not the common 1 h guess, so a misbehaving IdP costs at
    most one fetch a minute per connection.
+10. **Health request for `oauth2` manifests?** Decided **none**: only `healthQuery`, a declared query
+    run through the query path (§6.6), rather than requiring datasource-write permission, which the
+    plugin can't check reliably.
+11. **Client certificates with `oauth2`?** Decided **refused** (`oauth2_client_cert`) rather than bound:
+    Grafana never returns a stored certificate, so the editor couldn't compute a digest (as with the CA).
+12. **Redirects that change the query?** Decided **refused** for `oauth2` API requests
+    (`redirect_query_changed`), rather than an approved-values list.
+13. **Draft runs with routing changes on `oauth2` connections?** Decided **refused**
+    (`draft_unreviewed_change`), not added to R5.
+14. **Redirects for short-secret connections?** Decided **all refused**, same origin included.
 
 ## 15. Review log
 
@@ -934,3 +1048,22 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 103 | Copilot (4997239201)                                                                                                                                                                                               | `@noble/hashes` missing from the dependency inventory                                                                                                                                                                                        | Added to §11 and §13 with `pnpm audit`                                                                                                                                                                                                                |
 | 104 | Copilot (4997238820, 4997238877, 4997238963)                                                                                                                                                                       | Referer, semicolons, numeric tokens                                                                                                                                                                                                          | Already fixed in revision 20 (rows 81, 84, 90); review was of 99e2400                                                                                                                                                                                 |
 | 105 | Copilot (PR comment on 51c303b)                                                                                                                                                                                    | §6.4 mapped a short token to `too_large`                                                                                                                                                                                                     | Each case named: wrong type `unsupported_token_type`, over 16 KiB `too_large`, under 16 bytes `invalid_token_response` (§6.4)                                                                                                                         |
+| 106 | Copilot (security, [4997359894](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997359894))                                                                                                 | Changing `auth.apiKey.in` from `header` to `query` moves every key into URLs, but `compareAuth` compares only `auth.types`                                                                                                                   | Security-relevant in Compare (and an effective query-name change while `in: query`); shared fixture with unchanged types (§6.1, AUTH-FR-16)                                                                                                           |
+| 107 | Copilot (security, [4997359924](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997359924))                                                                                                 | A datasource writer can switch `jsonData.manifest` to another manifest with the same OAuth2 block, base and fields but other routes                                                                                                          | `manifest` reference (name and pin) is a seventh bound value; `manifest_changed`; editor rebuilds on change; T22 (§2, §6.3, AUTH-FR-13)                                                                                                               |
+| 108 | Copilot (security, [4997359950](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997359950))                                                                                                 | `configDigest` excludes secret fields that requests may use                                                                                                                                                                                  | Already fixed in revision 22 (row 93): `oauth2` manifests may not declare secret fields; the review was of 53110c6                                                                                                                                    |
+| 109 | Copilot (security, [4997359982](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997359982))                                                                                                 | Client certificate isn't bound, so a swapped certificate can reach another tenant on a certificate-routed gateway                                                                                                                            | `oauth2` connections refuse any client certificate (`oauth2_client_cert`) on the API client as well as the token client; T23 (§6.3, AUTH-SEC-07)                                                                                                      |
+| 110 | Copilot (security, [4997360001](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360001))                                                                                                 | A redirect from `?tenant=a` to `?tenant=b` stays inside `apiBase` and keeps the token                                                                                                                                                        | A hop whose decoded query differs from the first request's is refused (`redirect_query_changed`); T24 (§6.3, AUTH-SEC-07)                                                                                                                             |
+| 111 | Copilot (security, [4997360023](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360023))                                                                                                 | A draft changing only `request.path`/`query` runs with the live token, bypassing the publish review R5 relies on                                                                                                                             | Draft runs on `oauth2` connections refused (`draft_unreviewed_change`) when Compare reports any breaking or security-relevant change; regression; T25, R5 (§6.3, §7, AUTH-FR-13)                                                                      |
+| 112 | Copilot (security, [4997360059](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360059))                                                                                                 | `redactValues` matches upper-case escapes only, so `abc%2fdef` survives                                                                                                                                                                      | One matcher per value accepts every percent-encoded spelling (any byte, either hex case, `+`) before snippets, previews and frames; lower-case and partial cases (§6.5, AUTH-SEC-03)                                                                  |
+| 113 | Copilot (security, [4997360098](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360098))                                                                                                 | Numeric equality misses embedded tokens, and `float64` decoding rounds large integers before matching                                                                                                                                        | `UseNumber` decoding; number literals containing a digit-only token are redacted before conversion (§6.5, AUTH-SEC-03)                                                                                                                                |
+| 114 | Copilot (security, [4997476579](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476579))                                                                                                 | JSON-number echoes such as `1e21` reach snippets and previews; numeric protection covered frames only                                                                                                                                        | Exact decimal comparison (`math/big`) plus literal containment on the decoded tree before frames, snippets and previews, nested values included (§6.5, AUTH-SEC-03)                                                                                   |
+| 115 | Copilot ([4997360125](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360125))                                                                                                           | History and the audit line ignore the new `security` list                                                                                                                                                                                    | History renders it, audit logs `securityChanges`; missing key on old summaries read as empty; tests (§8, AUTH-UI-02)                                                                                                                                  |
+| 116 | Copilot ([4997360154](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360154))                                                                                                           | A 10 000 table with a 1 000 per-org cap lets ten orgs lock out an eleventh                                                                                                                                                                   | One table of at most 1 000 records per org, no shared pool; cross-org test (§6.5, AUTH-FR-14)                                                                                                                                                         |
+| 117 | Copilot ([4997360174](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997360174))                                                                                                           | Evicting a failed record after its backoff resets the failure count                                                                                                                                                                          | A record that failed stays unevictable for 120 s after the failure; count resets only on success; churn-after-expiry test (§6.5, AUTH-FR-14)                                                                                                          |
+| 118 | Copilot (security, [4997476506](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476506)); PR comment on c3f23ef (P1)                                                                     | Same-origin redirects of a short-secret connection can echo the secret into a path or query name                                                                                                                                             | Connections holding a secret under 8 bytes refuse every redirect, same origin included (`short_secret_redirect`); `/echo/abc123` regressions (§6.1, AUTH-SEC-08)                                                                                      |
+| 119 | Copilot (security, [4997476531](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476531))                                                                                                 | `addQueryValue` reads `params["config.tenant"]` before config, and undeclared params are accepted (pre-existing on `mvp`)                                                                                                                    | Prerequisite: undeclared params refused (`unknown_param`), `config.*`/`__*` never read from params; OAuth2 regression; T27; to be tracked as its own fix (§6.1, AUTH-FR-11)                                                                           |
+| 120 | Copilot (security, [4997476547](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476547))                                                                                                 | `configDigest` hashes `stringify` text, so `"a,b"` and `["a","b"]` collide while bodies keep the type                                                                                                                                        | Preimage binds the typed effective value; shared vector that the pair differs (§6.3, AUTH-FR-13)                                                                                                                                                      |
+| 121 | Copilot ([4997476604](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476604))                                                                                                           | A new client secret during backoff replays the old credential's `invalid_client`                                                                                                                                                             | Cached errors tagged with the credential generation; a new one gets `token_rate_limited` with the wait, deadline kept; regression (§6.5, AUTH-FR-14)                                                                                                  |
+| 122 | Copilot ([4997476638](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476638))                                                                                                           | `authDigest` preimage inexact (members, `tokenUrl` form, scope order); glossary named four members                                                                                                                                           | Exact object `{grant, tokenUrl, clientAuth, scopes, params}`, `tokenUrl` the canonical string, scopes in manifest order; glossary aligned (§2, §6.3)                                                                                                  |
+| 123 | Copilot ([4997476664](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997476664))                                                                                                           | Refusal-reason set omits `config_changed`, `oauth2_base_query`, `short_secret_redirect`                                                                                                                                                      | Added with the new refusals; test that every refusal constant maps to a value (§9, AUTH-OBS-01)                                                                                                                                                       |
+| 124 | Copilot (security, PR comment on c3f23ef, P1; follows [4997238988](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997238988))                                                              | A body-less `GET` `health` can still target a distinct, side-effecting endpoint                                                                                                                                                              | `oauth2` manifests may not declare `health` (`oauth2_health_request`); `healthQuery` names a declared query run through the query path; state-changing-GET fixture and runtime case; T26 (§6.6, AUTH-FR-12, AUTH-FR-15)                               |
