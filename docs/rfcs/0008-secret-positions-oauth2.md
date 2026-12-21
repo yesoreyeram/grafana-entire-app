@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 10)                                                                                                                                                                                                         |
+| Status         | Draft (revision 11)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -211,13 +211,18 @@ manifest can't smuggle one in.
 **Redirects** (AUTH-SEC-08). Placement is also enforced on what a redirect would send, because
 today's guard (`redirectPolicy`, `pkg/plugin/redirect.go:28-42`) returns early for same-origin
 redirects and, across origins, looks only for raw or conventionally escaped secrets. On **every** hop,
-same origin included, the runtime percent-decodes the target URL's path and query (repeatedly, until
-stable, hex case-insensitive) and refuses the hop (`secret_in_redirect`) if a secret appears
-**anywhere** in the decoded URL (host, path, query names and values, fragment) except a same-origin
+same origin included, the runtime percent-decodes the target URL's path and query layer by layer, hex
+case-insensitive, and checks the **raw URL and every intermediate layer**, not only the final one (a
+secret that itself contains `%63` would otherwise surface only in a middle layer). Decoding is bounded:
+a `Location` over 8 KiB, or a URL that still changes after 3 decoding passes, is refused
+(`redirect_encoding_refused`) before any further work. The hop is refused (`secret_in_redirect`) if a
+secret appears **anywhere** in any layer (host, path, query names and values, fragment) except a same-origin
 query value of one of that secret's declared `query` placements; across origins, anywhere at all.
 A `307`/`308` would replay the request body: when the body rendered a secret (`body` placement), a
 cross-origin `307`/`308` is refused before the body is resent. Negative tests cover `?key=%73ecret`, a
-same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), and both status codes with a secret body.
+same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), a secret containing
+a literal escape (`ab%63def` reached through `/%61b%2563def`), a 4 000-level nested encoding (refused
+within the budget), and both status codes with a secret body.
 
 **Compare** (AUTH-FR-16; `pkg/manifest/compare.go`, `compareManifests` in TypeScript). `ChangeSummary` gains a third
 list, `security`, next to `breaking` and `changes`. Adding a header or body placement is a change;
@@ -319,7 +324,10 @@ sends the secret to another tenant's backend on the same origin. The envelope th
 - `caDigest`: SHA-256 of the connection's custom CA PEM (`tlsCACert`), or `none`. The CA is a separate
   `secureJsonData` key that a datasource writer can replace without the secret; with an on-path or DNS
   position they could then impersonate the unchanged token host and API host. A different CA refuses
-  with `ca_changed`;
+  with `ca_changed`. Grafana never returns a stored CA, so the editor can't compute the digest of a CA
+  saved earlier: when a connection with a configured CA and no binding (for example one switched from
+  Basic to OAuth2) gets its client secret, the editor **requires the CA to be re-entered or reset** in
+  the same save, and a UI test covers that conversion;
 - `authDigest`: the auth digest of the `auth.oauth2` block **as rendered for this connection**, so a
   connection field used only in `params` (`"audience": "${config.audience}"`) is bound too: changing
   it changes the digest and refuses the token request until the secret is re-entered.
@@ -371,6 +379,11 @@ hop's canonical URL against `apiBase` (same origin **and** path prefix at a `/` 
 a redirect outside it (`redirect_outside_api_base`, downstream error), instead of following it without
 the token. The same check runs on the first request, so a `path` template can't leave the prefix
 either.
+
+**No server-name override.** The SDK's TLS options keep `jsonData.serverName`, which a datasource
+writer can change without the secret; a certificate valid for that name could then authenticate the
+unchanged token or API URL. `oauth2` connections refuse a set `serverName` (`oauth2_server_name_override`)
+and both clients verify the certificate against the destination URL's own hostname.
 
 **Verified HTTPS for token-bearing requests.** The token's strict TLS rules would be pointless if the
 API request leaked it: an `oauth2` connection refuses an `http` base URL (even when the server admin
@@ -621,7 +634,8 @@ values.
   cache counters.
 - `entire_secret_refused_total{manifest, reason}`: `secret_position_refused`, `secret_in_redirect`,
   `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `ca_changed`, `auth_changed`,
-  `client_secret_unbound`, `redirect_outside_api_base`, `oauth2_requires_verified_https`,
+  `client_secret_unbound`, `redirect_outside_api_base`, `redirect_encoding_refused`,
+  `oauth2_server_name_override`, `oauth2_requires_verified_https`,
   `token_rate_limited`.
 - An "OAuth2 token request" span (child of the first caller's query span) with host, outcome and token
   lifetime; never the path, query, client ID or token. Waiters add a "waited for token" event.
@@ -790,3 +804,7 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 57  | Codex (P2, [4996808405](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996808405))                  | A same-origin redirect can carry a secret as a query **name**                                                                                                                                                                                | Rule inverted to an allow-list: a secret anywhere in the decoded URL is refused except a same-origin value of its declared `query` placement; query-name regression case (§6.1 Redirects, AUTH-SEC-08)                 |
 | 58  | Copilot (review of e64484b, [4996825748](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996825748)) | Compare sees only manifests; changing a default referenced by `params` or the token/base URL template invalidates bindings without a breaking warning                                                                                        | Compare marks a changed default of any field referenced by `auth.oauth2` or an `oauth2` manifest's template base URL as breaking; shared fixtures (§6.1, AUTH-FR-16)                                                   |
 | 59  | Copilot (review of e64484b: 4996825653, 4996825680, 4996825706, 4996825774, 4996825799)                                     | Redaction collector exemption, path-only API-base change, downstream classification, token tracing, limiter eviction                                                                                                                         | Already fixed in revisions 7–8 (rows 39, 42, 45, 46, 56); the review was of an older commit                                                                                                                            |
+| 60  | Copilot ([4996864462](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996864462))                    | Decode-until-stable is quadratic on deeply nested encodings                                                                                                                                                                                  | `Location` ≤ 8 KiB and ≤ 3 decoding passes, else `redirect_encoding_refused`; nested-encoding case (§6.1, AUTH-SEC-08)                                                                                                 |
+| 61  | Copilot (security, [4996864500](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996864500))          | Checking only the final decoding misses secrets that contain literal escapes                                                                                                                                                                 | Raw URL and every intermediate layer checked; `ab%63def` case (§6.1, AUTH-SEC-08)                                                                                                                                      |
+| 62  | Copilot ([4996864518](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996864518))                    | An existing connection with a stored CA can't produce `caDigest` (Grafana never returns the CA)                                                                                                                                              | CA must be re-entered or reset with the client secret when no binding exists; conversion UI test (§6.3, AUTH-UI-01)                                                                                                    |
+| 63  | Copilot (security, [4996864545](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996864545))          | `jsonData.serverName` override lets a certificate for another name authenticate the bound host                                                                                                                                               | `oauth2` connections refuse a set `serverName`; certificates verified against the destination hostname (§6.3, AUTH-SEC-01, AUTH-SEC-07)                                                                                |
