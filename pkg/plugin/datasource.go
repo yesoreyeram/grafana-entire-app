@@ -45,8 +45,8 @@ var errNoHostPolicy = errors.New("no host policy is configured for this connecti
 type Datasource struct {
 	uid           string
 	logger        runtimeLogger
-	metrics       queryObserver    // nil means no metrics
-	now           func() time.Time // the clock queries are timed with; nil means time.Now
+	metrics       connectionObserver // nil means no metrics
+	now           func() time.Time   // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
 	policy        *netguard.Policy  // the hosts requests and database dials may reach (SEC-FR-01)
@@ -83,7 +83,7 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 	if err := d.policy.Err(); err != nil {
 		return err
 	}
-	if d.sqlOptions, err = sqlOptions(settings, timeout, d.policy, d.resolver); err != nil {
+	if d.sqlOptions, err = d.sqlOptionsFor(settings, timeout); err != nil {
 		return err
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
@@ -92,6 +92,7 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 		policy:        d.policy,
 		resolver:      d.resolver,
 		redact:        d.redact,
+		report:        d.reportingTransport,
 	})
 	if err != nil {
 		return err

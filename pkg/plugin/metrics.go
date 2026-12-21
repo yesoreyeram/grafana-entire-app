@@ -6,6 +6,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 )
 
 // metricsNamespace prefixes every metric this plugin exports (OBS-FR-02).
@@ -25,6 +26,13 @@ type queryObserver interface {
 	observeQuery(rec *queryRecord, res backend.DataResponse, elapsed time.Duration)
 }
 
+// connectionObserver is what a connection records: its queries and its host
+// policy refusals.
+type connectionObserver interface {
+	queryObserver
+	refusalObserver
+}
+
 // cacheObserver records how the registry answered a resolve.
 type cacheObserver interface {
 	cacheHit()
@@ -34,7 +42,7 @@ type cacheObserver interface {
 
 // runtimeMetrics implements queryObserver and cacheObserver with Prometheus
 // collectors. Labels are limited to the manifest name, the query id, the
-// status class and the error source: never URLs, parameter values or connection identifiers, so
+// status class and the error source (refusals: the rule and the connector): never URLs, parameter values or connection identifiers, so
 // series stay bounded by what is published in the registry (OBS-NFR-01).
 type runtimeMetrics struct {
 	requests      *prometheus.CounterVec
@@ -43,6 +51,7 @@ type runtimeMetrics struct {
 	cacheHits     prometheus.Counter
 	cacheMisses   prometheus.Counter
 	cacheErrors   prometheus.Counter
+	refusals      *prometheus.CounterVec
 }
 
 // newRuntimeMetrics creates the collectors and registers them on reg.
@@ -80,8 +89,13 @@ func newRuntimeMetrics(reg prometheus.Registerer) *runtimeMetrics {
 			Name:      "registry_cache_errors_total",
 			Help:      "Registry cache misses that failed to resolve a manifest.",
 		}),
+		refusals: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metricsNamespace,
+			Name:      "host_policy_refusals_total",
+			Help:      "Requests and database dials the host policy refused, by rule and connector (http or sql).",
+		}, []string{"rule", "connector"}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.responseBytes, m.cacheHits, m.cacheMisses, m.cacheErrors)
+	reg.MustRegister(m.requests, m.duration, m.responseBytes, m.cacheHits, m.cacheMisses, m.cacheErrors, m.refusals)
 	return m
 }
 
@@ -99,6 +113,13 @@ func (m *runtimeMetrics) observeQuery(rec *queryRecord, res backend.DataResponse
 	if rec.upstream != nil && rec.upstream.Status != 0 {
 		m.responseBytes.WithLabelValues(manifest, query).Observe(float64(rec.upstream.Bytes))
 	}
+}
+
+// hostRefused counts a host policy refusal (SEC-FR-08). The host is not a
+// label: rule and connector are fixed sets, so series stay bounded; the log
+// line names the host.
+func (m *runtimeMetrics) hostRefused(rule netguard.Rule, connector string) {
+	m.refusals.WithLabelValues(string(rule), connector).Inc()
 }
 
 func (m *runtimeMetrics) cacheHit()   { m.cacheHits.Inc() }
@@ -147,6 +168,7 @@ func errorSourceLabel(res backend.DataResponse) string {
 type nopMetrics struct{}
 
 func (nopMetrics) observeQuery(*queryRecord, backend.DataResponse, time.Duration) {}
+func (nopMetrics) hostRefused(netguard.Rule, string)                              {}
 func (nopMetrics) cacheHit()                                                      {}
 func (nopMetrics) cacheMiss()                                                     {}
 func (nopMetrics) cacheError()                                                    {}

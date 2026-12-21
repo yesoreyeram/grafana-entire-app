@@ -80,9 +80,11 @@ The backend exports Prometheus metrics through Grafana at
 | `entire_registry_cache_hits_total`             | counter   |                                                     |
 | `entire_registry_cache_misses_total`           | counter   |                                                     |
 | `entire_registry_cache_errors_total`           | counter   |                                                     |
+| `entire_host_policy_refusals_total`            | counter   | `rule`, `connector`                                 |
 
 Labels are bounded by the registry: a query id is used only when the manifest declares it (else
 `unknown`), `status_class` is `2xx` to `5xx`, `error_source` is `none`, `downstream` or `plugin`,
+`rule` and `connector` are the fixed sets of the [host policy](docs/security/host-policy.md#monitoring-refusals-sec-fr-08),
 and URLs, parameter values and connection ids are never labels. Draft runs from the Test tab are
 not counted.
 

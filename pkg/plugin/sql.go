@@ -34,15 +34,16 @@ type sqlPool struct {
 	closed bool // set by Dispose; no pool is opened afterwards
 }
 
-// sqlOptions are the connection's limits (SQL-NFR-02) and its dialer, which
-// applies the host policy to every database address (SQL-NFR-06).
-func sqlOptions(s *models.PluginSettings, timeout time.Duration, policy *netguard.Policy, resolver netguard.Resolver) (sqlrun.Options, error) {
+// sqlOptionsFor are the connection's limits (SQL-NFR-02) and its dialer, which
+// applies the host policy to every database address (SQL-NFR-06) and reports
+// what it refuses (SEC-FR-08).
+func (d *Datasource) sqlOptionsFor(s *models.PluginSettings, timeout time.Duration) (sqlrun.Options, error) {
 	rowLimit, err := s.RowLimit()
 	if err != nil {
 		return sqlrun.Options{}, err
 	}
-	dialer := netguard.NewDialer(policy, resolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
-	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: dialer.DialContext}, nil
+	dialer := netguard.NewDialer(d.policy, d.resolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
+	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: d.reportingDial(connectorSQL, dialer.DialContext)}, nil
 }
 
 // sqlDB returns the pool for the manifest's driver, opening it if needed.

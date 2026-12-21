@@ -21,7 +21,7 @@ type deps struct {
 	policy   *netguard.Policy
 	resolver netguard.Resolver
 	logger   runtimeLogger
-	metrics  queryObserver // nil means no metrics
+	metrics  connectionObserver // nil means no metrics
 	tracker  *connectionSet
 	now      func() time.Time
 }
