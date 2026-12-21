@@ -2,11 +2,11 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                                                                          |
+| Status         | Draft (revision 7)                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
-| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-FR-10`…`AUTH-FR-16`, `AUTH-SEC-01`…`AUTH-SEC-07`, `AUTH-OBS-01`, `AUTH-UI-01`, `AUTH-UI-02`, all `Proposed (RFC 0008)`                                     |
+| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-FR-10`…`AUTH-FR-16`, `AUTH-SEC-01`…`AUTH-SEC-08`, `AUTH-OBS-01`, `AUTH-UI-01`, `AUTH-UI-02`, all `Proposed (RFC 0008)`                                     |
 | Related        | AUTH-FR-05, AUTH-FR-06, AUTH-NFR-01, AUTH-NFR-02, AUTH-NFR-03, AUTH-NFR-06, AUTH-NFR-07, SEC-FR-01, SEC-FR-02, SEC-FR-03, SEC-FR-07, SEC-FR-10, MAN-FR-12, MAN-NFR-02, REL-FR-01, OBS-NFR-01; RFC 0001 (#61) T7 and phase 1 |
 | Decision owner | Repository owner                                                                                                                                                                                                            |
 
@@ -200,15 +200,31 @@ func (v vars) secret(key string, pos position) (string, error)
 with a typed, required `position` (`posURL`, `posPath`, `posHeader{name}`, `posQuery{name}`, `posBody`,
 `posSQL`, `posCheck` for presence checks that never send the value). `lookup`, `value`, `configValue`
 and `sqlValue` take a position and call it; a refusal fails the request with
-`secret_position_refused` (a plugin error, REL-FR-01) naming the field and the position, never the value.
-A lint test asserts that `SecretConfig` is read nowhere else in `pkg/plugin`. Secret fields can't have
+`secret_position_refused` (a downstream error: the published manifest caused it, REL-FR-01 and
+`pkg/plugin/errsource.go:16-21`) naming the field and the position, never the value. A lint test asserts
+that production code in `pkg/plugin` reads `SecretConfig` only in the accessor and in the redaction
+collector `secrets()` (`redact.go:29`), which must keep enumerating **every** stored secret, removed or
+unplaced fields included, and never renders one. Secret fields can't have
 defaults (`input_rules.go:74`), and the accessor never consults `FieldDefault`, so a `Decode`-only
 manifest can't smuggle one in.
 
+**Redirects** (AUTH-SEC-08). Placement is also enforced on what a redirect would send, because
+today's guard (`redirectPolicy`, `pkg/plugin/redirect.go:28-42`) returns early for same-origin
+redirects and, across origins, looks only for raw or conventionally escaped secrets. On **every** hop,
+same origin included, the runtime percent-decodes the target URL's path and query (repeatedly, until
+stable, hex case-insensitive) and refuses the hop (`secret_in_redirect`) if a secret appears in the path,
+in a query value other than its declared `query` placements, or, across origins, anywhere in the URL.
+A `307`/`308` would replay the request body: when the body rendered a secret (`body` placement), a
+cross-origin `307`/`308` is refused before the body is resent. Negative tests cover `?key=%73ecret`, a
+same-origin path secret, and both status codes with a secret body.
+
 **Compare** (AUTH-FR-16; `pkg/manifest/compare.go`, `compareManifests` in TypeScript). `ChangeSummary` gains a third
 list, `security`, next to `breaking` and `changes`. Adding a header or body placement is a change;
-adding a `query` placement, and changing a `static`/`template` base URL's host while any secret field
-has a placement, are **security-relevant**; removing a placement is breaking. Messages are identical in
+adding a `query` placement, and changing a `static`/`template` base URL's host or path while the
+manifest offers any credential (an auth type other than `none`, or a secret field with a placement),
+are **security-relevant**; removing a placement is breaking. For a manifest offering `oauth2`, any
+change of a `static`/`template` base URL that can change a connection's rendered `apiBase` (host, port
+or path) is **breaking**, because it invalidates every connection's binding (§6.3). Messages are identical in
 Go and TypeScript.
 
 **Migration.** Entire is pre-release (PR #2 is still open), so there is no compatibility window:
@@ -219,9 +235,22 @@ Go and TypeScript.
   was rejected: it would move the real Basic password into org-readable `jsonData` and teach authors to
   dodge the rule (residual risk R4);
 - fixtures in `pkg/manifest/testdata` and `src/shared` gain cases for every row of the table and every
-  never-allowed location;
-- a published revision that breaks the rule keeps loading (History, compare) but its affected queries
-  fail at run time until it is republished.
+  never-allowed location; validator tests check template **shape** only (which fields a position may
+  reference), and the runtime tests check **values** (a rendered tenant containing `:` or `/`, §6.2)
+  and assert that no request is made;
+- existing runtime tests that reference secret fields without a placement are migrated
+  (`pkg/plugin/sql_test.go`, `redact_test.go`, `urlbuild_test.go`, and the tracing test that puts a
+  secret in a path on purpose, which becomes a refusal test);
+- `scripts/provisioning.mjs` stops setting `config.basicPassword` and embeds the new httpbin sample, and
+  both generated outputs (`provisioning/datasources/datasources.yml`, `provisioning/plugins/app.yaml`)
+  are regenerated in phase 1;
+- **stored revisions load without the placement rule.** The registry loader calls `manifest.Parse`
+  (`pkg/plugin/registry.go:234`), which validates the whole manifest, so adding the rule there would
+  reject an old revision before any query runs, safe ones included. Placement becomes a **publish rule**
+  (publish, draft save and draft run validate it); stored revisions are read with `ParseStored`, which
+  runs every other rule and leaves placement to the run-time accessor. A revision that breaks the rule
+  keeps loading (History, compare) and only its affected queries fail until it is republished; a test
+  covers a revision with one safe and one forbidden query.
 
 ### 6.2 OAuth2 client credentials in the manifest (AUTH-FR-12)
 
@@ -257,18 +286,21 @@ The access token is sent as `Authorization: Bearer <token>` to the connection's 
 (a connection picks one `authType`, as now).
 
 Validation is part of `validateAuth`, in the validators' current message format, mirrored in TypeScript.
+It checks the template's **shape** (which fields fill which host labels or path segments); the
+character classes of the **values** are checked by the run-time token-URL renderer, which refuses
+before any request.
 `Compare` treats any change of the auth digest (`tokenUrl`, `clientAuth`, `scopes`, `params`) as
 **breaking** ("OAuth2 settings changed: every connection must re-enter its client secret"), because it
 changes the binding of every connection (§6.3).
 
 ### 6.3 Connection settings and the client envelope (AUTH-FR-13)
 
-| Where            | Key              | Value                                                                                                                                                                                           |
-| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jsonData`       | `authType`       | `oauth2`                                                                                                                                                                                        |
-| `jsonData`       | `oauth2ClientId` | The client ID (not secret, ≤ 256 bytes).                                                                                                                                                        |
-| `jsonData`       | `oauth2Binding`  | A **display copy** of the binding (`{tokenUrl, apiBase, clientId, authDigest}`), so the editor can warn on load (§8). The backend never trusts it.                                              |
-| `secureJsonData` | `oauth2Client`   | The **client envelope**: `{"v":1,"secret":"…","tokenUrl":"https://login.example.com/t1/oauth2/v2.0/token","apiBase":"https://graph.microsoft.com/v1.0","clientId":"…","authDigest":"sha256:…"}` |
+| Where            | Key              | Value                                                                                                                                                                                                             |
+| ---------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jsonData`       | `authType`       | `oauth2`                                                                                                                                                                                                          |
+| `jsonData`       | `oauth2ClientId` | The client ID (not secret, ≤ 256 bytes).                                                                                                                                                                          |
+| `jsonData`       | `oauth2Binding`  | A **display copy** of the binding (`{tokenUrl, apiBase, clientId, caDigest, authDigest}`), so the editor can warn on load (§8). The backend never trusts it.                                                      |
+| `secureJsonData` | `oauth2Client`   | The **client envelope**: `{"v":1,"secret":"…","tokenUrl":"https://login.example.com/t1/oauth2/v2.0/token","apiBase":"https://graph.microsoft.com/v1.0","clientId":"…","caDigest":"none","authDigest":"sha256:…"}` |
 
 **What is bound.** Origins alone are too weak on shared hosts: on a path-routed gateway or a shared IdP
 (`https://gw.example.com/${config.tenant}/token`, Keycloak `/realms/${config.realm}`) a changed tenant
@@ -278,9 +310,20 @@ sends the secret to another tenant's backend on the same origin. The envelope th
 - `apiBase`: the canonical scheme, host, port and **path prefix** of the rendered base URL; a request
   is allowed when its canonical URL starts with `apiBase` at a `/` boundary;
 - `clientId`: the client ID the secret belongs to;
+- `caDigest`: SHA-256 of the connection's custom CA PEM (`tlsCACert`), or `none`. The CA is a separate
+  `secureJsonData` key that a datasource writer can replace without the secret; with an on-path or DNS
+  position they could then impersonate the unchanged token host and API host. A different CA refuses
+  with `ca_changed`;
 - `authDigest`: the auth digest of the `auth.oauth2` block **as rendered for this connection**, so a
   connection field used only in `params` (`"audience": "${config.audience}"`) is bound too: changing
   it changes the digest and refuses the token request until the secret is re-entered.
+
+**Digest form.** The editor, the provisioning helper and the backend compute the same bytes: the
+rendered block as JSON canonicalised by **RFC 8785 (JCS)** (sorted keys, ECMAScript number and string
+serialisation, so `&`, `<` and `>` are not escaped as Go's `encoding/json` does by default), with every
+optional field present at its default (`clientAuth: "header"`, `scopes: []`, `params: {}`), hashed with
+SHA-256 (`crypto/sha256`; `crypto.subtle.digest` in the browser) and written as `sha256:` plus lower-case
+hex. Shared vectors cover key order, escaping, non-ASCII and omitted defaults.
 
 **Canonical URLs.** One renderer, implemented in Go (`pkg/manifest`) and TypeScript (`src/shared`) with
 shared fixtures (MAN-NFR-02): lower-case scheme and host, IDNA A-label host, default port removed,
@@ -310,9 +353,9 @@ know it can change the URL or the tenant field, but not the envelope.
 
 **Run-time check.** Before any token request, and before sending a token, the backend renders the token
 URL and base URL canonically and compares all four bound values. A mismatch fails the query before any
-network call with `token_endpoint_changed`, `api_address_changed`, `client_id_changed` or
-`auth_changed`; all are plugin errors (the connection's configuration) with the same user-facing copy
-(§8).
+network call with `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `ca_changed` or
+`auth_changed`; all are downstream errors (the connection's settings or the published manifest caused
+them, REL-FR-01) with status 400 and the same user-facing copy (§8).
 
 **Every hop is checked.** Rendering the configured URLs isn't enough: an API response can redirect.
 Today `redirectPolicy` (`pkg/plugin/redirect.go:33-34`) accepts any same-origin redirect with
@@ -322,6 +365,11 @@ hop's canonical URL against `apiBase` (same origin **and** path prefix at a `/` 
 a redirect outside it (`redirect_outside_api_base`, downstream error), instead of following it without
 the token. The same check runs on the first request, so a `path` template can't leave the prefix
 either.
+
+**Verified HTTPS for token-bearing requests.** The token's strict TLS rules would be pointless if the
+API request leaked it: an `oauth2` connection refuses an `http` base URL (even when the server admin
+allows `http`, SEC-FR-02) and `tlsSkipVerify`, on the first request and on every hop
+(`oauth2_requires_verified_https`), and uses system roots plus the bound custom CA only.
 
 **Drafts** (SEC-FR-09). A registry editor can run an unpublished draft against a real connection
 (`pkg/plugin/drafts.go`). A draft whose auth digest differs from the envelope's is refused with
@@ -344,8 +392,8 @@ string, and both Basic forms of the client credentials, `base64(id:secret)` and 
 
 ### 6.4 Token request (AUTH-SEC-01, AUTH-SEC-02, AUTH-SEC-06)
 
-Implemented with `golang.org/x/oauth2/clientcredentials` v0.38.0 (in `go.sum` today but not needed by the
-main module, so a **new direct dependency** that must pass `govulncheck`) behind one wrapper that owns
+Implemented with `golang.org/x/oauth2/clientcredentials` v0.38.0, a **wholly new module** (in neither `go.mod` nor
+`go.sum`) that must pass `govulncheck` and the dependency review, behind one wrapper that owns
 every security-relevant default:
 
 - **One call site.** Only `fetchToken` in `pkg/plugin/oauth2.go` calls x/oauth2, and only
@@ -359,8 +407,18 @@ every security-relevant default:
 - **Client.** A dedicated `*http.Client` per instance from `clientOptions` (`pkg/plugin/httpclient.go:41`)
   with the host policy dialer and per-request check (SEC-FR-01), the secure socks proxy and the redacting
   tracer, and these differences:
-  - **TLS:** system roots plus, at most, the connection's custom CA. Never `tlsSkipVerify` and never the
-    connection's client certificate (AUTH-FR-08), which belong to the API, not the IdP.
+  - **TLS:** system roots plus, at most, the connection's custom CA **when its digest matches the
+    envelope's `caDigest`** (§6.3). Never `tlsSkipVerify` and never the connection's client
+    certificate (AUTH-FR-08), which belong to the API, not the IdP.
+  - **Proxies:** with Grafana's secure socks proxy or an HTTP proxy, the proxy resolves the name and
+    the guarded dialer can't check the resolved address (the comment above `clientOptions` in
+    `httpclient.go`). The token request then proceeds only if the token host matches an explicit
+    **hostname allow rule** of the admin's host policy (SEC-FR-01); otherwise it fails closed with
+    `refused_policy`. A proxied test with a denied target address covers it.
+  - **Tracing:** its own tracing middleware records only scheme, host, method, status and outcome.
+    The redacting tracer used for API calls records the full URL in `http.url` and the raw transport
+    error, which would leak tenant or realm paths, so it isn't used here; tests assert every emitted
+    span, children included.
   - **Redirects:** `CheckRedirect` refuses every redirect (a `307` would resend the form, secret
     included, to the new location).
   - **Size:** the middleware chain includes `ResponseLimitMiddleware(64 << 10)`; the SDK default
@@ -376,12 +434,16 @@ every security-relevant default:
   (if it is one of `invalid_request`, `invalid_client`, `invalid_grant`, `unauthorized_client`,
   `unsupported_grant_type`, `invalid_scope`, else `other`) and the HTTP status are copied into a fixed
   message, `oauth2 token request failed: <code> (HTTP <status>)`. Network, timeout and policy failures
-  use the existing classified messages (no URL, no resolved address). Everything passes through `redact`
+  use the existing classified messages (no URL, no resolved address). **Any other error** the library
+  returns (a malformed `2xx` body gives a plain parse error that can quote the response) becomes
+  `oauth2 token request failed: invalid_token_response (HTTP <status>)` with metric outcome
+  `invalid_token_response`; no library error text is ever passed on. Everything passes through `redact`
   as a second layer.
 - **Error source and status.** Token endpoint failures (HTTP, OAuth error, network, timeout) are
   **downstream** with query status `502 Bad Gateway`, so `entire_requests_total{status_class}` doesn't
-  report an IdP `401` as an API `4xx`; binding, unbound-envelope and policy refusals are **plugin**
-  errors (REL-FR-01, `pkg/plugin/errsource.go`).
+  report an IdP `401` as an API `4xx`; binding, unbound-envelope and policy refusals are downstream too, with status 400, because
+  `pkg/plugin/errsource.go:16-21` counts manifest, settings and host-policy problems as downstream
+  (REL-FR-01), and none of them is retryable.
 
 ### 6.5 Token cache (AUTH-FR-14, AUTH-SEC-05)
 
@@ -406,7 +468,11 @@ so the IdP sees up to N replicas × the per-replica rates below.
   completes after `Dispose` doesn't store its token.
 - **Lifetime.** A token is used until `expiry − min(max(30 s, 10 % of lifetime), lifetime / 2)`. A
   missing `expires_in` counts as 60 s; any lifetime is capped at 24 h. Successive fetches are at least
-  **10 s** apart, whatever the lifetime.
+  **10 s** apart, whatever the lifetime. The refresh point only starts a refresh: while a fetch isn't
+  allowed yet, queries keep using the token until its real expiry; a query that finds the token expired
+  and no fetch allowed fails at once with `token_rate_limited` (downstream, 503, never waits). A 10 s
+  token is refreshed at 5 s only if 10 s have passed since the last fetch, otherwise used to 10 s, and a
+  query between expiry and the next allowed fetch fails fast.
 - **Failure backoff.** After a failed fetch, callers get the same classified error without a network
   call for 5 s, doubling to 60 s on consecutive failures, reset by a success.
 - **401.** A `401` from the API drops the cached token only if it is **the token that request sent**
@@ -450,29 +516,32 @@ checked in phase 0 gate d; the 30 s rule holds either way.
 datasource write and enters secrets), datasource writer without the secret, registry editor/publisher,
 viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
 
-| #   | Threat                                                                                                                                     | Mitigation                                                                                                                                                         | Requirement             |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| T1  | A secret is placed in a URL path or hostname and lands in upstream/proxy logs or DNS.                                                      | Declared positions; path and `url.value` never allowed; validator and runtime both enforce.                                                                        | AUTH-FR-10, AUTH-FR-11  |
-| T2  | A registry editor publishes a `tokenUrl` on a host they control to collect client secrets.                                                 | Envelope binds the full token URL and auth digest; mismatch refuses before any request; `Compare` marks it breaking.                                               | AUTH-FR-13, AUTH-FR-16  |
-| T3  | A datasource writer without the secret changes the API URL, a tenant field or the client ID, including to another tenant on the same host. | Envelope binds token URL, API base with path prefix, and client ID; mismatch refuses; the binding can't change without re-entering the secret.                     | AUTH-FR-13              |
-| T4  | Token endpoint redirects (307/308) to another host and the form body (secret) is resent.                                                   | Token client refuses every redirect.                                                                                                                               | AUTH-SEC-01             |
-| T4a | The token request silently uses Go's default client (no host policy, redirects, no timeout).                                               | One call site sets `oauth2.HTTPClient` on a detached context; `TokenSource`/`Client`/`ReuseTokenSource` forbidden; default-transport trap test.                    | AUTH-SEC-06             |
-| T4b | The client secret goes over unverified TLS, or the API's client certificate is shown to the IdP.                                           | Token client uses system roots plus custom CA only; never skip-verify or the client certificate.                                                                   | AUTH-SEC-01             |
-| T4c | A registry editor runs a draft with other scopes or audience to mint tokens with a connection's secret.                                    | Draft runs refused unless their auth digest matches the envelope.                                                                                                  | AUTH-FR-13              |
-| T5  | SSRF through the token URL (metadata IPs, loopback, internal hosts).                                                                       | Same host policy at dial time and per request (SEC-FR-01); `https` only; template values can't change scheme or port.                                              | AUTH-SEC-01             |
-| T6  | IdP error body or `error_description` echoes the secret or internal detail into errors, logs or spans.                                     | Fixed messages with an allow-listed `error` code; body never formatted; `redact` as second layer.                                                                  | AUTH-SEC-02             |
-| T7  | Access token or client secret leaks via inspector, frames, logs or spans.                                                                  | Envelope secret, raw envelope, both Basic forms, and the token each request sent are redacted (AUTH-NFR-01, AUTH-NFR-07).                                          | AUTH-SEC-03             |
-| T8  | Oversized or slow token responses exhaust memory or goroutines.                                                                            | 64 KiB body cap, 16 KiB token cap, 10 s timeout, single flight, failure backoff.                                                                                   | AUTH-SEC-01, AUTH-FR-14 |
-| T9  | Alert evaluation, a 401 loop or a Viewer calling Save & test hammers the IdP (lockout, rate limits).                                       | Per replica: single flight, ≥ 10 s between fetches, backoff 5–60 s, 401 invalidation compare-and-delete at most once per 30 s, health fetch at most once per 30 s. | AUTH-FR-14              |
-| T10 | Client secret sent twice or to the wrong place by auth-style auto-detection.                                                               | Explicit `clientAuth`; auto-detect never used.                                                                                                                     | AUTH-FR-12              |
-| T11 | Extra token parameters smuggle `grant_type`/`client_secret` or arbitrary data.                                                             | `params` key allow-list (`audience`, `resource`); reserved keys refused; non-secret values only; size cap.                                                         | AUTH-FR-12              |
-| T12 | A secret header collides with `Authorization` or the API key header and overrides the auth type's value.                                   | Header placements may not name `Authorization`, `Proxy-Authorization` or the `auth.apiKey` header name when the manifest offers `apiKey`.                          | AUTH-FR-10              |
-| T13 | A provisioned or API-written raw secret is used without a binding.                                                                         | Unbound envelopes are refused (fail closed), never treated as a plain secret.                                                                                      | AUTH-SEC-04             |
-| T14 | A token minted for an old manifest revision (other scopes) is reused after publish.                                                        | The slot records the auth digest; a digest change fails with `auth_changed` until re-entry, which disposes the instance.                                           | AUTH-FR-14              |
-| T15 | Secret query values follow a redirect to another host.                                                                                     | Existing: a redirect URL containing a secret is refused (`errSecretInRedirect`, `redirect.go:15`); header secrets are dropped cross-origin.                        | AUTH-NFR-02 (existing)  |
-| T16 | Old revisions, `Decode`-only paths, JSON bodies, SQL or presence checks bypass the publish-time rule.                                      | One accessor `vars.secret(key, position)` for every path; lint test; never a field default.                                                                        | AUTH-FR-11              |
-| T18 | An API redirect within the same origin sends the token to another tenant's path.                                                           | Every hop checked against the bound API base (origin and path prefix); redirects outside it refused.                                                               | AUTH-SEC-07             |
-| T17 | URL strings differ between browser and Go (default port, IDN, trailing dot), so checks pass or fail wrongly.                               | One canonical URL renderer in Go and TypeScript with shared fixtures and a fuzz target.                                                                            | AUTH-FR-13              |
+| #   | Threat                                                                                                                                       | Mitigation                                                                                                                                                         | Requirement             |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
+| T1  | A secret is placed in a URL path or hostname and lands in upstream/proxy logs or DNS.                                                        | Declared positions; path and `url.value` never allowed; validator and runtime both enforce.                                                                        | AUTH-FR-10, AUTH-FR-11  |
+| T2  | A registry editor publishes a `tokenUrl` on a host they control to collect client secrets.                                                   | Envelope binds the full token URL and auth digest; mismatch refuses before any request; `Compare` marks it breaking.                                               | AUTH-FR-13, AUTH-FR-16  |
+| T3  | A datasource writer without the secret changes the API URL, a tenant field or the client ID, including to another tenant on the same host.   | Envelope binds token URL, API base with path prefix, and client ID; mismatch refuses; the binding can't change without re-entering the secret.                     | AUTH-FR-13              |
+| T4  | Token endpoint redirects (307/308) to another host and the form body (secret) is resent.                                                     | Token client refuses every redirect.                                                                                                                               | AUTH-SEC-01             |
+| T4a | The token request silently uses Go's default client (no host policy, redirects, no timeout).                                                 | One call site sets `oauth2.HTTPClient` on a detached context; `TokenSource`/`Client`/`ReuseTokenSource` forbidden; default-transport trap test.                    | AUTH-SEC-06             |
+| T4b | The client secret goes over unverified TLS, or the API's client certificate is shown to the IdP.                                             | Token client uses system roots plus custom CA only; never skip-verify or the client certificate.                                                                   | AUTH-SEC-01             |
+| T4c | A registry editor runs a draft with other scopes or audience to mint tokens with a connection's secret.                                      | Draft runs refused unless their auth digest matches the envelope.                                                                                                  | AUTH-FR-13              |
+| T5  | SSRF through the token URL (metadata IPs, loopback, internal hosts).                                                                         | Same host policy at dial time and per request (SEC-FR-01); `https` only; template values can't change scheme or port.                                              | AUTH-SEC-01             |
+| T6  | IdP error body or `error_description` echoes the secret or internal detail into errors, logs or spans.                                       | Fixed messages with an allow-listed `error` code; body never formatted; `redact` as second layer.                                                                  | AUTH-SEC-02             |
+| T7  | Access token or client secret leaks via inspector, frames, logs or spans.                                                                    | Envelope secret, raw envelope, both Basic forms, and the token each request sent are redacted (AUTH-NFR-01, AUTH-NFR-07).                                          | AUTH-SEC-03             |
+| T8  | Oversized or slow token responses exhaust memory or goroutines.                                                                              | 64 KiB body cap, 16 KiB token cap, 10 s timeout, single flight, failure backoff.                                                                                   | AUTH-SEC-01, AUTH-FR-14 |
+| T9  | Alert evaluation, a 401 loop or a Viewer calling Save & test hammers the IdP (lockout, rate limits).                                         | Per replica: single flight, ≥ 10 s between fetches, backoff 5–60 s, 401 invalidation compare-and-delete at most once per 30 s, health fetch at most once per 30 s. | AUTH-FR-14              |
+| T10 | Client secret sent twice or to the wrong place by auth-style auto-detection.                                                                 | Explicit `clientAuth`; auto-detect never used.                                                                                                                     | AUTH-FR-12              |
+| T11 | Extra token parameters smuggle `grant_type`/`client_secret` or arbitrary data.                                                               | `params` key allow-list (`audience`, `resource`); reserved keys refused; non-secret values only; size cap.                                                         | AUTH-FR-12              |
+| T12 | A secret header collides with `Authorization` or the API key header and overrides the auth type's value.                                     | Header placements may not name `Authorization`, `Proxy-Authorization` or the `auth.apiKey` header name when the manifest offers `apiKey`.                          | AUTH-FR-10              |
+| T13 | A provisioned or API-written raw secret is used without a binding.                                                                           | Unbound envelopes are refused (fail closed), never treated as a plain secret.                                                                                      | AUTH-SEC-04             |
+| T14 | A token minted for an old manifest revision (other scopes) is reused after publish.                                                          | The slot records the auth digest; a digest change fails with `auth_changed` until re-entry, which disposes the instance.                                           | AUTH-FR-14              |
+| T15 | A redirect carries a secret: in a same-origin path, in an alternately encoded query value across origins, or in a replayed `307`/`308` body. | Every hop decoded and checked against placements; cross-origin secret-bearing URLs and secret-body `307`/`308` replays refused.                                    | AUTH-SEC-08             |
+| T19 | A datasource writer swaps the custom CA to impersonate the bound token or API host.                                                          | `caDigest` bound in the envelope; mismatch refuses (`ca_changed`).                                                                                                 | AUTH-FR-13              |
+| T20 | A token is sent over `http` or unverified TLS to the API.                                                                                    | `oauth2` connections require verified HTTPS on every hop.                                                                                                          | AUTH-SEC-07             |
+| T21 | A proxy resolves the token host to a denied internal address.                                                                                | Proxied token requests need an explicit hostname allow rule, else fail closed.                                                                                     | AUTH-SEC-01             |
+| T16 | Old revisions, `Decode`-only paths, JSON bodies, SQL or presence checks bypass the publish-time rule.                                        | One accessor `vars.secret(key, position)` for every path; lint test; never a field default.                                                                        | AUTH-FR-11              |
+| T18 | An API redirect within the same origin sends the token to another tenant's path.                                                             | Every hop checked against the bound API base (origin and path prefix); redirects outside it refused.                                                               | AUTH-SEC-07             |
+| T17 | URL strings differ between browser and Go (default port, IDN, trailing dot), so checks pass or fail wrongly.                                 | One canonical URL renderer in Go and TypeScript with shared fixtures and a fuzz target.                                                                            | AUTH-FR-13              |
 
 **Residual risks.**
 
@@ -530,12 +599,14 @@ values.
 
 - `entire_oauth2_token_requests_total{manifest, outcome}`: `outcome` is `ok`, one of the six RFC 6749
   §5.2 codes, `oauth_error_other`, `http_error`, `network`, `timeout`, `too_large`,
-  `unsupported_token_type`, `refused_policy` or `refused_redirect`.
+  `unsupported_token_type`, `invalid_token_response`, `refused_policy` or `refused_redirect`.
 - `entire_oauth2_token_request_duration_seconds{manifest}` histogram.
 - `entire_oauth2_token_cache_total{manifest, result}`: `hit`, `miss`, `backoff`, mirroring the registry
   cache counters.
-- `entire_secret_refused_total{manifest, reason}`: `secret_position_refused`, `token_endpoint_changed`,
-  `api_address_changed`, `client_id_changed`, `auth_changed`, `client_secret_unbound`.
+- `entire_secret_refused_total{manifest, reason}`: `secret_position_refused`, `secret_in_redirect`,
+  `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `ca_changed`, `auth_changed`,
+  `client_secret_unbound`, `redirect_outside_api_base`, `oauth2_requires_verified_https`,
+  `token_rate_limited`.
 - An "OAuth2 token request" span (child of the first caller's query span) with host, outcome and token
   lifetime; never the path, query, client ID or token. Waiters add a "waited for token" event.
 - One `info` log line per change of token outcome (ok ↔ failing) per connection, with `datasourceUid`,
@@ -607,7 +678,7 @@ the "Where secrets are redacted" section in `auth-and-secrets.md`, and the sampl
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | 0     | **Gate, with evidence in the epic:** (a) Grafana replaces a `secureJsonData` key whole on update and never returns it, through both the UI and `PUT /api/datasources/uid/:uid`; (b) the instance manager disposes and recreates the instance when only `secureJsonData` changes; (c) x/oauth2 v0.38.0 uses the context `HTTPClient` for every token request, falls back to `http.DefaultClient` without it, and honours explicit `AuthStyle`; (d) which permission Grafana requires to call a datasource's health check. Any gate failing returns the RFC for revision. | —                                                                                       |
 | 1     | Declared secret positions: schema, Go and TS validators, runtime check, `Compare` messages, httpbin sample, fixtures, docs. Ships unflagged (pre-release).                                                                                                                                                                                                                                                                                                                                                                                                              | AUTH-FR-10, AUTH-FR-11, AUTH-FR-16, AUTH-UI-02 (placement part)                         |
-| 2     | OAuth2: manifest block, canonical URL renderer, envelope, token client, cache, health check, metrics, config editor, mock token endpoint, e2e. No feature toggle: the plugin is pre-release and the app has no toggle mechanism; `oauth2` is simply not accepted by the validators until this phase merges with its e2e and negative tests passing on the minimum and latest Grafana.                                                                                                                                                                                   | AUTH-FR-12…15, AUTH-SEC-01…07, AUTH-OBS-01, AUTH-UI-01, AUTH-UI-02 (`auth.oauth2` part) |
+| 2     | OAuth2: manifest block, canonical URL renderer, envelope, token client, cache, health check, metrics, config editor, mock token endpoint, e2e. No feature toggle: the plugin is pre-release and the app has no toggle mechanism; `oauth2` is simply not accepted by the validators until this phase merges with its e2e and negative tests passing on the minimum and latest Grafana.                                                                                                                                                                                   | AUTH-FR-12…15, AUTH-SEC-01…08, AUTH-OBS-01, AUTH-UI-01, AUTH-UI-02 (`auth.oauth2` part) |
 | 3     | Mark AUTH-FR-05, AUTH-FR-06 and AUTH-NFR-03 `Done`; add the cross-reference in RFC 0001.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | —                                                                                       |
 
 **Definition of done:** every requirement's acceptance criterion passes in CI; `mise run security`
@@ -617,8 +688,8 @@ recorded in the epic.
 ## 13. Dependencies
 
 - None blocking. Phase 1 should land before RFC 0001's phase 1 (it's its prerequisite).
-- `golang.org/x/oauth2` (BSD-3) becomes a new direct dependency and must pass `govulncheck`;
-  `golang.org/x/sync` likewise if not already direct.
+- `golang.org/x/oauth2` (BSD-3) is a wholly new module (in neither `go.mod` nor `go.sum`) and must pass
+  `govulncheck` and the dependency review; `golang.org/x/sync` is already a direct dependency.
 
 ## 14. Open questions and decisions
 
@@ -678,3 +749,23 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 32  | Codex (P1, [4996703475](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996703475)) | Rendered `audience`/`resource` not bound (duplicate of row 29)                                                                                                                                                                               | Already fixed in d93d36b (row 29)                                                                                                                                                                                      |
 | 33  | Codex (P1, [4996719162](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996719162)) | A redirect to `/tenant-a/%2e%2e/tenant-b/data` keeps the bound prefix but a normalising gateway routes it to another tenant                                                                                                                  | Canonical path rules refuse decoded `.`/`..` and empty segments, backslashes, encoded separators and double encoding before the prefix check; shared fixtures and redirect regression cases (§6.3, §9, AUTH-SEC-07)    |
 | 34  | Codex (P2, [4996727349](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996727349)) | The canonical renderer forbids query strings, yet checks actual requests, which carry `request.query`                                                                                                                                        | Two modes: bound values allow no query or fragment; actual destinations keep their query and only origin and path are compared; query-bearing fixtures (§6.3, §9)                                                      |
+| 35  | Copilot ([4996778319](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996778319))   | "Canonical JSON" for the digest is unspecified; Go escapes `&`, JavaScript doesn't                                                                                                                                                           | Digest form: RFC 8785 JCS, defaults present, SHA-256 via `crypto/sha256` and `crypto.subtle`, shared vectors (§6.3)                                                                                                    |
+| 36  | Copilot (4996778293)                                                                                       | AUTH-FR-14 expects a fetch after a digest change                                                                                                                                                                                             | Already fixed in revision 2 (row 28): refusal first, fetch after re-entry                                                                                                                                              |
+| 37  | Copilot (4996778234)                                                                                       | Validator can't see rendered tenant values                                                                                                                                                                                                   | Shape checks in validators, value checks at run time with no-request assertions (§6.1, §6.2, AUTH-FR-12)                                                                                                               |
+| 38  | Copilot (security, 4996778348)                                                                             | Cross-origin `307`/`308` replays a secret-bearing body                                                                                                                                                                                       | Refused before replay; tests for both codes (§6.1 Redirects, T15, AUTH-SEC-08)                                                                                                                                         |
+| 39  | Copilot (4996778369)                                                                                       | `secrets()` must enumerate every stored secret; lint would forbid it                                                                                                                                                                         | Lint scoped to production reads, redaction collector exempt and never renders (§6.1, AUTH-FR-11)                                                                                                                       |
+| 40  | Copilot (4996778421)                                                                                       | Migration misses runtime tests and the provisioning generator/outputs                                                                                                                                                                        | Listed: test migrations, `scripts/provisioning.mjs`, both generated outputs (§6.1)                                                                                                                                     |
+| 41  | Copilot (security, 4996778578)                                                                             | Token-bearing API requests allow `http` and skip-verify                                                                                                                                                                                      | `oauth2` connections require verified HTTPS on every hop (§6.3, T20, AUTH-SEC-07)                                                                                                                                      |
+| 42  | Copilot (4996778388)                                                                                       | Path-only base change breaks OAuth2 bindings unflagged; credential host changes of other auth types unflagged                                                                                                                                | Compare: rendered `apiBase` change breaking for `oauth2`; host or path change security-relevant whenever any credential is offered (§6.1, AUTH-FR-16)                                                                  |
+| 43  | Copilot (security, 4996778611)                                                                             | Same-origin redirect to another tenant                                                                                                                                                                                                       | Already fixed in revision 4 (row 30)                                                                                                                                                                                   |
+| 44  | Copilot (security, 4996778522)                                                                             | Rendered `audience` not bound; a draft could change the field default                                                                                                                                                                        | Already fixed in revision 3 (row 29); the digest is over values rendered with the draft's own defaults, so a draft default change refuses too                                                                          |
+| 45  | Copilot (4996778897)                                                                                       | Binding, placement and policy refusals called plugin errors, contrary to REL-FR-01 and `errsource.go`                                                                                                                                        | Downstream, status 400, not retryable; `token_rate_limited` 503 (§6.1, §6.3, §6.4, §6.5)                                                                                                                               |
+| 46  | Copilot (security, 4996778700)                                                                             | The redacting tracer's child span records the full token URL                                                                                                                                                                                 | Token client has its own tracing: scheme, host, method, status, outcome; child spans tested (§6.4)                                                                                                                     |
+| 47  | Copilot (4996778681)                                                                                       | x/oauth2 is in neither `go.mod` nor `go.sum`; x/sync is already direct                                                                                                                                                                       | Inventory corrected (§6.4, §13); earlier `go.sum` sighting came from a local `go mod download`                                                                                                                         |
+| 48  | Copilot (security, 4996778651)                                                                             | Encoded traversal past the prefix                                                                                                                                                                                                            | Already fixed in revision 5 (row 33)                                                                                                                                                                                   |
+| 49  | Copilot (4996778464)                                                                                       | Registry loader's `manifest.Parse` would reject old revisions whole                                                                                                                                                                          | Placement is a publish rule; stored revisions load via `ParseStored`, enforcement in the accessor; mixed-revision test (§6.1)                                                                                          |
+| 50  | Copilot (security, 4996778991)                                                                             | Redirect guard skips same-origin and decodes only once                                                                                                                                                                                       | Every hop decoded until stable and checked against placements (§6.1 Redirects, T15, AUTH-SEC-08)                                                                                                                       |
+| 51  | Copilot (security, 4996778827)                                                                             | Malformed `2xx` yields a library error quoting the body                                                                                                                                                                                      | Fixed-message fallback `invalid_token_response` for every other library error; metric outcome (§6.4, AUTH-SEC-02)                                                                                                      |
+| 52  | Copilot (security, 4996778727)                                                                             | Proxies resolve names, defeating post-DNS checks                                                                                                                                                                                             | Proxied token requests require an explicit hostname allow rule, else fail closed; proxied test (§6.4, T21)                                                                                                             |
+| 53  | Copilot (4996778943)                                                                                       | Short lifetimes leave a no-fetch gap with undefined behaviour                                                                                                                                                                                | Use until real expiry; expired and no fetch allowed fails fast with `token_rate_limited` (§6.5, AUTH-FR-14)                                                                                                            |
+| 54  | Copilot (security, 4996778759)                                                                             | A datasource writer can swap the custom CA                                                                                                                                                                                                   | `caDigest` in the envelope; `ca_changed` (§6.3, §6.4, T19)                                                                                                                                                             |
