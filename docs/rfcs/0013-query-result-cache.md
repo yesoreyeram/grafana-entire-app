@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 12)                                                                                                                                                                                                                                       |
+| Status         | Draft (revision 13)                                                                                                                                                                                                                                       |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -163,10 +163,17 @@ is storable.
 
 The closure also returns a **`runInfo`** that never leaves the process: `share` (`shared`,
 `leaderOnly`), filled on the HTTP path from the upstream's `Cache-Control` (`no-store` or `private` →
-`leaderOnly`), a `store` flag (false on `no-cache`, `must-revalidate` with a zero `max-age`, or any
-directive that can't be parsed) and a `maxFresh` duration: the freshness lifetime (`s-maxage`, else `max-age`, else `Expires` minus
-`Date`) **minus the response's current age**, `max(Age header, now − Date, 0)` as RFC 9111 §4.2.3
-computes it, in every branch, so an already-stale answer (for example `Expires` 60 s after `Date` with
+`leaderOnly`; also `no-cache` and any directive that can't be parsed, because v1 has no revalidation
+and reuse can't be shown safe, so even the current flight's followers don't get it), a `store` flag
+(false on `no-store`, `private`, `no-cache`, `must-revalidate` with a zero `max-age`, or any directive
+that can't be parsed) and a `maxFresh` duration: the freshness lifetime (`s-maxage`, else `max-age`, else `Expires` minus
+`Date`) **minus the response's current age** as RFC 9111 §4.2.3 computes it, in every branch: the runtime
+records `request_time` before sending and `response_time` when the headers arrive;
+`apparent_age = max(0, response_time − Date)`,
+`corrected_age_value = Age + (response_time − request_time)`,
+`corrected_initial_age = max(apparent_age, corrected_age_value)`, and at store time
+`current_age = corrected_initial_age + (now − response_time)`. So a slow response is charged its delay
+(`Age: 20`, `max-age=30` and a 20 s request leave no freshness), and so an already-stale answer (for example `Expires` 60 s after `Date` with
 `Age: 120`) has `maxFresh` ≤ 0 and isn't stored; read **before** `doJSON`'s `upstreamResponse.header` is dropped (today the headers reach the
 frames only for inspect runs, `pkg/plugin/exchange.go`, `responseSummary.inspect`), and `leaderLocal`
 (the leader's own cancellation or deadline, §6.6). A closure that doesn't set `share` (a code path added
@@ -324,9 +331,11 @@ A **result** is storable only if: no `Error`, status OK; no frame carries a `war
 (this covers AUTH-NFR-07's withheld-secret warning, `pkg/plugin/framesecrets.go:58`, and RFC 0010's
 truncation and page-limit notices); the HTTP response had no `Cache-Control: no-store` or `private`
 and its `store` flag is true (D5); the entry's TTL is `min(effective TTL, maxFresh)`, and a `maxFresh`
-of zero or less means not stored; no configured secret of the connection is made only of digits until
-AUTH-NFR-08 (numeric echoes hidden from number fields) is Done, because `frameRedactor` only scans
-string and JSON cells today and a digit-only secret echoed as a number would be stored unredacted
+of zero or less means not stored; no configured secret of the connection **parses as a JSON number** (any value
+`strconv.ParseFloat` accepts after trimming: digits, sign, decimal point, exponent, so `123`, `-123.45`,
+`1e6`) until AUTH-NFR-08 (numeric echoes hidden from number fields) is Done, because `frameRedactor`
+only scans string and JSON cells (`pkg/plugin/framesecrets.go:76-80`) and an upstream echo of such a
+secret becomes a number field (`pkg/plugin/runtime.go:318-336`) that would be stored unredacted
 (`numeric_secret` bypass, checked once in `configure`); the encoded size ≤ `max_entry_bytes` and fits the connection's share; the connection hasn't been
 purged (§6.5).
 
@@ -357,8 +366,12 @@ purged (§6.5).
   ran (HTTP timeouts reach 120 s), and the store keeps no record per dead generation: the state lives and
   dies with the instance, so nothing outside the byte and entry budgets can grow.
 - **Flight quotas.** Concurrent coalescing groups (distinct in-flight misses) are capped at 64 per
-  connection and 256 per org, independent of RFC 0011 (which §14 keeps optional). Past a quota the query
-  runs uncached and uncoalesced (`flight_cap` bypass) and its result isn't stored, so exhaustion fails
+  connection and 256 per org, independent of RFC 0011 (which §14 keeps optional). A query **reserves a
+  provisional flight slot before alignment and rendering**, as part of eligibility; if its key then
+  joins an existing flight or hits, the slot is released at once. When no slot is free, the query is a
+  `flight_cap` bypass decided **before** alignment, so it renders with the original bounds like every
+  other bypass (a follower that would only have joined may also bypass; that errs towards freshness).
+  Such a query runs uncached and uncoalesced and its result isn't stored, so exhaustion fails
   closed to today's behaviour and never evicts anyone's entries.
 - **Entry-count quotas** nest like the byte budget: `max_bytes / 1 KiB` overall, a quarter of that per
   org, a sixteenth per connection; past a quota the store evicts that connection's or org's own entries,
@@ -378,6 +391,11 @@ purged (§6.5).
   shared, so the waiting followers each run their own call (no coalescing for them). Only when the leader's failure was **local to the leader** (its context cancelled
   or its deadline passed) does one follower re-enter the group as the new leader; the others keep
   waiting. So an upstream `503` costs one call, not one per viewer.
+- **Panic safety.** Completing the flight (publishing its result or failure to followers) and removing it
+  from the group map, releasing its flight slot, happen in a `defer` in `cached` that runs even when the
+  closure panics; a panic is recorded as a leader-local failure (one follower is promoted, the others keep
+  waiting) and then re-raised so `safeQuery`'s existing recover (`pkg/plugin/datasource.go:189-192`)
+  turns it into that query's error (REL-NFR-01). No flight or slot outlives its leader.
 - Followers take no RFC 0011 slot or token; only the leader's attempts do. Hits take nothing.
 - Only eligible queries coalesce, so alerts never wait behind a dashboard leader.
 
@@ -679,3 +697,8 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 61  | Codex ([#84 r4999459265](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999459265)), P2                                                   | The `Expires` branch ignored the response's age, so an aged, already-stale answer could be stored                                                                                                                                                                                                                     | `maxFresh` is the freshness lifetime minus the current age in every branch; stale answers aren't stored, with a test (§6.1, SCL-CACHE-07; revision 11)                                                                                                                                                                                                                           |
 | 62  | Copilot ([#84 r4999489695](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999489695)), P2 security                                        | Clearing `Inspect` on the copy in `cacheInputs` doesn't reach the closure, which reads the caller's captured model (`datasource.go:245`)                                                                                                                                                                              | The closure takes the sanitised `queryModel` as its parameter and reads only that (§6.1, §6.4 item 2, §6.7); regression: an inspect miss followed by a normal hit carries no inspect details                                                                                                                                                                                     |
 | 63  | Copilot ([#84 r4999489774](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999489774)), P2                                                 | Tests require entry-count exhaustion to bypass without eviction, contradicting §6.5                                                                                                                                                                                                                                   | Only flight-quota exhaustion bypasses; entry-count quotas evict the over-quota connection's or org's own entries (§10, SCL-CACHE-06)                                                                                                                                                                                                                                             |
+| 64  | Copilot re-review of 80383a3 ([comment](https://github.com/yesoreyeram/grafana-entire-app/pull/84#issuecomment-7908475352)) 1, HIGH security                      | Numeric-secret bypass misses signed, decimal and exponent secrets (`runtime.go:318-336`, `framesecrets.go:76-80`)                                                                                                                                                                                                     | Any secret that parses as a JSON number bypasses until AUTH-NFR-08 (§6.4, T31, SCL-CACHE-07)                                                                                                                                                                                                                                                                                     |
+| 65  | Copilot re-review 2, MEDIUM security                                                                                                                              | `no-cache` answers still shared with current followers                                                                                                                                                                                                                                                                | `no-cache` and unparseable directives are leader-only as well as unstored (§6.1, D5)                                                                                                                                                                                                                                                                                             |
+| 66  | Copilot re-review 3, MEDIUM                                                                                                                                       | Current age omitted response delay                                                                                                                                                                                                                                                                                    | Full RFC 9111 §4.2.3 corrected age with request and response times (§6.1, SCL-CACHE-07)                                                                                                                                                                                                                                                                                          |
+| 67  | Copilot re-review 4, MEDIUM                                                                                                                                       | A late `flight_cap` bypass would send aligned bounds                                                                                                                                                                                                                                                                  | Provisional flight slot reserved before alignment; `flight_cap` decided before rendering (§6.5)                                                                                                                                                                                                                                                                                  |
+| 68  | Copilot re-review 5, MEDIUM                                                                                                                                       | A panicking leader strands its flight and quota                                                                                                                                                                                                                                                                       | Completion, removal and slot release in a `defer`; panic is leader-local and re-raised to `safeQuery` (§6.6)                                                                                                                                                                                                                                                                     |
