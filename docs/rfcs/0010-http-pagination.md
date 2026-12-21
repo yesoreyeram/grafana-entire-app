@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 8)                                                                                                                                                           |
+| Status         | Draft (revision 9)                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -168,6 +168,10 @@ checked at validation time like `frame.rows` (MAN-FR-21).
 Validation rules (both validators, same messages, fixtures in `pkg/manifest/testdata/validation.json`):
 
 - `pagination` only on queries of `kind: http`; never on `health`.
+- `offset` and `page` require an explicit `items` selector when `frame.rows` is nested (more than one
+  `[*]`, a filter or `..` recursive descent, e.g. `$.orders[*].lines[*]`): the default would count lines
+  instead of orders, skipping orders or ending early on a page of orders without lines. The default
+  (`frame.rows`) is allowed only for a single-collection path such as `$.items`, `$.items[*]` or `$`.
 - `link` only with `method: GET` (a `POST` next link would replay the body to an upstream-named URL).
 - `cursor` requires `${__page.cursor}` as the **whole** value of a query parameter or a whole JSON
   value in the body (`"c-${__page.cursor}"` is an error, since it would send `c-` on page 1); `offset` requires
@@ -641,3 +645,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 35  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997789886)) | Phase 1 strategies can be redirected but the stricter redirect policy was deferred to phase 2                                                                                                                                                         | `pagedRedirectPolicy` and its trap tests move to phase 1; only next-link following waits for phase 2 (§13, §14)                                                                                                     |
 | 36  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997789876)) | `/v1/..%3B/admin` passes the deny-list                                                                                                                                                                                                                | Step 4 is now an allow-list: only unreserved and safe sub-delims, percent escapes only for non-ASCII bytes and `%20`; `%3B` in any case refused; trap tests and fuzz seeds                                          |
 | 37  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997803829)) | Continuation tokens in a next link's path are not masked                                                                                                                                                                                              | The path suffix after the API base path of a next-link page is shown as `/<continuation>` in summaries, traces and logs; path-token test (HTTP-PAG-18)                                                              |
+| 38  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997803822)) | The default `items` counts nested rows (`$.orders[*].lines[*]` counts lines, not orders)                                                                                                                                                              | `offset`/`page` require an explicit `items` when `frame.rows` is nested; the default applies only to single-collection paths; validation fixtures and runtime tests without a total                                 |
