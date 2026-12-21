@@ -289,20 +289,11 @@ All components from `@grafana/ui`; sentence case.
 `publisher`, `automationAck`, `candidateHash`, `contentDigest`; phase 2 adds `approvalPolicy`,
 `policy-change` (`warn` when off), `restore-approved` and `publish-refused`.
 
-**Metrics** (phase 2, org namespace only): `entire_registry_publish_refusals_total{reason}`,
-`entire_registry_current_revisions_outside_rule{reason}`, `entire_registry_approval_policy{state}`,
-`entire_registry_evidence_check_last_success_timestamp_seconds`.
+**Metrics** belong to the enforcement follow-up (Appendix A); attribution adds none.
 
 **Tests.** Phase 1: contributor recording, sticky `"unknown"` (missing, empty, undecodable, legacy then
 another user's save, overflow under `off`), keyed hashes and absent email, "Written by" readable on
-every History row, no identity data in `jsonData` or responses. Phase 2: server-side inheritance bound to generation and hash, pasting old text, the authorship
-index (eviction, paste, edit; unknown provenance; key rotation and loss); the publish decision table (every refusal code, two users without email, re-created user with a long
-login, SA publisher with the flag off and on, automation draft without a user); restore of the recorded
-predecessor within and after 30 days, of a non-predecessor, of an automation revision, with a tampered
-approver; classification order including replay after a deletion tombstone and the first-enable
-snapshot after a later publish; policy changes interleaved with publishes on two backends (no revert,
-S1); provisioning can't turn the rule off; `store_required` before REG-FR-10; fuzz decoding of all new
-fields; OSS e2e with two users.
+every History row, no identity data in `jsonData` or responses. Enforcement tests (inheritance, the authorship index, the publish decision table, restore, classification, store interleavings) belong to the follow-up RFC (Appendix A).
 
 **Docs.** README: what phase 1 records and that it's attribution, not enforcement; how phase 2 enforces
 and that it needs the store upgrade; one person with two accounts defeats any two-person rule; whoever
