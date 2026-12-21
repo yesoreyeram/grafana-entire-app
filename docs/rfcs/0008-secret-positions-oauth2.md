@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 5)                                                                                                                                                                                                          |
+| Status         | Draft (revision 6)                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -289,8 +289,11 @@ normalised**: after percent-decoding once, any `.` or `..` segment, an empty seg
 backslash, an encoded separator (`%2f`, `%5c`, any case) or a double-encoded `%25` is **refused**, so
 `/tenant-a/%2e%2e/tenant-b/data` can never pass a prefix check that a gateway would later resolve
 elsewhere; percent-encodings of unreserved characters are decoded and hex is upper-cased, so each
-path has one spelling. The prefix check compares these canonical paths at a `/` boundary. The same
-renderer checks the envelope values, the first request and every redirect hop. It replaces the
+path has one spelling. The prefix check compares these canonical paths at a `/` boundary. The same renderer checks the envelope values, the first request and every redirect hop, in two
+modes: **bound values** (`tokenUrl`, `apiBase`) may carry no query or fragment; **actual API
+destinations** keep their query string (`requestURL` in `pkg/plugin/runtime.go` adds `request.query`
+before the request is built) and drop any fragment, and only their canonical origin and path are
+compared with `apiBase`. It replaces the
 raw `Host` comparison of `sameOrigin` (`redirect.go:46`) for binding checks; `resolveBaseUrl`
 (`src/shared/manifest.ts:148`) stays a display helper and is not used for the envelope.
 
@@ -552,6 +555,8 @@ values.
   refresh-ahead including lifetimes under 30 s, the 10 s minimum spacing, backoff timing, 401
   compare-and-delete and its 30 s limit, Save & test's 30 s limit, refresh during a slow query, `Dispose`
   during a fetch, a publish that changes the digest failing with `auth_changed` and no token request, then a new fetch after re-entry.
+- Query-bearing first requests and redirects within the API base pass; a query on a bound value is
+  refused.
 - Canonical paths: `%2e%2e`, `%2E.`, `..`, `.`, `//`, `%2f`, `%5C`, `\\` and `%252e` refused in shared
   Go/Jest fixtures and as redirect targets.
 - Envelope: mismatch of each bound value, a tenant change on the same host, a change of a field used
@@ -672,3 +677,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 31  | Codex (P2, [4996703481](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996703481)) | Throttling state lives in the instance, so changing an unrelated setting resets it and lets a datasource writer hammer the IdP                                                                                                               | Per-replica limiter record keyed by org and datasource UID outside the instance, bounded LRU, evicted records start in backoff; first health check after a change no longer bypasses it (§6.5, AUTH-FR-14)             |
 | 32  | Codex (P1, [4996703475](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996703475)) | Rendered `audience`/`resource` not bound (duplicate of row 29)                                                                                                                                                                               | Already fixed in d93d36b (row 29)                                                                                                                                                                                      |
 | 33  | Codex (P1, [4996719162](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996719162)) | A redirect to `/tenant-a/%2e%2e/tenant-b/data` keeps the bound prefix but a normalising gateway routes it to another tenant                                                                                                                  | Canonical path rules refuse decoded `.`/`..` and empty segments, backslashes, encoded separators and double encoding before the prefix check; shared fixtures and redirect regression cases (§6.3, §9, AUTH-SEC-07)    |
+| 34  | Codex (P2, [4996727349](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996727349)) | The canonical renderer forbids query strings, yet checks actual requests, which carry `request.query`                                                                                                                                        | Two modes: bound values allow no query or fragment; actual destinations keep their query and only origin and path are compared; query-bearing fixtures (§6.3, §9)                                                      |
