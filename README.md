@@ -84,7 +84,7 @@ The backend exports Prometheus metrics through Grafana at
 
 Labels are bounded by the registry: a query id is used only when the manifest declares it (else
 `unknown`), `status_class` is `2xx` to `5xx`, `error_source` is `none`, `downstream` or `plugin`,
-`rule` and `connector` are the fixed sets of the [host policy](docs/security/host-policy.md#monitoring-refusals-sec-fr-08),
+`rule` and `connector` are the fixed sets of the [host policy](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/host-policy.md#monitoring-refusals-sec-fr-08),
 and URLs, parameter values and connection ids are never labels. Draft runs from the Test tab are
 not counted.
 
