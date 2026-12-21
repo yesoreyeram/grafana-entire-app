@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 17)                                                                                                                                                                                            |
+| Status         | Draft (revision 18)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -203,11 +203,11 @@ Whether that kind fits the manifest **actually run** is checked later, in the pr
 site, and a mismatch is refused there (`credential_kind_changed`), so a temporary kind change that is
 reverted needs no settings reload:
 
-| Envelope                                    | Keys                                                                                                                                                      |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                        |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                          |
-| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy`** (the amendment of §6.9) |
+| Envelope                                    | Keys                                                                                                                                                                   |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                                     |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                       |
+| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy` and `setId`** (the amendments of §6.9) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
   fields such as a tenant are included. A base URL can't contain a secret (§6.2). **A base-URL query is
@@ -230,7 +230,8 @@ reverted needs no settings reload:
   together, which the editor enforces: entering any secret on a connection with other stored
   credentials asks for all of them in the same save and gives every envelope a new `setId`. RFC 0008's
   `oauth2Client` joins the same set when both exist. A regression test replaces only the tenant secret
-  and asserts the token is refused.
+  and asserts the token is refused; another covers an OAuth2 connection with a secret routing field
+  (matching set passes, replacing only that field is refused).
 - `sqlTarget`: the driver, the lower-case IDNA host and the port with the driver's default filled in
   (`defaultPorts`, `endpoint.go:38`). For a connection string (RFC 0002) it's the string's effective
   target (§6.9).
@@ -516,7 +517,7 @@ host and path changes for non-OAuth2 credentials (§6.9).
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
   digest of its auth block, other credentials bind their positions. Amendments RFC 0008 needs: classify
   host and path changes as breaking for every credential (§6.8); adopt the strict parser and write its
-  envelope in JCS (§6.1); bind `proxy` for OAuth2 too; and answer §7 R1 and §14 Q5 by reference to this
+  envelope in JCS (§6.1); bind `proxy` and `setId` for OAuth2 too; and answer §7 R1 and §14 Q5 by reference to this
   RFC. They're recorded here for the next run to post on #74.
 - **RFC 0001 (#61).** Its per-service binding in `jsonData` protects against **registry editors**
   (who lack `datasources:write`). Envelopes protect against **datasource writers** too. Per-service keys
@@ -861,3 +862,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 65  | Copilot round 4 ([4997224425](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997224425))                                                                                                                                                                                                 | `LoadPluginSettings` has no manifest, so the parser can't pick a schema from the manifest kind                                                                                             | Schema chosen from the envelope (`apiBase` xor `sqlTarget`); kind compatibility checked against the manifest run, in the preflight and at the send site (`credential_kind_changed`) (§6.1)    |
 | 66  | Copilot re-review of revision 15                                                                                                                                                                                                                                                                                 | No regression test for the no-reload kind revert; `credential_kind_changed` missing from the reason list and the metric                                                                    | Test added (§9); reason added to §6.9's vocabulary and `entire_secret_refused_total`                                                                                                          |
 | 67  | Copilot round 5 ([4997269826](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997269826), security)                                                                                                                                                                                       | A secret field can route (tenant key in a header); replacing only it redirects a retained token, since `configDigest` excludes secrets                                                     | `setId` shared by every envelope of one credential set; every credential a request uses must match; replacing one means re-entering all; regression test (§6.1)                               |
+| 68  | Codex (P2)                                                                                                                                                                                                                                                                                                       | `oauth2Client` joins the credential set but its exact key set lacks `setId`                                                                                                                | `setId` added to the OAuth2 key set and RFC 0008 amendments; OAuth2 plus routing-secret test (§6.1, §6.9)                                                                                     |
