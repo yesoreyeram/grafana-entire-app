@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 9)                                                                                                                                                                                             |
+| Status         | Draft (revision 10)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -329,11 +329,15 @@ used set behave as today.
 **Save & test preflight** (AUTH-BIND-01). `CheckHealth` returns success without any request when the
 manifest declares no health request (`pkg/plugin/datasource.go:310-314`), and a health request can omit
 `secret` fields queries use. Before any health result or network call, Save & test therefore runs a
-**binding preflight**: the active auth type's credential and every `secret` field the manifest uses
-anywhere (`secretPositions` non-empty) must have a valid envelope whose `apiBase`, `configDigest`,
-transport and positions match the current settings and manifest; otherwise Save & test fails with the
-value-free reason. Tests cover a manifest without a health request and a health request that doesn't use
-a moved secret field.
+**binding preflight**, which separates absent from stored credentials: every **stored** `bound.*`
+envelope (the active auth type's credential and any `secret` field) must parse and match the current
+`apiBase`, `configDigest`, transport and positions; a **missing** envelope fails only for the active auth
+type's credential, a `required` secret field, or a field the health request uses. An optional secret
+field that was never set stays allowed, as `checkRequiredFields` allows it today
+(`pkg/plugin/required.go`); a query that later needs it fails then with `credential_unbound`. Otherwise
+Save & test fails with the value-free reason. Tests cover a manifest without a health request, a health
+request that doesn't use a moved secret field, and an unset optional secret used only by another query
+(passes).
 
 **Drafts** (SEC-FR-09, AUTH-BIND-06). Draft runs get no exemption: a draft whose base URL, API key
 position or secret-field positions differ from what a credential was entered for is refused with the
@@ -785,3 +789,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 48  | Copilot (PR summary of round 1, item 10)                                                                           | R3 needs an explicit owner decision, as in RFC 0008                                                                                                                                        | Recorded as §14 Q12 with the draft's position; items 1–9 of the summary are rows 29–46                                                                                                        |
 | 49  | Codex (P2)                                                                                                         | A static base-URL query change (`?tenant=a` → `?tenant=b`) stops connections but wasn't breaking                                                                                           | `Compare` and `compareManifests` compare the canonical base-URL query too; shared fixture (§6.8)                                                                                              |
 | 50  | Codex (P2)                                                                                                         | SQL checks compared only target and transport, not `configDigest`, though SQL templates read non-secret fields                                                                             | Every used SQL credential's `configDigest` (and `proxy`) checked before execution, reused pools included; negative test (§6.5, §9)                                                            |
+| 51  | Codex (P2)                                                                                                         | The preflight required envelopes for optional secret fields never set                                                                                                                      | Stored envelopes always checked; missing ones fail only for the active auth credential, required fields or fields the health request uses; test for an unset optional secret (§6.4)           |
