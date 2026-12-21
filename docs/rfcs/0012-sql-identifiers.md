@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 13)                                                                                                                                                                                                                                                                            |
+| Status         | Draft (revision 14)                                                                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                                     |
 | Area           | sql, manifest, security, ui                                                                                                                                                                                                                                                                    |
@@ -285,6 +285,24 @@ DELETED.x` can't treat a column value as a target, even where the database user 
   `t.${col}` could call a function). Authors who need to qualify select from a subquery that names the
   columns. A column reference is also refused as the operand of `IN`, `NOT IN`, `GLOBAL IN` and
   `GLOBAL NOT IN` (revision 12: ClickHouse reads a bare identifier there as a table).
+- **Column neighbourhoods are an allow-list** (revision 14). Review rounds kept finding keyword
+  positions where a bare name stops being a column (`IN x`, `NEXT VALUE FOR x` on SQL Server, which
+  consumes sequence values outside the rolled-back transaction, field notation, `TABLE x`). Instead of
+  listing such positions, a column reference is accepted **only** when both neighbours, the previous
+  and next significant tokens at the same depth, form one of these pairs:
+  - **select item:** previous `SELECT`, `DISTINCT` or a `,` of the select list; next `,`, `AS`
+    followed by an alias, `FROM`, or the end of the select list;
+  - **grouping or ordering item:** previous `BY` (of `GROUP BY`/`ORDER BY`) or a `,` of that list; next
+    `,`, `ASC`, `DESC`, `NULLS`, a clause keyword (`HAVING`, `ORDER`, `LIMIT`, `OFFSET`, `WINDOW`,
+    `QUALIFY`), a set operator, `)` closing the enclosing subquery, or the end;
+  - **comparison operand** in `WHERE`/`HAVING`/`QUALIFY`: one side is a comparison operator (`=`, `<>`,
+    `!=`, `<`, `>`, `<=`, `>=`) and the other is `WHERE`, `HAVING`, `QUALIFY`, `AND`, `OR`, `NOT`, a `(`
+    whose context is `expression`, a matching `)`, a clause keyword, or the end; `IS [NOT] NULL` after
+    it is allowed.
+
+  Everything else, including function arguments, `IN`/`BETWEEN`/`LIKE` operands, `CASE` branches,
+  arithmetic and any vendor keyword before or after, is refused with `identifier_position`. The
+  enumerated refusals above stay as named regression cases.
 
 The rule runs at publish (SQL-FR-11's compile step, built here for identifier references if SQL-FR-11
 hasn't landed) and again at every run, from the same code. Regression fixtures include
@@ -770,3 +788,4 @@ Decided in this draft, stricter option on security (the owner may revisit):
 | 85  | Copilot (P2, [4999060212](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999060212))                                                     | Bucket with burst allows 24 reads a minute                                                                                                                                                                                                                           | Rolling 60 s ceiling of 20 reads (§6.5, SQL-IDN-05)                                                                                                                                                                                                                                                                                                                   |
 | 86  | Copilot ([PR comment](https://github.com/yesoreyeram/grafana-entire-app/pull/82#issuecomment-7907348621), P2)                                                    | Per-destination negative cache ignores the database user's visibility                                                                                                                                                                                                | Negative cache and per-key throttle keyed by destination plus database user; budget stays per destination; two-connection test (§6.5)                                                                                                                                                                                                                                 |
 | 87  | Copilot ([PR comment](https://github.com/yesoreyeram/grafana-entire-app/pull/82#issuecomment-7907348621), P1)                                                    | Removing `NO_BACKSLASH_ESCAPES` changes `'a\\tb'` in existing templates                                                                                                                                                                                              | MySQL templates may not contain a backslash in a `'…'` literal (`mysql_backslash_literal`), refused at publish and run time; tests against both modes (§6.2, SQL-IDN-13)                                                                                                                                                                                              |
+| 88  | Codex (P2, [4999113015](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999113015), security)                                             | `NEXT VALUE FOR ${col}` on SQL Server reads a sequence and consumes values outside the rolled-back transaction                                                                                                                                                       | Column references are now accepted only in an allow-list of neighbour pairs (select item, grouping/ordering item, comparison operand); everything else is refused, `NEXT VALUE FOR` included; fixtures (§6.3)                                                                                                                                                         |
