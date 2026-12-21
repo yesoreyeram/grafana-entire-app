@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 8)                                                                                                                                                                          |
+| Status         | Draft (revision 9)                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -147,6 +147,15 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   can't regress (rows 44, 59, 62).
 - **S4. Entry generation.** Each entry has an immutable generation (the resource UID); a deleted and
   recreated name is a new generation, and approval history is keyed by it (row 66).
+- **S6. Publication fenced against policy changes.** A publish, restore or delete commits only if the
+  policy version it evaluated is still current: the store either commits the entry and checks the
+  policy version in one transaction, or every policy change and every entry write go through one
+  serialization point (for example, the policy version is part of each entry write's precondition,
+  and enabling the rule or turning `serviceAccountApprovers` off bumps it). Otherwise a self-publish
+  evaluated under `off` on one server could commit after another server enabled the rule, with neither
+  resource's own precondition failing (write skew; row 81). A two-backend test interleaves an enable
+  with a self-publish and asserts the publish fails with a conflict and is re-evaluated under
+  `required`.
 - **S5. Readable classification.** An authorized read route returns, per manifest, the backend-computed
   classification of the current revision (§6.7), so the UI never classifies from documents a user could
   have written (row 74).
@@ -305,7 +314,7 @@ policy gauge reports the enforced state: `off` or `required` (row 75).
 - **RFC 0005 (#71).** Phase 1 recording starts after RFC 0005 phase 1 so contributor data is
   confidential; its migration and conflict paths must carry `contributors` or leave them absent (read as
   `"unknown"`).
-- **REG-FR-10 store RFC.** Must meet S1–S5; this RFC's phase 2 is blocked until it does.
+- **REG-FR-10 store RFC.** Must meet S1–S6; this RFC's phase 2 is blocked until it does.
 
 ## 7. Security considerations
 
@@ -329,7 +338,7 @@ service accounts and whoever controls their input, viewers, administrators with 
 | T11 | Cross-replica lost updates                                                                | Conditional writes on the CAS store (S1); no enforcement before it (G5)                                                                                    | APR-SEC-02            |
 | T12 | Storage growth                                                                            | ≤ 16 contributors; compact history evidence; budget test on the CAS store                                                                                  | APR-NFR-01            |
 | T13 | Contributor cap as lockout                                                                | Discard always allowed; any non-contributor can publish                                                                                                    | APR-FR-02             |
-| T14 | Enforcement claimed on a store that can't enforce                                         | `required` refused with `store_required` until REG-FR-10 meets S1–S5; phase-1 evidence on settings labelled attribution only and never used for a decision | APR-FR-01             |
+| T14 | Enforcement claimed on a store that can't enforce                                         | `required` refused with `store_required` until REG-FR-10 meets S1–S6; phase-1 evidence on settings labelled attribution only and never used for a decision | APR-FR-01             |
 
 ## 8. UX
 
@@ -386,7 +395,7 @@ controls automation input is an author; break-glass procedure.
    further interleaving — stale whole-settings saves, unverifiable secure-value freshness in a request
    context, replays, regressions — because the store has no conditional write and every field is
    writable by settings administrators. **Rejected**: a security control with a growing list of known
-   bypasses is worse than an honest "not yet". Its design work carries into S1–S5.
+   bypasses is worse than an honest "not yet". Its design work carries into S1–S6.
 
 ## 11. Pros and cons
 
@@ -402,7 +411,7 @@ accounts defeats it; legacy drafts must be recreated under the rule.
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 0     | Extend RFC 0004's spike: does `sub` carry the immutable user and service-account UID and survive a login rename?                                          | Result recorded. **Gate:** if not, the RFC is revised.                                                                                           |
 | 1     | After RFC 0004 phase 1 and RFC 0005 phase 1: contributors on drafts, `draft-from-revision`, revision attribution evidence, audit fields, History columns. | APR-FR-02, APR-FR-06 (attribution), APR-SEC-01, APR-SEC-03, APR-NFR-01 (settings store) done; phase-1 tests green; README says attribution only. |
-| 2     | After the REG-FR-10 store meets S1–S5: policy resource and route, enforcement of publish, restore and samples, classification, metrics, UI.               | All remaining APR rows done; phase-2 tests and OSS e2e green on the Grafana matrix.                                                              |
+| 2     | After the REG-FR-10 store meets S1–S6: policy resource and route, enforcement of publish, restore and samples, classification, metrics, UI.               | All remaining APR rows done; phase-2 tests and OSS e2e green on the Grafana matrix.                                                              |
 | 3     | With RFC 0004 phase 4: Enterprise e2e with separate author and publisher roles.                                                                           | An `Editor` with Manifest author can't publish own draft; a Manifest publisher can.                                                              |
 
 No feature flag: the rule is the switch and defaults to `off`.
@@ -411,7 +420,7 @@ No feature flag: the rule is the switch and defaults to `off`.
 
 - RFC 0004 (#69) phase 1 — hard dependency for phase 1.
 - RFC 0005 (#71) phase 1 — hard dependency for phase 1.
-- REG-FR-10 compare-and-swap store meeting S1–S5 — hard dependency for phase 2; its RFC is the `RFC
+- REG-FR-10 compare-and-swap store meeting S1–S6 — hard dependency for phase 2; its RFC is the `RFC
 backlog` item "App Platform registry store" (#70).
 
 ## 14. Open questions and decisions
@@ -444,4 +453,5 @@ backlog` item "App Platform registry store" (#70).
 | 77 | Copilot (4996415129) | Provisioning honoured `off`. | Fixed in revision 6 (row 48); revision 8 keeps tighten-only under the store's provisioning contract (§6.1). |
 | 78 | Copilot (4996415372) | The success query watched only `unapproved`. | Matches `unapproved`, `evidence_mismatch` and `stale_replay` (§3). |
 | 79 | Copilot (4996415508) | APR-FR-06 still used a numeric baseline boundary. | Exact revision, manifest hash and generation match (approvals.md). |
-| 80 | Claude (decision) | Seven review rounds (rows 25–79) kept finding interleavings in enforcement on the plugin-settings store, which has no conditional write and whose every field settings administrators can write. | **Re-scoped** in revision 8: attribution ships in phase 1; enforcement only on the REG-FR-10 store meeting S1–S5; `required` refused with `store_required` until then (§1, §6.1, alternative 7, Q7). |
+| 80 | Claude (decision) | Seven review rounds (rows 25–79) kept finding interleavings in enforcement on the plugin-settings store, which has no conditional write and whose every field settings administrators can write. | **Re-scoped** in revision 8: attribution ships in phase 1; enforcement only on the REG-FR-10 store meeting S1–S6; `required` refused with `store_required` until then (§1, §6.1, alternative 7, Q7). |
+| 81 | Codex (4996438789) | Security: per-resource conditional writes still let a publish evaluated under an obsolete policy commit after another server enabled the rule (write skew). | New store requirement S6: the publish commit validates the policy version atomically (transaction or single serialization point); two-backend interleaving test (§6.1). |
