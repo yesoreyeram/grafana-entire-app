@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 4)                                                                                                                                                                                                                                        |
+| Status         | Draft (revision 5)                                                                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -214,8 +214,15 @@ The key is HMAC-SHA256, under the same never-persisted per-process key as the se
   arguments.
 
 So the time range, interval and every template input are in the key exactly when, and only as, they
-change what is sent; inputs a template doesn't read drop out. Pipelines (RFC 0001) key on their first
-step's rendered request plus the floor; paginated queries (RFC 0010) on the first page's request.
+change what is sent; inputs a template doesn't read drop out. **Multi-request queries** (RFC 0001
+pipelines, RFC 0010 pagination) can't be keyed on their first request: a later step or page may use a
+caller input the first one doesn't (a tenant, a resource ID, the time range), so two callers with the
+same first request can get different answers. Their key is the floor plus **every external input the
+query can read**: the first rendered request, the canonical validated params (all of them, sorted, as
+the runtime types them), the time range, interval and alignment. Inputs from upstream responses (next
+links, cursors, step outputs) are functions of these plus the upstream. Until RFC 0001 and RFC 0010 are
+accepted, their queries bypass the cache (`multi_request`), and each of those RFCs must state its key
+inputs before its queries become eligible.
 
 The key, the digest, params and rendered requests are **never logged**: only a 12-hex-character prefix of
 the key at `debug`, for correlating lines.
@@ -340,15 +347,15 @@ func renderedKey(floor keyFloor, rendered any) Key // *http.Request or sqltempla
 
 ### 6.8 Interaction with other RFCs
 
-| RFC        | Interaction                                                                                                                                                                                              |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0001 (#61) | Only a pipeline's final result is cached, keyed on its first step's rendered request plus the floor. Eligible only if every service's auth is on the allow-list.                                         |
-| 0003 (#66) | Variable queries run through `QueryData` and are cached like any query; they rarely use the time range, so they hit well.                                                                                |
-| 0008 (#74) | `oauth2` client credentials join the allow-list (one token per connection, not per user); the token cache stays RFC 0008's.                                                                              |
-| 0009 (#78) | Binding envelopes live in `secureJsonData`, so they're in the settings digest; a binding refusal is an error and isn't stored.                                                                           |
-| 0010 (#79) | Only a complete paginated result is stored (truncation and page-limit notices are warnings).                                                                                                             |
-| 0011 (#80) | Hits and followers take no governor capacity; leaders take it as any call. Refusals and open-breaker answers are errors: shared with current followers, never stored. `FromAlert` bound per §6.4 item 3. |
-| 0012 (#82) | Schema browser resources aren't cached; identifier params are in the rendered SQL like any value.                                                                                                        |
+| RFC        | Interaction                                                                                                                                                                                                                                                                                          |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0001 (#61) | Only a pipeline's final result is cached, keyed on the floor plus every external input (§6.3, multi-request queries); bypassed (`multi_request`) until RFC 0001 is accepted and names its key inputs. Eligible only if every service's auth is on the allow-list and no step is caller-credentialed. |
+| 0003 (#66) | Variable queries run through `QueryData` and are cached like any query; they rarely use the time range, so they hit well.                                                                                                                                                                            |
+| 0008 (#74) | `oauth2` client credentials join the allow-list (one token per connection, not per user); the token cache stays RFC 0008's.                                                                                                                                                                          |
+| 0009 (#78) | Binding envelopes live in `secureJsonData`, so they're in the settings digest; a binding refusal is an error and isn't stored.                                                                                                                                                                       |
+| 0010 (#79) | Only a complete paginated result is stored (truncation and page-limit notices are warnings).                                                                                                                                                                                                         |
+| 0011 (#80) | Hits and followers take no governor capacity; leaders take it as any call. Refusals and open-breaker answers are errors: shared with current followers, never stored. `FromAlert` bound per §6.4 item 3.                                                                                             |
+| 0012 (#82) | Schema browser resources aren't cached; identifier params are in the rendered SQL like any value.                                                                                                                                                                                                    |
 
 ## 7. Security considerations
 
@@ -379,6 +386,7 @@ the same bytes from the upstream; the threats are about serving something **othe
 | T16 | Access revoked or narrowed **at the upstream** (Grafana settings unchanged) keeps serving for up to the TTL.                                                                 | Accepted within the TTL (≤ admin cap, default 5 min); documented in the README and the editor copy.                                                                                                                                                                 | SCL-CACHE-13               |
 | T17 | A disposed instance's in-flight miss stores after its purge.                                                                                                                 | Purge marker refuses later `Put`s for that `ConnID`.                                                                                                                                                                                                                | SCL-CACHE-11               |
 | T18 | A credential rendered from a query param (`Authorization: Bearer ${token}` with `authType: none`) is masked out of the key, so callers with different tokens share an entry. | Key includes every rendered byte unmasked (HMAC, in memory only); queries whose credential positions reference a param aren't cached.                                                                                                                               | SCL-CACHE-03, SCL-CACHE-04 |
+| T19 | A pipeline or paginated query keyed on its first request only: a later step or page uses a caller input the first doesn't, so callers share a wrong answer.                  | Multi-request keys include every external input (all params, time range, interval, alignment); bypassed until RFC 0001/0010 name their key inputs.                                                                                                                  | SCL-CACHE-03               |
 
 Nothing here weakens an existing control: every request that reaches the upstream goes through the same
 path as today (validation, host policy at dial time, redaction, governor).
@@ -417,7 +425,7 @@ path as today (validation, host policy at dial time, redaction, governor).
   thing, as are `entire_registry_cache_*_total`):
   - `entire_query_cache_lookups_total{result}`: `hit`, `miss`, `coalesced`, `bypass`;
   - `entire_query_cache_bypass_total{reason}`: `draft`, `inspect`, `alert`, `user_scoped`,
-    `not_allowlisted_auth`, `caller_credential`, `no_ttl`, `connection_off`; `sum(bypass_total) == lookups_total{result="bypass"}`;
+    `not_allowlisted_auth`, `caller_credential`, `multi_request`, `no_ttl`, `connection_off`; `sum(bypass_total) == lookups_total{result="bypass"}`;
   - `entire_query_cache_stores_total{outcome}`: `stored`, `too_large`, `not_cacheable`, `no_store`,
     `share`, `purged`;
   - `entire_query_cache_evictions_total{cause}`: `lru`, `org_share`, `connection_share`, `fair_share`, `expired`,
@@ -556,3 +564,5 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 33  | observability-architect                                                                                                  | 4, 5: log field names; draft bypass labels                                                                                                                                                                                                                                                                            | `cache`, `cacheAgeMs`; drafts carry no manifest label (§9)                                                                                                                                                                                                  |
 | 34  | rfc-consistency-reviewer                                                                                                 | 14 consistency items: `cache.ttl` schema needed in phase 1; `align` phase; frame stats phase; key-prefix logging; revocation copy; UI paths and `Limits` label; row 3 wording; `fair_share` eviction cause; followers in duration rule; `fromOriginalCall`; host-policy citation; SCL-FR-04 pointer; G4 vs global LRU | All fixed (revision 3): §13, §8, §9, T4, G4, SCL-CACHE-09/10/12/13, SCL-FR-04                                                                                                                                                                               |
 | 35  | Codex ([#84 r4999239297](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999239297)), P1 security | Masking credential slots in the key lets callers with different param-rendered `Authorization` tokens share an entry (`request_rules.go` allows `Authorization`; `credentialsOf` always masks it)                                                                                                                     | Confirmed. Key is now an HMAC over the unmasked rendered request (§6.3); new eligibility rule 6 bypasses queries whose credential positions reference a caller param (`caller_credential`); T18; SCL-CACHE-03/04 and the bypass metric updated (revision 4) |
+| 36  | Codex ([#84 r4999244271](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999244271)), P1 security | Same as row 35 (masked credential slots; also the API-key slot masked whatever the auth type)                                                                                                                                                                                                                         | Already fixed in 6c85f76: nothing is masked, caller-credentialed queries bypass                                                                                                                                                                             |
+| 37  | Codex ([#84 r4999244276](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999244276)), P1 security | A pipeline keyed on its first step's request returns one caller's result to another whose later steps differ                                                                                                                                                                                                          | Confirmed. Multi-request queries key on every external input; bypass (`multi_request`) until RFC 0001/0010 are accepted and state their key inputs; T19; §6.8 (revision 5)                                                                                  |
