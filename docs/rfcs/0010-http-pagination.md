@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                          |
+| Status         | Draft (revision 15)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -160,6 +160,7 @@ checked at validation time like `frame.rows` (MAN-FR-21).
 | `next`       | `cursor`, `link` (body) | JSONPath      | (required)             | Where the next cursor or next URL is in the response body. Missing, `null` or empty means `end`; a non-scalar or several matches is an **error**.                                                                     |
 | `start`      | `offset`, `page`        | integer       | 0 / 1                  | First offset or page number, 0 to 1 000 000.                                                                                                                                                                          |
 | `items`      | `offset`, `page`        | JSONPath      | `frame.rows`           | Raw items of a page, counted for the short-page rule before any frame flattening (§6.3).                                                                                                                              |
+| `firstPage`  | `page`                  | integer       | 1                      | The API's page numbering base, 0 or 1; `totalPages` is a count of pages starting there. `start` defaults to it and may not be lower.                                                                                  |
 | `totalPages` | `page`                  | JSONPath      | none                   | Optional stop: total number of pages in the response.                                                                                                                                                                 |
 | `total`      | `offset`                | JSONPath      | none                   | Optional stop: total number of items in the response.                                                                                                                                                                 |
 | `source`     | `link`                  | enum          | `header`               | `header` reads the `Link` header (RFC 8288, `rel="next"`, first match); `body` reads `next`.                                                                                                                          |
@@ -282,8 +283,8 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   or repeat items.
 - **Totals that disagree.** When `total` or `totalPages` is declared and the loop ends with fewer items
   or pages than it said **counted from the requested start** (expected items = `max(0, total - start)`
-  for `offset`; expected pages = `max(0, totalPages - start + 1)` for `page`, page numbers being
-  1-based when `start` is omitted), and not by `max_pages`, the query fails: the API capped `per_page` below
+  for `offset`; expected pages = `max(0, totalPages - (start - firstPage))` for `page`, where `firstPage` (0 or 1,
+  default 1) is the API's numbering base and `start` defaults to `firstPage`), and not by `max_pages`, the query fails: the API capped `per_page` below
   `size` or changed underneath, and the result is partial.
 - **Call budgets beyond one query.** `maxPages` bounds one query, but one `QueryData` request can carry
   many refs and many requests can run at once. Phase 1 therefore adds, per replica: a **per-request
@@ -457,6 +458,7 @@ type Pagination struct {
     Next       string `json:"next,omitempty"`
     Items      string `json:"items,omitempty"`
     Start      *int   `json:"start,omitempty"`
+    FirstPage  *int   `json:"firstPage,omitempty"`
     Total      string `json:"total,omitempty"`
     TotalPages string `json:"totalPages,omitempty"`
     Source     string `json:"source,omitempty"`
@@ -731,3 +733,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 56  | Copilot r2 (comment 7904331958 #1)                                                                              | Redirect hops not bound to the continuation scope (check 5a)                                                                                                                                                                                          | Redirect rule and `pagedRedirectPolicy` now enforce check 5a on every hop, credential-independent; T13, HTTP-PAG-06/20                                                                                              |
 | 57  | Copilot r2 (#2)                                                                                                 | Budgets count pages, not outbound attempts                                                                                                                                                                                                            | Already reserved per attempt since revision 11 (row 47); now stated for the per-request budget too, with a test exhausting budgets through redirects                                                                |
 | 58  | Copilot r2 (#3)                                                                                                 | Totals with a nonzero start                                                                                                                                                                                                                           | Already relative to `start` since revision 11 (row 46), including `start >= total` (expected 0)                                                                                                                     |
+| 59  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997930439))          | `totalPages` arithmetic wrong for zero-based page numbers                                                                                                                                                                                             | New `firstPage` (0 or 1) separate from `start`; expected pages = `max(0, totalPages - (start - firstPage))`; zero-based fixture (`firstPage: 0`, `totalPages: 3`, `maxPages: 3` completes untruncated)              |
