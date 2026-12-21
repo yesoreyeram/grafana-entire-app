@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 13)                                                                                                                                                                                                                           |
+| Status         | Draft (revision 14)                                                                                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -226,10 +226,20 @@ entries)`, counting an arriving org, with **no minimum**, and no org may hold mo
   whose surplus is all in use could leave no eligible victim while every idle entry belongs to orgs at
   or below their share. The table therefore has an **overflow allowance** equal to the process in-use
   bound (1 280 entries): when no idle entry of an over-share org exists, the new entry is placed in the
-  overflow, and the next eviction that finds an idle over-share entry returns the table to its nominal
-  size. The table never holds more than 11 280 connection entries (memory bound stated with that
-  figure), an arriving org is always admitted, and no org at or below its share is evicted. Test: one
-  org holding 1 279 pinned entries, nineteen orgs at 459 idle entries each, and a 21st org arriving.
+  overflow. **Draining the overflow** (revision 14): while the table is above its nominal 10 000, every
+  insertion evicts one extra eligible entry (an idle entry of an over-share org) when one exists, and a
+  sweep every 10 s evicts eligible entries until the table is back at nominal size, so the overflow
+  drains as soon as the pinned surplus becomes idle. The nominal capacity is 10 000; the **hard cap** is
+  11 280 connection entries, the memory bound. An arriving org is always admitted and no org at or
+  below its share is evicted. Tests: one org holding 1 279 pinned entries, nineteen orgs at 459 idle
+  entries each, and a 21st org arriving; one org with 200 pinned entries and 100 orgs at 98 idle each,
+  and a 102nd arriving; and the table back at 10 000 within one sweep after the pins are released.
+- **Atomic admission** (revision 14). Creating an entry is one critical section under the table's
+  mutex: recompute the shares with the arriving org, choose the victim or an overflow slot, evict, and
+  insert. Lookups of existing entries don't take that mutex (a concurrent map, read-mostly), so only
+  creation is serialised, and creation is rare. Concurrent arrivals therefore can't all see the same
+  share or the same free slot. Test: 1 000 goroutines creating entries for 50 new orgs against a full
+  table never exceed 11 280 entries and never evict an org at or below its recomputed share (`-race`).
 - **Connection-table eviction, cheapest first.** When the connection table is full, the governor evicts
   an idle connection entry (no holders or waiters) from the **org holding the most entries above its
   share**, preferring an entry whose state equals a new entry's (nothing is lost), then the least
@@ -899,3 +909,6 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 89  | Codex (P2) and Copilot re-review of 6f78d84, item 1 (security)  | The 64-entry minimum share leaves no victim; arrival changes shares                                                                                                                                                                                             | Share `floor(capacity / orgs)` with the newcomer and no minimum; guarantees stated against the recomputed share; tests for 2 048 orgs and for ten orgs at 1 000 plus an eleventh (§6.1) (revision 12)                                                                                |
 | 90  | Copilot re-review of 6f78d84, item 2 (security)                 | Evicting a destination entry resets its aggregate bucket, so churn amplifies the upstream rate                                                                                                                                                                  | Destination entries evictable only once their bucket has recovered; otherwise admission to a new destination waits or fails with `budget=destination`; repeated-eviction test (§6.1) (revision 12)                                                                                   |
 | 91  | Copilot re-review of a7d629e (security)                         | An over-share org whose surplus is all pinned leaves no eligible victim, so a newcomer is denied                                                                                                                                                                | Overflow allowance equal to the process in-use bound (1 280); the table returns to nominal size at the next eligible eviction; regression test with 1 279 pinned entries (§6.1) (revision 13)                                                                                        |
+| 92  | Copilot re-review of 0eaab03, item 1                            | The overflow never drains (evict-then-insert keeps the size), and REL-GOV-09 still says 10 000                                                                                                                                                                  | Extra eviction per insertion and a 10 s sweep while above nominal; nominal 10 000, hard cap 11 280 in the RFC and REL-GOV-09 (§6.1) (revision 14)                                                                                                                                    |
+| 93  | Copilot re-review of 0eaab03, item 2 (security)                 | Admission isn't atomic; concurrent arrivals can exceed the cap or evict protected orgs                                                                                                                                                                          | One critical section per creation (shares, victim or overflow, eviction, insertion) under the table mutex; concurrent-arrival test (§6.1) (revision 14)                                                                                                                              |
+| 94  | Codex (P2), §6.1                                                | Pinned over-share org blocks admission (200 pinned, 100×98 idle)                                                                                                                                                                                                | Covered by row 91's overflow; this case added to the tests (revision 14)                                                                                                                                                                                                             |
