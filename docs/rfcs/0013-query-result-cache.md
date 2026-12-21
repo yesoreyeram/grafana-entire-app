@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                                                                                                        |
+| Status         | Draft (revision 7)                                                                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -150,15 +150,25 @@ both kind branches call, at the point where the request exists and before anythi
 
 ```go
 // in each branch, once the request is rendered:
-return d.cached(ctx, q, rec, cacheInputs{r, qt, qm, rendered}, func() backend.DataResponse {
-    // today's code from doJSON / sqlDB onwards, unchanged: send, build frames,
-    // redact (frameRedactor().apply), set meta, return the DataResponse
+return d.cached(ctx, q, rec, cacheInputs{r, qt, qm, origin, rendered}, func() (backend.DataResponse, runInfo) {
+    // today's code from doJSON / sqlDB onwards: send, build frames,
+    // redact (frameRedactor().apply), set meta; plus the runInfo below
 })
 ```
 
 `d.cached` checks eligibility (§6.4), computes the key (§6.3), looks up, coalesces misses (§6.6), runs
 the closure on a miss, and stores the closure's **final** `DataResponse` (redacted, meta attached) if it
-is storable. Everything before the call (query JSON, draft check, resolve, params with SEC-FR-11's
+is storable.
+
+The closure also returns a **`runInfo`** that never leaves the process: `share` (`shared`,
+`leaderOnly`), filled on the HTTP path from the upstream's `Cache-Control` (`no-store` or `private` →
+`leaderOnly`) **before** `doJSON`'s `upstreamResponse.header` is dropped (today the headers reach the
+frames only for inspect runs, `pkg/plugin/exchange.go`, `responseSummary.inspect`), and `leaderLocal`
+(the leader's own cancellation or deadline, §6.6). A closure that doesn't set `share` (a code path added
+later) yields `leaderOnly`, so a missing signal fails closed: not stored and not shared. SQL sets
+`shared`. Both the store decision and follower delivery read `runInfo`, never the frames.
+
+Everything before the call (query JSON, draft check, resolve, params with SEC-FR-11's
 refusals, required checks, rendering) runs on every request, hit or miss, so validation never depends on
 the cache.
 
@@ -356,7 +366,9 @@ func Load(getenv func(string) string) Config // clamps to hard caps, reports wha
 
 // pkg/plugin
 type queryCacheObserver interface{ /* lookups, bypasses, stores, evictions */ } // not the registry's cacheObserver
-func (d *Datasource) cached(ctx context.Context, q backend.DataQuery, rec *queryRecord, in cacheInputs, run func() backend.DataResponse) backend.DataResponse
+func (d *Datasource) cached(ctx context.Context, q backend.DataQuery, rec *queryRecord, in cacheInputs, run func() (backend.DataResponse, runInfo)) backend.DataResponse
+
+type runInfo struct{ Share shareMode; LeaderLocal bool } // zero Share = leaderOnly
 func renderedKey(floor keyFloor, rendered any) Key // *http.Request or sqltemplate.Statement
 ```
 
@@ -591,3 +603,4 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 41  | Copilot 5, MEDIUM security                                                                                               | Purge markers expire with the TTL, not with in-flight calls, and aren't bounded                                                                                                                                                                                                                                       | Generation tokens bounded by in-flight calls (§6.5, T17)                                                                                                                                                                                                    |
 | 42  | Copilot 6, MEDIUM security                                                                                               | `configure` has no org; `ConnID` org unspecified                                                                                                                                                                                                                                                                      | Org from each query's `PluginContext.OrgID`, `no_org` bypass, dispose purges by UID and digest (§6.3.1, T22)                                                                                                                                                |
 | 43  | Copilot 7, MEDIUM security                                                                                               | `FromAlert` reduced to `allowed` and never reaches the cache decision                                                                                                                                                                                                                                                 | `requestOrigin` carries it; caching refuses to enable without G2 evidence (§6.4 item 3, T23)                                                                                                                                                                |
+| 44  | Codex ([#84 r4999280679](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999280679)), P2          | The closure returns only a `DataResponse`, and the upstream headers are dropped outside inspect runs, so `no-store`/`private` can't be enforced                                                                                                                                                                       | Confirmed. The closure returns a process-internal `runInfo` (share mode set from `Cache-Control` before the headers are dropped, leader-local failure flag); an unset share mode means leader-only (§6.1, §6.7; revision 7)                                 |
