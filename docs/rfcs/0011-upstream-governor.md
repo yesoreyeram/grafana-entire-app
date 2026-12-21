@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 5)                                                                                                                                                                                                                            |
+| Status         | Draft (revision 6)                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -203,19 +203,28 @@ fresh budget; retries also need the destination's retry budget, which connection
 (§6.4). The per-connection breaker **resets** when the upstream-affecting hash changes, so an admin who
 fixes a URL or credential isn't locked out (U9); the destination breaker doesn't.
 
-**Registry bounds** (revision 5). At most 10 000 connection and 10 000 destination entries per process.
+**Registry bounds** (revision 6). At most 10 000 connection and 10 000 destination entries per process.
 Only entries that are **in use** (with holders or waiters) are pinned, and those are bounded by the
-process caps (256 in flight plus 1 024 waiters, far below the table size), so the table can never fill
-with entries that can't be evicted. Every other entry is evictable, least recently used first, from the
-org that holds the most entries; an org may always admit a new entry while it holds fewer than its fair
-share, `max(64, capacity / number of orgs holding entries)`. An entry with an open or half-open breaker
-that has been idle for one minute is **compacted** to a **tombstone** (key hash, breaker state, cool-down
-level and its end, 64 bytes) kept in a per-org LRU of at most 2 000 tombstones for one hour; a
-re-created entry for that key resumes the remembered state, so neither eviction nor compaction resets
-churn protection. One org filling the table therefore only evicts its own least recently used state;
-another org below its fair share always gets an entry. Only when the in-use entries alone exceed the
-table (impossible at the default caps) does creating an entry fail closed with 503 (plugin) "too many
-active connections on this server" and a metric.
+process caps (256 in flight plus 1 024 waiters, far below the table size). Eviction is **lossless**:
+
+- An idle entry whose state is **no more permissive than a new entry's** (breaker closed, bucket at or
+  above a new entry's quarter level, retry budgets at or above a new entry's zero) is simply deleted:
+  re-creating it can't grant anything the evicted entry didn't have.
+- Any other idle entry is **compacted** to a **tombstone** holding its full accounting (breaker state,
+  cool-down level and end, bucket level and timestamp, both retry budgets; 64 bytes). A re-created entry
+  resumes from the tombstone, with the bucket refilled for the elapsed time. A tombstone is deleted once
+  its state has recovered to a new entry's (the bucket refills to a quarter within 15 s; the breaker
+  closes after its cool-down, at most 5 min plus its probe), so tombstones are short-lived.
+- **Bounds and fairness.** Tombstones are bounded process-wide (20 000) and per org by the same fair
+  share as entries, `max(64, capacity / number of orgs holding entries or tombstones)`. Eviction takes
+  the least recently used entry from the org holding the most entries; an org below its fair share is
+  always admitted. An org over its fair share whose entries can only be compacted, with its tombstone
+  share full, can't create new entries (503, plugin, "too many active connections on this server", and a
+  metric): the org that generates the churn is the one refused, its existing protections are never
+  reset, and other orgs keep working.
+
+Neither eviction nor compaction ever resets a bucket, a retry budget or a breaker to a more permissive
+state.
 
 ### 6.2 Limits and who sets them
 
@@ -385,10 +394,11 @@ It is a small own implementation with an injected clock (~80 lines), because it 
   breaker.
 - **Retry budgets** (revision 4): a retry needs one token from the **connection** budget and one from
   the **destination** budget. Each first attempt deposits 0.1 token into both (cap 10 each). A new
-  connection entry starts with **no** tokens; a new destination entry starts with 2. Connection churn
-  can't refill the destination budget, so retries stay near 10 % of a destination's traffic however many
+  connection or destination entry starts with **no** tokens (revision 6: also destinations, so eviction
+  can never replenish them). Connection churn can't refill the destination budget, so retries stay near 10 % of a destination's traffic however many
   connections are created. With either budget empty, a failing attempt returns its own error. U4
-  therefore holds for a connection that has already served traffic (ten first attempts earn one retry).
+  therefore holds for a connection and destination that have already served traffic (ten first
+  attempts earn one retry).
 - The body of a response that will be retried is drained up to 64 KiB and closed before its permits
   are released.
 
@@ -396,20 +406,31 @@ It is a small own implementation with an injected clock (~80 lines), because it 
 lands), the host-policy dialer (dial-time SSRF check), the redirect policy and the response limit.
 Nothing from the failed response (no `Location`, no header) changes the retried request.
 
-**Every actual send is governed, transport replays included** (revision 5). Go's `http.Transport` may
-re-send a request inside one `RoundTrip`: any request whose body can be rewound when nothing was written
-to a reused connection, and a request it considers replayable (`GET`/`HEAD`, or carrying an
-`Idempotency-Key` header) when a reused connection closes before the first response byte, **after** the
-request was written. The governor sees each of these through `httptrace`: every `GotConn` after the
-first within one attempt is a **transport replay**. Each one is charged like a governed retry: one
-token from the connection and destination buckets and one from both retry budgets, taken without
-waiting; when any is missing the attempt's context is cancelled so the transport stops, and the attempt
-fails with the original error, not counted as a fault. Replays are counted in
-`entire_upstream_attempts_total{kind="transport_replay"}` and in `meta.custom.attempts`. A request the
-manifest hasn't declared idempotent (a `POST` without the opt-in, health requests included) is only ever
-replayed by the transport when nothing was written, which the trace confirms (no `WroteHeaders`). Tests
-cover a reused connection that fails after a complete write (a `GET` is replayed and charged; a `POST`
-health request is not replayed) and one that fails before any write.
+**Transport replays are made impossible where the policy forbids them** (revision 6, replacing revision
+5's cancel-at-`GotConn`, which can't stop a write already queued). Go's transports re-send a request
+inside one `RoundTrip` in these cases only:
+
+- HTTP/1, on a **reused** connection, when **nothing** was written: the upstream received no byte;
+- HTTP/2, on `REFUSED_STREAM` or a `GOAWAY` whose last stream ID is below the request's: the protocol
+  guarantees the upstream didn't process it (RFC 9113 §8.7);
+- HTTP/1, on a reused connection the server closed before the first response byte, **after** the
+  request was written, for requests Go considers replayable (`GET`, `HEAD`, `OPTIONS`, `TRACE`, or one
+  carrying an `Idempotency-Key` or `X-Idempotency-Key` header).
+
+Every case that carries a body needs `req.GetBody` to rewind it. The governor builds each attempt's
+request itself and sets `GetBody` to **nil** whenever the request's policy forbids a replay (a `POST`
+without the opt-in, every `POST` health request, with or without an idempotency header, and any request
+with a body when `maxRetries` is 0), so the transport **can't** re-send it and returns the error to the
+governor instead; the governor's own retries build a fresh request and don't need `GetBody`. What
+remains are bodiless `GET`/`HEAD` requests (idempotent by HTTP semantics and retry-eligible) and
+requests the upstream provably never processed. Those replays are observed through `httptrace` (each
+`GotConn` after the first in one attempt) and **charged after the fact**: one token from each bucket
+and each retry budget, which may go into debt (down to minus 10 % of capacity) so the next attempts pay
+for it; they count in `entire_upstream_attempts_total{kind="transport_replay"}` and
+`meta.custom.attempts`. Tests run against a trap server over HTTP/1 and HTTP/2 with empty budgets: a
+`POST` health request carrying `Idempotency-Key` and a non-opted `POST` query are never replayed after a
+complete write or a `REFUSED_STREAM`; a `GET` replay after an idle close is charged as debt and delays
+the next attempt; `maxRetries: 0` with a body is never replayed.
 
 ### 6.5 Circuit breaker (REL-FR-04)
 
@@ -553,7 +574,7 @@ server admins, a hostile or broken upstream, a network attacker.
 | T8  | A datasource writer or publisher raises limits above what the server admin allows.                                                                            | Effective limit is the minimum of admin cap, connection and manifest; caps only from the server environment; over-cap values refused on save and clamped at load.                                                                                                                                 | REL-GOV-02         |
 | T9  | A publisher sets tiny limits (or `maxRetries: 0`) to degrade every connection of a manifest.                                                                  | Floors (1 slot, 6 calls/min); changes listed in `Compare` and audited; the publisher can already break queries outright.                                                                                                                                                                          | REL-GOV-02, 13     |
 | T10 | A writer resets protection by saving settings or deleting and recreating a connection, or multiplies limits or retries with many connections to one upstream. | State outside the instance; new connection entries start with a quarter bucket and no retry tokens; destination limits, retry budget and breaker shared across connections; process caps.                                                                                                         | REL-GOV-09, 15     |
-| T11 | Filling the state registry (or pinning it with abandoned open breakers) evicts others' state or denies other orgs.                                            | Only in-use entries are pinned (bounded by the process caps); eviction from the org holding the most; a fair share per org always admitted; idle open breakers compacted to one-hour tombstones that restore their state.                                                                         | REL-GOV-09         |
+| T11 | Filling the state registry (or pinning it with abandoned open breakers) evicts others' state or denies other orgs.                                            | Only in-use entries pinned; eviction only of entries no more permissive than new ones, others compacted to tombstones with full accounting until recovered; tombstones bounded process-wide and per org; the org over its fair share is refused, nobody's state is reset.                         | REL-GOV-09         |
 | T12 | A viewer drives the upstream into errors to open the breaker and deny service, or one connection's bad credentials or quota pause other connections.          | `FromAlert` attempts never refused by breakers; SQL auth and statement errors don't count; destination breaker counts only destination-health faults (no 429, no 500); local deadline expirations and attempts started short of their timeout don't count (residual R2).                          | REL-GOV-07         |
 | T13 | A draft (other URL) succeeds as a probe and closes the published connection's breaker.                                                                        | Drafts never change breaker state; Check now probes with the published health request.                                                                                                                                                                                                            | REL-GOV-07         |
 | T14 | Errors or `limits-status` reveal hosts, paths, upstream header or body text, or other users' activity.                                                        | Static governor-owned messages (retries exhausted included); detailed errors only in `debug` logs and the editors' Test tab; `Retry-After` reduced to a number; status requires `datasources:read`, activity counts `datasources:write`, fail closed.                                             | REL-GOV-10         |
@@ -566,9 +587,9 @@ server admins, a hostile or broken upstream, a network attacker.
 **Residual risks.** R1: limits are per replica; N replicas allow N × the limit (documented, shown on the
 bundled dashboard). R2: a viewer who can make the upstream fail can pause interactive queries on that
 connection for a cool-down; alerts keep running. R3: an upstream that answers 200 with an error body is
-invisible to the breaker. R4: Go's transport re-sends requests it considers replayable (`GET`/`HEAD`, or carrying
-an `Idempotency-Key` header the manifest declared) on a broken reused connection before any byte is
-written; these aren't counted. R5: slots and queues are enforced from the first release, so a
+invisible to the breaker. R4: Go's transports may still re-send a bodiless `GET`/`HEAD` after an idle-connection close, or a
+request the upstream provably never processed; these are charged after the fact as debt, not admitted
+beforehand (§6.4). R5: slots and queues are enforced from the first release, so a
 connection that today runs more than 8 attempts at once (or queues more than 64) is limited on upgrade.
 
 ## 8. UX
@@ -593,7 +614,7 @@ connection that today runs more than 8 attempts at once (or queues more than 64)
 
 Labels per OBS-NFR-01 (`manifest` and bounded enums only):
 
-- `entire_upstream_attempts_total{manifest, kind="first|retry", outcome="ok|fault|client_error"}`
+- `entire_upstream_attempts_total{manifest, kind="first|retry|transport_replay", outcome="ok|fault|client_error"}`
 - `entire_upstream_refused_total{manifest, class="interactive|alert|draft", reason="concurrency|rate|destination|retry_after|retry_budget|breaker_open|registry_full|process", mode="enforce|observe"}`
 - `entire_upstream_inflight{manifest}` (gauge), `entire_upstream_queue_wait_seconds{manifest, class}` (histogram)
 - `entire_breaker_transitions_total{manifest, scope="connection|destination", to="open|half_open|closed"}` and `entire_breakers_open{manifest, scope}` (gauge)
@@ -772,3 +793,9 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 58  | Copilot re-review of b184ee5, P2                | REL-GOV-06 uses a 500 ms reserve, §6.3/§6.4 the minimum execution budget                                                                                                                                                                                        | REL-GOV-06 aligned on the minimum execution budget (revision 5)                                                                                                                                                                                 |
 | 59  | Copilot re-review of b184ee5, P2                | Shared refresh deadline differs from RFC 0008                                                                                                                                                                                                                   | Shared fetch keeps RFC 0008's own bounded deadline; each waiter its own; late alert joiner test (§6.1) (revision 5)                                                                                                                             |
 | 60  | Codex (P2), §6.5                                | Requiring the full timeout to remain hides stalled upstreams                                                                                                                                                                                                    | Timeouts count when the attempt ran at least the minimum execution budget; stalled-response test (§6.5) (revision 5)                                                                                                                            |
+| 61  | Copilot re-review of ce1311c, item 1 (security) | Cancelling at `GotConn` isn't a pre-send barrier                                                                                                                                                                                                                | Requests the policy forbids replaying get `GetBody` nil so the transport can't re-send them; remaining replays (bodiless GET/HEAD, provably unprocessed) charged as debt; HTTP/1 and HTTP/2 trap tests (§6.4) (revision 6)                      |
+| 62  | Copilot re-review of ce1311c, item 2 (security) | Eviction discards bucket and retry-budget state                                                                                                                                                                                                                 | Eviction only of entries no more permissive than new ones; others compacted to tombstones with full accounting until recovered; destinations start with no retry tokens (§6.1, §6.4) (revision 6)                                               |
+| 63  | Copilot re-review of ce1311c, item 3 (security) | HTTP/2 can replay POSTs; `maxRetries: 0` and health POST not enforced on replays                                                                                                                                                                                | Same `GetBody` rule covers HTTP/2 `REFUSED_STREAM`/`GOAWAY`; tests for non-opted and health `POST` and `maxRetries: 0` (§6.4) (revision 6)                                                                                                      |
+| 64  | Copilot re-review of ce1311c, item 4 (security) | Tombstones have no process-wide bound                                                                                                                                                                                                                           | 20 000 process-wide and a per-org fair share; the org over its share is refused, nobody's state is reset (§6.1) (revision 6)                                                                                                                    |
+| 65  | Copilot re-review of ce1311c, note              | §9 metric lacks `transport_replay`                                                                                                                                                                                                                              | Added to the `kind` label (revision 6)                                                                                                                                                                                                          |
+| 66  | Codex (P2), §6.4                                | A `POST` health request with `Idempotency-Key` could be replayed by the transport                                                                                                                                                                               | Covered by the `GetBody` rule and its trap test (revision 6)                                                                                                                                                                                    |
