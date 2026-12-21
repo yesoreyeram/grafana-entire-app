@@ -226,14 +226,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 		return userError(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
 	}
 	rec.knownQuery = true
-	params := map[string]any{}
-	for _, p := range qt.Params {
-		if p.Default != nil {
-			params[p.Key] = p.Default
-		}
-	}
-	for k, v := range qm.Params {
-		params[k] = v
+	params, err := queryParams(qt, qm.Params)
+	if err != nil {
+		return userError(backend.StatusBadRequest, err.Error())
 	}
 	if err := checkRequiredParams(qt, params); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())

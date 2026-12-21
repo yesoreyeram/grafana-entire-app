@@ -352,16 +352,30 @@ function checkInputList(where: string, inputs: ManifestInput[] | undefined, type
   return undefined;
 }
 
+/** Param keys may not start with these: they name connection fields and the built-in time range (SEC-FR-11). */
+const RESERVED_PARAM_PREFIXES = ['config.', '__'];
+
+/** Refuses reserved param keys; mirrors validateParamKeys in pkg/manifest/input_rules.go (SEC-FR-11). */
+function checkParamKeys(where: string, params: ManifestInput[] | undefined): string | undefined {
+  const reserved = (params ?? []).find((p) => RESERVED_PARAM_PREFIXES.some((prefix) => p.key?.startsWith(prefix)));
+  return reserved === undefined
+    ? undefined
+    : `${where}: key ${quote(reserved.key)} is reserved: param keys can't start with "config." or "__"`;
+}
+
+function checkQueryParams(q: Manifest['queries'][number]): string | undefined {
+  const where = `query ${quote(q.id)} params`;
+  return checkInputList(where, q.params, QUERY_PARAM_TYPES) ?? checkParamKeys(where, q.params);
+}
+
 /**
  * Checks connection fields and query params with the same rules as validateInputs in
- * pkg/manifest/input_rules.go (MAN-FR-03, MAN-FR-07).
+ * pkg/manifest/input_rules.go (MAN-FR-03, MAN-FR-07, SEC-FR-11).
  */
 export function validateInputs(manifest: Manifest): string | undefined {
   return (
     checkInputList('connection.fields', manifest.connection?.fields, CONNECTION_FIELD_TYPES) ??
-    manifest.queries
-      .map((q) => checkInputList(`query ${quote(q.id)} params`, q.params, QUERY_PARAM_TYPES))
-      .find(Boolean)
+    manifest.queries.map(checkQueryParams).find(Boolean)
   );
 }
 

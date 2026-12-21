@@ -69,6 +69,14 @@ describe('parseManifest', () => {
     ['{"queries":[]}', 'manifest has no queries: add at least one to queries'],
     ['{"queries":[{"id":"a"},{"id":"a"}]}', 'query id "a" is used twice'],
     [withQueries(201, () => ''), 'a manifest can have at most 200 queries, not 201'],
+    [
+      '{"queries":[{"id":"a","params":[{"key":"config.token"}]}]}',
+      'query "a" params: key "config.token" is reserved: param keys can\'t start with "config." or "__"',
+    ],
+    [
+      '{"queries":[{"id":"a","params":[{"key":"__from"}]}]}',
+      'query "a" params: key "__from" is reserved: param keys can\'t start with "config." or "__"',
+    ],
   ])('rejects %p', (text, error) => {
     expect(parseManifest(text).error).toBe(error);
   });

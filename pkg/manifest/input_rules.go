@@ -30,6 +30,17 @@ func (in *Input) TypeOrDefault() string {
 	return in.Type
 }
 
+// builtinPrefix marks the built-in references (${__from}, ${__to}, ...).
+const builtinPrefix = "__"
+
+// ReservedParamKey reports whether a query param key is reserved (SEC-FR-11):
+// "config." names a connection field and "__" the built-in time range, so a
+// param under such a key would shadow them. Manifests can't declare one and
+// the runtime refuses a query that sets one.
+func ReservedParamKey(key string) bool {
+	return strings.HasPrefix(key, configPrefix) || strings.HasPrefix(key, builtinPrefix)
+}
+
 // validateInputs checks the connection fields and every query's params.
 func (m *Manifest) validateInputs() error {
 	if err := validateInputList("connection.fields", m.Connection.Fields, connectionFieldTypes); err != nil {
@@ -37,8 +48,24 @@ func (m *Manifest) validateInputs() error {
 	}
 	for i := range m.Queries {
 		q := &m.Queries[i]
-		if err := validateInputList(fmt.Sprintf("query %s params", quote(q.ID)), q.Params, queryParamTypes); err != nil {
+		where := fmt.Sprintf("query %s params", quote(q.ID))
+		if err := validateInputList(where, q.Params, queryParamTypes); err != nil {
 			return err
+		}
+		if err := validateParamKeys(where, q.Params); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateParamKeys refuses param keys reserved for connection fields and
+// built-ins (SEC-FR-11).
+func validateParamKeys(where string, params []Input) error {
+	for i := range params {
+		if ReservedParamKey(params[i].Key) {
+			return fmt.Errorf("%s: key %s is reserved: param keys can't start with %s or %s",
+				where, quote(params[i].Key), quote(configPrefix), quote(builtinPrefix))
 		}
 	}
 	return nil

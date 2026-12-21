@@ -325,7 +325,10 @@ host policy like any URL, so a database on the Grafana host or a private network
 query's own params, `${config.key}` for declared connection fields, and `${__from}`, `${__to}`,
 `${__from:ms}`, `${__to:ms}`. `health` can use connection fields and the time range; a `template`
 base URL only connection fields; a `static` URL none. A sql query's statement may use the same
-references as an http query. Any other reference is a validation error.
+references as an http query. Any other reference is a validation error. Param keys can't start with
+`config.` or `__`: those name connection fields and the time range. A query request sets only the
+params its query declares: a param under a reserved key is refused, and any other undeclared param
+is ignored, so viewers can't change a connection field's value through a panel.
 
 **Request bodies:** `body` is a JSON template and is sent as `application/json`. A reference inside
 a JSON string is JSON-escaped (`{"q": "name:${name}"}`), and a reference used as a whole value is
