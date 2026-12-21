@@ -2378,6 +2378,68 @@
       "error": "query \"a\": request is only used by http manifests: write the statement in sql"
     },
     {
+      "name": "frame fields in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "frame": {
+              "fields": [
+                {
+                  "name": "n",
+                  "path": "$.n",
+                  "type": "number"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame is only used by http manifests: a sql query's fields come from its columns"
+    },
+    {
+      "name": "frame rows in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "frame": {
+              "rows": "$.items"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame is only used by http manifests: a sql query's fields come from its columns"
+    },
+    {
+      "name": "empty frame in a sql query counts as absent",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "frame": {
+              "fields": []
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "sql query without sql",
       "manifest": {
         "schemaVersion": 1,

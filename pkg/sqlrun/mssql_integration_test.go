@@ -121,17 +121,35 @@ func TestMSSQLQueryBindsParamsAndMacros(t *testing.T) {
 	}
 }
 
+// $__timeGroup buckets times on both sides of 2038, where one DATEADD of int
+// seconds since 1970 overflows, and keeps sub-day buckets inside the day
+// (SQL-FR-13).
 func TestMSSQLTimeGroup(t *testing.T) {
-	stmt := compileFor(t, sqltemplate.MSSQL,
-		`SELECT $__timeGroup(t, 5m) AS time FROM (SELECT CAST('2026-01-01T00:07:30' AS datetime2) AS t) AS s`,
-		nil, time.Time{}, time.Time{})
-	frame, err := openMSSQLTestDB(t, defaultLimits()).Query(context.Background(), stmt)
-	if err != nil {
-		t.Fatal(err)
+	db := openMSSQLTestDB(t, defaultLimits())
+	cases := map[string]struct {
+		column, interval string
+		want             time.Time
+	}{
+		"2026, five minutes":       {"CAST('2026-01-01T00:07:30' AS datetime2)", "5m", time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)},
+		"after 2038, one hour":     {"CAST('2040-06-15T13:45:10' AS datetime2)", "1h", time.Date(2040, 6, 15, 13, 0, 0, 0, time.UTC)},
+		"year 9000, one day":       {"CAST('9000-12-31T23:59:59' AS datetime2)", "1d", time.Date(9000, 12, 31, 0, 0, 0, 0, time.UTC)},
+		"datetime column, 10 s":    {"CAST('2100-03-01T00:00:17' AS datetime)", "10s", time.Date(2100, 3, 1, 0, 0, 10, 0, time.UTC)},
+		"week across a day border": {"CAST('2050-01-09T12:00:00' AS datetime2)", "1w", time.Date(2050, 1, 6, 0, 0, 0, 0, time.UTC)},
 	}
-	got, _ := frame.Fields[0].ConcreteAt(0)
-	if ts, ok := got.(time.Time); !ok || !ts.Equal(time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)) {
-		t.Errorf("time = %v, want 2026-01-01T00:05:00Z", got)
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stmt := compileFor(t, sqltemplate.MSSQL,
+				"SELECT $__timeGroup(t, "+tc.interval+") AS time FROM (SELECT "+tc.column+" AS t) AS s",
+				nil, time.Time{}, time.Time{})
+			frame, err := db.Query(context.Background(), stmt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := frame.Fields[0].ConcreteAt(0)
+			if ts, ok := got.(time.Time); !ok || !ts.Equal(tc.want) {
+				t.Errorf("time = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

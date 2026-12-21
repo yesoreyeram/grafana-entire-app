@@ -263,8 +263,9 @@ editor shows exactly what publishing would report:
 ```
 
 **SQL manifests** (`kind: sql`; PostgreSQL, MySQL/MariaDB, SQL Server/Azure SQL and ClickHouse) describe a database instead of an API. They
-declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
-`health` belong to http manifests and are refused, as are `driver`, `sql` and `format` in an http manifest.
+declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth`,
+`health` and a query's `frame` belong to http manifests and are refused (a sql query's fields come
+from its columns), as are `driver`, `sql` and `format` in an http manifest.
 
 ```jsonc
 {
@@ -327,7 +328,8 @@ refuses all changes) and is stopped at the timeout by closing the connection. A 
 the user is granted, so give such a user only `SELECT` grants and a `max_execution_time` constraint
 in its profile, or use a profile without `readonly`. `Decimal` columns become numbers, `Nullable`
 columns nullable fields, and types frames can't hold (`UUID`, `IPv4`, `Int128`, `Array`, `Map`) text. Result columns become
-frame fields typed from the database's column types. A query with `"format": "time_series"`
+frame fields typed from the database's column types. On SQL Server, `$__timeGroup` works for times after 2038 too
+and returns `datetime2`. A query with `"format": "time_series"`
 (SQL-FR-06) needs a time column and at least one numeric column: rows are sorted by the first time
 column, and text and boolean columns become labels, so a long result (`time, host, cpu`) turns into
 one `cpu` series per host, with null where a host has no row at a time. Without text columns the

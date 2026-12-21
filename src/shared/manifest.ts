@@ -757,11 +757,14 @@ function validateSqlParts(manifest: Manifest): string | undefined {
   return part ? `${part[0]} is only used by http manifests: remove it from this sql manifest` : undefined;
 }
 
-/** Every query of a sql manifest has a statement and no request, as validateSQLShape in pkg/manifest/kind_rules.go. */
+/** Every query of a sql manifest has a statement and no request or frame (SQL-FR-12), as validateSQLShape in pkg/manifest/kind_rules.go. */
 function validateSqlQueries(manifest: Manifest): string | undefined {
   for (const q of manifest.queries) {
     if (q.request !== undefined) {
       return `query ${quote(q.id)}: request is only used by http manifests: write the statement in sql`;
+    }
+    if (q.frame?.rows || (q.frame?.fields ?? []).length > 0) {
+      return `query ${quote(q.id)}: frame is only used by http manifests: a sql query's fields come from its columns`;
     }
     if (isBlank(q.sql)) {
       return `query ${quote(q.id)} needs sql: the statement it runs`;
