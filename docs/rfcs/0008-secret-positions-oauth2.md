@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                                                                         |
+| Status         | Draft (revision 15)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -223,7 +223,9 @@ secret that itself contains `%63` would otherwise surface only in a middle layer
 a `Location` over 8 KiB, or a URL that still changes after 3 decoding passes, is refused
 (`redirect_encoding_refused`) before any further work. The hop is refused (`secret_in_redirect`) if a
 secret appears **anywhere** in any layer (host, path, query names and values, fragment) except a same-origin
-query value of one of that secret's declared `query` placements; across origins, anywhere at all.
+query value of one of that secret's declared `query` placements, or, for the built-in API key with
+`auth.apiKey.in: query`, a same-origin value of that one query parameter (its implicit placement);
+across origins, anywhere at all.
 A `307`/`308` would replay the request body: when the body rendered a secret (`body` placement), a
 cross-origin `307`/`308` is refused before the body is resent. Negative tests cover `?key=%73ecret`, a
 same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), a secret containing
@@ -331,9 +333,11 @@ sends the secret to another tenant's backend on the same origin. The envelope th
   `secureJsonData` key that a datasource writer can replace without the secret; with an on-path or DNS
   position they could then impersonate the unchanged token host and API host. A different CA refuses
   with `ca_changed`. Grafana never returns a stored CA, so the editor can't compute the digest of a CA
-  saved earlier: when a connection with a configured CA and no binding (for example one switched from
-  Basic to OAuth2) gets its client secret, the editor **requires the CA to be re-entered or reset** in
-  the same save, and a UI test covers that conversion;
+  saved earlier, and the display copy `jsonData.oauth2Binding.caDigest` is writable by anyone with
+  datasource write, so it can't be trusted either. **Whenever** the editor creates an envelope while a
+  CA is stored, with or without an existing binding, it requires the CA to be re-entered or reset in
+  the same save and computes `caDigest` only from the PEM typed in that save. UI tests cover the
+  Basic→OAuth2 conversion and a tampered display copy;
 - `authDigest`: the auth digest of the `auth.oauth2` block **as rendered for this connection**, so a
   connection field used only in `params` (`"audience": "${config.audience}"`) is bound too: changing
   it changes the digest and refuses the token request until the secret is re-entered.
@@ -342,7 +346,9 @@ sends the secret to another tenant's backend on the same origin. The envelope th
 rendered block as JSON canonicalised by **RFC 8785 (JCS)** (sorted keys, ECMAScript number and string
 serialisation, so `&`, `<` and `>` are not escaped as Go's `encoding/json` does by default), with every
 optional field present at its default (`clientAuth: "header"`, `scopes: []`, `params: {}`), hashed with
-SHA-256 (`crypto/sha256`; `crypto.subtle.digest` in the browser) and written as `sha256:` plus lower-case
+SHA-256 (`crypto/sha256` in Go; in the browser a bundled, audited pure-JS implementation,
+`@noble/hashes/sha256`, not `crypto.subtle`, which only exists in secure contexts and would break
+Grafana served over plain HTTP) and written as `sha256:` plus lower-case
 hex. Shared vectors cover key order, escaping, non-ASCII and omitted defaults.
 
 **Canonical URLs.** One renderer, implemented in Go (`pkg/manifest`) and TypeScript (`src/shared`) with
@@ -822,3 +828,6 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 67  | Copilot ([4996930683](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996930683))                                                                                                 | Validators accept a GET body, so a body placement could be used on GET                                                                                                                                                                       | Body placements only in `POST` requests; refused in a `GET` body by validators and runtime (§6.1, AUTH-FR-10)                                                                                                                                         |
 | 68  | Copilot ([4996930707](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996930707))                                                                                                 | Collision rules incomplete: `Authorization` allowed unless `apiKey`; query placement can reuse the API-key query name                                                                                                                        | `Authorization`/`Proxy-Authorization` never allowed; API-key header and query names refused when `apiKey` is offered (§6.1, AUTH-FR-10)                                                                                                               |
 | 69  | Copilot ([4996930656](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996930656), [4996930721](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996930721)) | The binding was described as four values, omitting `caDigest`                                                                                                                                                                                | Five values everywhere (glossary, §6.3, AUTH-FR-13) with the CA-mismatch no-request case in AUTH-FR-13                                                                                                                                                |
+| 70  | Copilot (security, [4996972696](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996972696))                                                                                       | The editor could reuse a tampered `oauth2Binding.caDigest` display copy when the secret is re-entered                                                                                                                                        | CA re-entry or reset required whenever an envelope is created with a stored CA; digest only from the PEM typed in that save; tampered-display-copy UI test (§6.3, AUTH-UI-01)                                                                         |
+| 71  | Copilot ([4996972724](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996972724))                                                                                                 | A same-origin redirect keeping a built-in query API key would be refused                                                                                                                                                                     | The built-in query API key's parameter is its implicit placement for same-origin redirects; passing regression case (§6.1, AUTH-SEC-08)                                                                                                               |
+| 72  | Copilot ([4996972750](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996972750))                                                                                                 | `crypto.subtle` is missing in insecure contexts (Grafana over HTTP)                                                                                                                                                                          | Bundled pure-JS SHA-256 (`@noble/hashes`), new frontend dependency subject to `pnpm audit` (§6.3)                                                                                                                                                     |
