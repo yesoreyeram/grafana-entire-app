@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 36)                                                                                                                                                          |
+| Status         | Draft (revision 37)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -390,7 +390,12 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   unselected subtrees included, against a per-query budget of 1 000 000 decoded JSON values and a depth
   limit of 64, and stops with `bytes` ("result too large") **before** allocating past it. So a 19 MiB page
   of millions of `{}` fails during decoding, not after (test: 3 000 000 `{}` within the byte limit; a
-  concurrent-queries variant checks peak heap stays under a stated bound).
+  concurrent-queries variant checks peak heap stays under a stated bound). Because this decoder yields
+  `json.Number` for **every** number, record values included, phase 1 teaches frame mapping to accept it
+  without waiting for HTTP-FR-13: `kindOf` (`pkg/plugin/runtime.go:327`) infers it as a number, `toFloat`
+  (`runtime.go:372`) converts it, and `parseTime` (`pkg/plugin/timeparse.go:38`) reads it as an epoch like
+  a `float64`. Fixtures show a paginated query and the same single-page query produce identical frames
+  for inferred numeric columns, explicit numeric fields and epoch-second and epoch-millisecond times.
 - **Row and node bounds.** Independently of fields, a query retains at most 1 000 000 raw rows and visits
   at most 10 000 000 decoded JSON nodes during selection, counted while selecting and before rows are
   kept, so millions of `{}` records (zero inferred fields) can't hold hundreds of MiB. Selection is
@@ -1089,3 +1094,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 181 | Copilot r15 (4999192661)                                                                                        | Redirect destinations not in the visited set                                                                                                                                                                                                          | Already fixed in revision 34 (row 164)                                                                                                                                                                                       |
 | 182 | Copilot r16 (comment 7907684565, #1)                                                                            | Row and node checks run after `json.Unmarshal` decoded the whole body                                                                                                                                                                                 | Paged path decodes with a streaming, budgeted decoder: 1 000 000 decoded values per query (unselected subtrees included), depth 64, stops before allocating; 3 000 000 `{}` test; HTTP-PAG-09                                |
 | 183 | Copilot r16 (comment 7907684565, #2)                                                                            | U2 says offset stops on a short page                                                                                                                                                                                                                  | U2 now continues to an empty page or a validated `total`                                                                                                                                                                     |
+| 184 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4999244569))          | `json.Number` from the streaming decoder breaks frame mapping                                                                                                                                                                                         | `kindOf`, `toFloat` and `parseTime` accept `json.Number` in phase 1; paged vs single-page frame-equality fixtures for inferred numbers, explicit numeric fields and epoch times                                              |
