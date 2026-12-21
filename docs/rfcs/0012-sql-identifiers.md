@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 17)                                                                                                                                                                                                                                                                            |
+| Status         | Draft (revision 18)                                                                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                                     |
 | Area           | sql, manifest, security, ui                                                                                                                                                                                                                                                                    |
@@ -39,8 +39,17 @@ This RFC adds:
 
 Nothing in this RFC lets a user type SQL, and no value ever becomes unquoted SQL text.
 
-**Delivery (revision 9):** phase 1 ships column identifiers with `allow` scopes on all four drivers,
-the position rule and the lexer pinning. Table identifiers, catalog scopes and the schema browser
+**Redesign (revision 18): identifiers never enter author SQL.** Seventeen revisions of a template
+position rule kept meeting new syntax where a spliced name stops being a column (`IN x`, `TABLE x`,
+`NEXT VALUE FOR x`, field notation, whole-row aliases, executable, nested and CR-terminated comments).
+Phase 1 now uses **compiler-generated projection** (§6.3): a query declares which identifier params
+select and order its output, and the compiler wraps the author's compiled statement as a derived table,
+`SELECT <quoted columns> FROM (<author statement>) AS "__entire_src" [ORDER BY <quoted column> ASC|DESC]`.
+`${col}` references inside author SQL are refused. A picked name can then only resolve to an output
+column of the author's own statement (or fail); no lexer agreement is needed for identifiers.
+
+**Delivery (revisions 9, 18):** phase 1 ships projection identifiers with `allow` scopes on all four
+drivers and the lexer pinning. Table identifiers, catalog scopes and the schema browser
 (items 1's table part and 2) are designed here but ship only after gate G3 shows, per driver, that the
 eligibility check can be pinned to the object the statement reads, name resolution included (D16).
 
@@ -214,7 +223,9 @@ browser's `normalize()` disagrees, since Unicode versions differ):
   supplementary characters such as U+1F600, which MySQL identifiers can't hold); ClickHouse names may not
   contain `?` (revision 16: clickhouse-go 2.53 already leaves `?` inside quoted identifiers alone,
   `bind.go:338`, but refusing it costs nothing).
-- Refused characters: every code point in the Unicode categories `Cc` (controls), `Cf` (format: all
+- Names starting with `__entire` are refused (the generated derived-table alias, revision 18).
+- Refused characters: every `Default_Ignorable_Code_Point` (pinned Unicode data, revision 18) and every
+  code point in the Unicode categories `Cc` (controls), `Cf` (format: all
   bidi controls including U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069, and invisible ones
   such as U+200B–U+200D, U+2060, U+FEFF), `Zl`, `Zp`, `Co` and `Cn` (unassigned, so the Unicode version
   of the pinned Go/TS tables decides; revision 10); and `.`, `,`, `"`, `` ` ``, `'`, `[`, `]`, `\`, `$`,
@@ -251,95 +262,53 @@ ClickHouse `` `part` ``, SQL Server `[part]`, joined with `.`. Since the name ru
 bracket and backslash character, no escaping is needed; `QuoteIdent` still refuses (panics in tests,
 errors at run time) any part containing one, as a second layer.
 
-### 6.3 Compiler
+### 6.3 Compiler: generated projection (revision 18)
 
-**Position rule** (revision 6, positive recognition; SQL-IDN-03). The compiler already lexes
-literals, quoted identifiers and comments. For a template with identifier references it also tracks,
-per parenthesis depth, a **context** and the previous significant token, and accepts a reference only
-in a position it positively recognises; anything unrecognised or ambiguous is refused
-(`identifier_position`), never guessed:
+**Manifest.** A sql query may declare
 
-- **Statement:** the template must be one `SELECT` or `WITH … SELECT` query. Any of `INSERT`,
-  `UPDATE`, `DELETE`, `MERGE`, `OUTPUT`, `RETURNING`, `INTO`, `EXEC`, `EXECUTE`, `CALL`, `DO`, `SET`,
-  `COPY`, `GRANT`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `TABLE` (PostgreSQL's `TABLE name` is `SELECT * FROM name`, revision 7), `LATERAL` or a `;` outside literals and comments, at any
-  depth, makes every identifier reference in the template refused (D17). So does, in a MySQL template,
-  an executable comment (`/*!…*/`, MariaDB `/*M!…*/`), whose content MySQL runs as SQL while the
-  compiler skips it (revision 12: `SELECT 1 /*!50000 FROM */ ${col}`). So `DELETE ${col} OUTPUT
-DELETED.x` can't treat a column value as a target, even where the database user could delete.
-- **Contexts:** `select-list`, `from` (which includes join conditions, `ON` and `USING`, revision 5),
-  `expression` (`WHERE`, `HAVING`, `GROUP BY`, `ORDER BY`, `QUALIFY`), and `other`. A `(` opens a new depth whose context is `subquery` if its first token is
-  `SELECT`/`WITH` (then contexts restart), `expression` if the enclosing context is `select-list` or
-  `expression`, and `other` otherwise, so a parenthesis inside a `FROM` clause (`FROM (${col})`, a
-  parenthesised join) is `other` and refuses every reference.
-- **Tables** are accepted only in context `from`, at the depth of its `FROM` keyword, directly after
-  `FROM`, `JOIN` (any form) or a `,` of that clause, with a next significant token from an explicit
-  **follow set** (revision 12): `AS` followed by an alias; an alias, meaning a plain or quoted identifier
-  that isn't a reserved word of the shared list; a join keyword (`JOIN`, `INNER`, `LEFT`, `RIGHT`,
-  `FULL`, `CROSS`, `NATURAL`); `ON`, `USING`, `WHERE`, `GROUP`, `HAVING`, `WINDOW`, `QUALIFY`, `ORDER`,
-  `LIMIT`; a set operator (`UNION`, `INTERSECT`, `EXCEPT`); `,`; `)` closing a subquery; or the end;
-  never `(` or `.`. Shared positive fixtures cover `FROM ${table} LEFT JOIN …`,
-  `FROM ${table} UNION ALL SELECT …` and `FROM ${table} AS t`.
-- **Columns** are accepted only in `select-list` and `expression` contexts and never in `from`; the
-  `from` context lasts from `FROM` to `WHERE`/`GROUP BY`/`HAVING`/`WINDOW`/`QUALIFY`/`ORDER BY`/
-  `LIMIT`/a set operator/the closing parenthesis of its depth, so join conditions (`ON …`) are inside it
-  and refuse columns (revision 5: a comma after `ON` starts a new table item). The next significant
-  token may not be `(` or `.`, and a column reference may **not be qualified** at all (revision 12:
-  PostgreSQL field notation `t.calc` calls a function `calc(t)` when `t` has no such column, so
-  `t.${col}` could call a function). Authors who need to qualify select from a subquery that names the
-  columns. A column reference is also refused as the operand of `IN`, `NOT IN`, `GLOBAL IN` and
-  `GLOBAL NOT IN` (revision 12: ClickHouse reads a bare identifier there as a table).
-- **Column neighbourhoods are an allow-list** (revision 14). Review rounds kept finding keyword
-  positions where a bare name stops being a column (`IN x`, `NEXT VALUE FOR x` on SQL Server, which
-  consumes sequence values outside the rolled-back transaction, field notation, `TABLE x`). Instead of
-  listing such positions, a column reference is accepted **only** when both neighbours, the previous
-  and next significant tokens at the same depth, form one of these pairs:
-  - **select item:** previous `SELECT`, `DISTINCT` or a `,` of the select list; next `,`, `AS`
-    followed by an alias, `FROM`, or the end of the select list;
-  - **grouping or ordering item:** previous `BY` (of `GROUP BY`/`ORDER BY`) or a `,` of that list; next
-    `,`, `ASC`, `DESC`, `NULLS`, a clause keyword (`HAVING`, `ORDER`, `LIMIT`, `OFFSET`, `WINDOW`,
-    `QUALIFY`), a set operator, `)` closing the enclosing subquery, or the end;
-  - **comparison operand** in `WHERE`/`HAVING`/`QUALIFY`: one side is a comparison operator (`=`, `<>`,
-    `!=`, `<`, `>`, `<=`, `>=`) and the other is `WHERE`, `HAVING`, `QUALIFY`, `AND`, `OR`, `NOT`, a `(`
-    whose context is `expression`, a matching `)`, a clause keyword, or the end; `IS [NOT] NULL` after
-    it is allowed.
+```json
+"project": { "columns": "cols", "orderBy": "sortCol", "direction": "sortDir" }
+```
 
-  Everything else, including function arguments, `IN`/`BETWEEN`/`LIKE` operands, `CASE` branches,
-  arithmetic and any vendor keyword before or after, is refused with `identifier_position`. A **`multi`**
-  column reference is accepted only as a select item or a grouping/ordering item, never as a comparison
-  operand, since it expands to a comma-separated list (revision 15). The
-  enumerated refusals above stay as named regression cases.
+- `columns`: the key of a column identifier param (single or `multi`), the output columns;
+- `orderBy` (optional): the key of a **single** column identifier param;
+- `direction` (optional, with `orderBy`): the key of a `select` param whose options are exactly
+  `["asc", "desc"]`, or a fixed `"asc"`/`"desc"`.
 
-The rule runs at publish (SQL-FR-11's compile step, built here for identifier references if SQL-FR-11
-hasn't landed) and again at every run, from the same code. Regression fixtures include
-`FROM ${col}`, `FROM (${col})`, `FROM (a JOIN ${col} …)`, `${col}(1)`, `${table}.x`, `x.${table}`,
-`JOIN ${col}`, a column in a `FROM` comma list, `FROM a JOIN b ON true, ${col} p`,
-`JOIN b ON a.x = ${col}`, `DELETE ${col} OUTPUT DELETED.x`, `SELECT …; SELECT ${col}`, and a quoted
-function name (`"pg_read_file"(…)`), `SELECT EXISTS (TABLE ${col})`; real-database negative tests run SQL Server `DELETE … OUTPUT` and
-MySQL `FROM (${col})`; revision 12 adds `t.${col}` against a PostgreSQL computed field, MySQL
-`/*!50000 FROM */ ${col}`, ClickHouse `x IN ${col}`, and SQL Server nested comments
-(`/* a /* b */ c */`), each against the real database.
+Identifier params may be referenced **only** from `project`; a `${…}` reference to an identifier
+param anywhere in the SQL template is refused at publish and run time (`identifier_in_template`).
 
-`sqltemplate.Input.Lookup` keeps its signature; a new `Input.Identifier func(name string)
-(IdentValue, bool)` returns the canonical, validated parts for identifier params. In `reference()`:
+**Compilation.** The author's template is compiled as today (bound values, macros), giving `S`. With
+`project`, the compiler emits
 
-1. If `Identifier(name)` reports the name, the compiler writes `QuoteIdent(parts)` (comma-joined for
-   `multi` columns) into the output and binds **nothing**.
-2. Otherwise the existing bind path runs, unchanged.
+```sql
+SELECT <q(c1)>, <q(c2)>, … FROM (S) AS <q(__entire_src)> [ORDER BY <q(o)> ASC|DESC]
+```
 
-References inside quotes stay refused, so `'${table}'` can't turn a name into text. Identifier
-references in macro arguments are refused with a message (D6). `executedQueryString` (`sqlMeta`) shows
-the quoted canonical names, and the **whole compiled SQL goes through the connection's redactor**
-(short-secret handling included) before it is returned as metadata, because a scope-checked name could
-still contain a secret (revision 10).
+where `q` is `Dialect.QuoteIdent` of the canonical name (§6.2). Every emitted token is produced by
+the compiler; the author's SQL is never scanned for identifier positions. Consequences:
 
-**No adjacency** (revision 10): the characters immediately before and after an identifier reference
-must not be a quote, backtick, bracket, identifier character or `.` (no `.` on either side, since columns are never qualified), so `"x"${col}`, `${col}"y"`, `master.${table}` and
-`${col}()` can't merge with or qualify the emitted name or call it. Qualified `multi` column references (`l.${cols}`, revision 11) are refused like every qualified
-column reference.
+- an unqualified name in the outer select list over a single derived table resolves only to an output
+  column of `S`, or the database reports an unknown column; it can't name a table, a sequence, a
+  function call (no parentheses are emitted, and there is no qualifier for field notation) or another
+  relation;
+- the only relation alias in scope is `__entire_src`, and every name starting with `__entire` is
+  refused by the name rule, so PostgreSQL's whole-row reference (`SELECT "r" FROM … AS r`) can't be
+  reached; the RFC 0012 rows 104 regression asserts it;
+- `multi` columns are comma-joined only in the generated select list; `ORDER BY` takes one generated
+  column with one generated direction, so modifiers can't attach to part of a list;
+- comments, heredocs, dollar quotes, executable comments, `U&` prefixes and line terminators in the
+  author's SQL can't move a generated token, because generated tokens are outside `S`'s text.
 
-`compileSQL` (`pkg/plugin/sql.go`) builds the `Identifier` callback from `v.sqlValue`'s declared-param
-map: only declared identifier params qualify (SEC-FR-11 already refuses `config.*` and `__*` keys, and
-connection fields can't be identifiers).
+**Restrictions.** A projected statement `S` may not itself end in a top-level `ORDER BY` (SQL Server
+refuses `ORDER BY` in a derived table without `TOP`/`OFFSET`; elsewhere an inner order is not
+guaranteed to survive), checked at publish (`project_inner_order`); `S` must be a single
+`SELECT`/`WITH` statement (the existing statement checks); `format: time_series` applies to the
+projected result unchanged. `executedQueryString` shows the generated SQL, redacted (§6.6 rule).
+
+**Superseded design.** The template position rule of revisions 3–17 (contexts, neighbour-pair
+allow-list, keyword refusals) is withdrawn; its review history stays in §15 (rows 22–103) and its
+regression strings become negative fixtures proving that `${col}` in a template is refused outright.
 
 ### 6.4 Run-time scope check
 
@@ -361,7 +330,9 @@ Before compiling, `checkIdentifiers(qt, v, catalog)` checks table params first, 
    refused from the negative cache with `identifier_out_of_scope` and counted with `reason="catalog_refresh_throttled"`.
    So random values cost at most one catalog read per key per 15 s, and a table created a moment ago
    works after at most 15 s.
-5. **Eligibility at use, pinned** (revisions 3–7): on PostgreSQL every table reference, both scopes,
+5. **Eligibility at use** (revisions 3–7; phase 2, after G3 only). Limitation (revisions 9, 18): the
+   relation lock below does **not** pin the schema name, so this step alone doesn't guarantee that the
+   checked object is the object read; tables therefore wait for G3 on every driver. Design as it stands: on PostgreSQL every table reference, both scopes,
    is compiled as **`ONLY "schema"."table"`**, so the scan never includes inheritance children or
    partitions, and **partitioned tables (relkind `p`) and every table with inheritance children are ineligible**
    (revision 12: `ONLY` would silently drop the children's rows, which for inheritance-based storage
@@ -423,7 +394,9 @@ only people who can run drafts (SEC-FR-09), can already run any template there.
     `SPIDER`, `CONNECT` and any engine added later are excluded (revision 3).
   - SQL Server: `sys.tables` with `is_external = 0` plus `sys.views`, joined to `sys.schemas`
     (metadata visibility limits rows to objects the user has a permission on).
-  - ClickHouse: `system.tables` filtered by `database` with an engine allow-list (`*MergeTree`, `Log`,
+  - ClickHouse (storage too, revision 18: a `*MergeTree` table whose storage policy has any non-local
+    disk, from `system.storage_policies` and `system.disks`, is ineligible, since it reads remote object
+    storage): `system.tables` filtered by `database` with an engine allow-list (`*MergeTree`, `Log`,
     `TinyLog`, `StripeLog`, `Memory`, `View`, `MaterializedView`); `URL`, `S3`, `MySQL`, `PostgreSQL`,
     `JDBC`, `Distributed`, `Kafka` and other remote engines are excluded, because reading them makes the
     database connect elsewhere, around the host policy (SQL-NFR-06).
@@ -440,7 +413,8 @@ only people who can run drafts (SEC-FR-09), can already run any template there.
 - The same filters, as a one-table statement (`tableInfo`), back the per-query eligibility check
   (§6.4 step 5).
 - **Admission state outside the instance** (revision 10): the snapshot-read budget, the per-key
-  throttle and negative cache live in a per-destination registry (driver, host, port, database), not in
+  throttle and negative cache live in a per-destination registry (driver, host and port; revision 18 drops the database from the
+  key so an empty and an explicit default database share one budget), not in
   the instance or the LRU. The budget is shared per destination, but **negative decisions and the
   per-key throttle are keyed by visibility context too** (destination plus database user, revision 13),
   because what a catalog shows depends on the user: a less-privileged connection's miss must not
@@ -506,8 +480,8 @@ and that one with `browse` lists exactly the eligible visible tables of those sc
   params do) and `createCustomValue` stays `false`, so free text can't be entered; the backend checks
   the interpolated value anyway.
 - Errors from the routes show inline under the field, never as a toast, and don't block editing.
-- `applyTemplateVariables` is unchanged; commas are refused in names (§6.2), so CSV formatting can't
-  split or merge one. "All" on a multi-value column variable needs no custom `allValue`; on a single
+- `applyTemplateVariables` interpolates identifier params **value by value** (no CSV formatting or
+  comma split, revision 18, as UI-FR-15 requires), and commas are refused in names (§6.2). "All" on a multi-value column variable needs no custom `allValue`; on a single
   param it is `identifier_type`, and the editor says so.
 - The manifest editor's JSON schema gains `identifier` and `browse` (MAN-FR-10).
 
@@ -522,7 +496,8 @@ and that one with `browse` lists exactly the eligible visible tables of those sc
   dialog updated; AUD-FR-01's stored summaries keep their shape otherwise). `compareQuery`, which
   compares only `Type` today, learns identifier specs: removing an allowed name or schema, changing
   `kind`, `multi` or the column's table param is **breaking**; adding names or schemas to a scope or
-  `browse` are **security-relevant**; **any** scope-mode change (`allow` ↔ `catalog`) is both
+  `browse` are **security-relevant**, and so are a new identifier param, a new query with one, and a
+  type change to `identifier` (revision 18); **any** scope-mode change (`allow` ↔ `catalog`) is both
   security-relevant and breaking (revision 12).
 
 ## 7. Security considerations
@@ -608,6 +583,13 @@ schemas or values as labels or log fields (OBS-NFR-01).
   MySQL manifest with `"…"` and one with a backslash in a `'…'` literal are each refused at run time
   under both a default and an `ANSI_QUOTES,NO_BACKSLASH_ESCAPES` session; the PostgreSQL equivalent
   (`postgres_backslash_literal`) under `standard_conforming_strings` on and off.
+- Revision 18: `${col}` anywhere in a template is refused (`identifier_in_template`), with the
+  revision 3–17 position strings as negative fixtures; the generated projection compiles to the expected
+  SQL per dialect, rejects `__entire*` names, and on PostgreSQL a value naming a relation alias can't
+  return a whole row; a projected statement with a top-level `ORDER BY` is refused (`project_inner_order`);
+  `multi` columns and a generated `ORDER BY … DESC` produce the expected order; lexer fixtures for
+  PostgreSQL CR-terminated comments and non-ASCII dollar tags, and ClickHouse `//` comments; a MariaDB 11
+  LTS integration target runs the MariaDB engine and `sql_mode` cases.
 - Lexer tests: MySQL `"a\"${x}"` refused as a reference inside a string; ClickHouse backtick identifiers
   with backslashes.
 - Runtime tests: out-of-scope value refused with zero statements executed (counting `CatalogReader`
@@ -665,6 +647,11 @@ older build refuses a stored manifest with `type: "identifier"` (unknown type), 
 rollout those replicas fail its queries closed; accepted for a pre-release plugin and stated in the
 release note. Phase 2 ships only with the unconditional caller-token authorization check of §6.6 in
 place; G1 never replaces it (revision 16).
+
+**Phase 2 needs the same redesign** (revision 18, open question Q1): table identifiers spliced into a
+`FROM` clause would bring back template positions. Before G3 is evaluated, a revision must replace
+them with a compiler-generated `FROM` (for example a declared `from` table param and a template that
+starts after `FROM`), or phase 2 is dropped.
 
 **Gated features fail closed until G3** (revision 16): until gate G3 passes **for a driver**, the
 validators refuse, for manifests of that driver, `kind: "table"`, catalog scopes and `browse`
@@ -822,3 +809,20 @@ Decided in this draft, stricter option on security (the owner may revisit):
 | 101 | Copilot (consistency, [4999279837](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999279837))                                            | Per-instance budget text in T12, D15 and SQL-IDN-05 contradicted the per-destination registry                                                                                                                                                                        | All say per destination; cache sizes are per cache (§6.5, T12, D15, SQL-IDN-05)                                                                                                                                                                                                                                                                                       |
 | 102 | Copilot ([PR comment](https://github.com/yesoreyeram/grafana-entire-app/pull/82#issuecomment-7907911377), P2)                                                    | Regression cases for rows 86–87 missing from §9 and the requirements                                                                                                                                                                                                 | Two-user negative-cache test and stored-manifest refusals under both session modes added (§9, SQL-IDN-05, SQL-IDN-13)                                                                                                                                                                                                                                                 |
 | 103 | Copilot ([PR comment](https://github.com/yesoreyeram/grafana-entire-app/pull/82#issuecomment-7907911377), P2)                                                    | SQL-IDN-03 omitted the `multi` comparison restriction; SQL-IDN-05 kept default-schema handling                                                                                                                                                                       | SQL-IDN-03 adds the restriction and the two-column fixture; SQL-IDN-05's obsolete default-schema clause removed                                                                                                                                                                                                                                                       |
+| 104 | Copilot (P1, security, [4999518650](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518650))                                           | PostgreSQL whole-row alias: `SELECT "r" FROM … AS r`                                                                                                                                                                                                                 | Revision 18: identifiers only in the generated projection over one derived table aliased `__entire_src`; `__entire*` names refused; regression                                                                                                                                                                                                                        |
+| 105 | Copilot (P1, security, [4999518607](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518607))                                           | PostgreSQL ends `--` comments at CR                                                                                                                                                                                                                                  | No longer reaches identifiers (revision 18); still fixed in the lexer for the bind path (CR or LF ends a line comment), SQL-IDN-13                                                                                                                                                                                                                                    |
+| 106 | Copilot (P1, security, [4999518568](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518568))                                           | ClickHouse `//` comments, nested comments, `$tag$` heredocs                                                                                                                                                                                                          | No longer reaches identifiers (revision 18); `//` added to the ClickHouse lexer with revision 16's forms, SQL-IDN-13                                                                                                                                                                                                                                                  |
+| 107 | Copilot (P2, [4999519163](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519163))                                                     | Modifiers after a `multi` reference apply to its last column                                                                                                                                                                                                         | Revision 18: `multi` only in the generated select list; `ORDER BY` is one generated column with a generated direction                                                                                                                                                                                                                                                 |
+| 108 | Copilot (P2, [4999519017](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519017))                                                     | PostgreSQL dollar tags with non-ASCII letters                                                                                                                                                                                                                        | Lexer recognises PostgreSQL's full tag syntax; database fixture (SQL-IDN-13)                                                                                                                                                                                                                                                                                          |
+| 109 | Copilot (P2, [4999518970](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518970))                                                     | Default-ignorable `Mn` characters (U+034F, U+FE0F) pass                                                                                                                                                                                                              | Name rule also refuses `Default_Ignorable_Code_Point` from pinned Unicode data (§6.2, SQL-IDN-02)                                                                                                                                                                                                                                                                     |
+| 110 | Copilot (P2, [4999519300](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519300))                                                     | `applyTemplateVariables` splits array entries on commas                                                                                                                                                                                                              | Identifier params interpolate each variable value separately (no CSV split), as UI-FR-15 requires; test (§6.7)                                                                                                                                                                                                                                                        |
+| 111 | Copilot (P2, [4999519090](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519090))                                                     | Literal refusals can stop existing dashboards on upgrade                                                                                                                                                                                                             | Upgrade inventory (a dry-run listing affected manifests per org), release-note warning and author remediation before the refusal ships (§12)                                                                                                                                                                                                                          |
+| 112 | Copilot (P2, [4999518520](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518520))                                                     | PostgreSQL literal compatibility                                                                                                                                                                                                                                     | Already in revision 16 (`postgres_backslash_literal`) and revision 17's tests; acceptance now states `E'…'` and dollar-quoted text keep their meaning                                                                                                                                                                                                                 |
+| 113 | Copilot (consistency, security, [4999518863](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518863))                                  | T10 still made the API check a fallback                                                                                                                                                                                                                              | Fixed in revision 16 (T10, §12, §13 unconditional); verified on the head                                                                                                                                                                                                                                                                                              |
+| 114 | Copilot (P1, security, [4999518752](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518752))                                           | ClickHouse MergeTree on an S3-backed storage policy reads remote storage                                                                                                                                                                                             | Phase 2 eligibility for ClickHouse requires a storage policy whose disks are all local (`system.storage_policies`/`system.disks`); part of G3 (§6.5)                                                                                                                                                                                                                  |
+| 115 | Copilot (P2, [4999519225](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519225))                                                     | Empty vs explicit default database get different budget keys                                                                                                                                                                                                         | Admission keyed by driver, host and port only (coarser, shared) (§6.5)                                                                                                                                                                                                                                                                                                |
+| 116 | Copilot (P2, security, [4999518801](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518801))                                           | New identifier params or queries aren't flagged security-relevant                                                                                                                                                                                                    | Any new identifier param, query with one, or type change to `identifier` is security-relevant; fixtures (§6.8, SQL-IDN-10)                                                                                                                                                                                                                                            |
+| 117 | Copilot (consistency, [4999518701](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518701))                                            | §6.4 step 5 still claimed the PostgreSQL lock pins the object                                                                                                                                                                                                        | Step 5 now states the schema-swap limitation and that tables wait for G3 everywhere                                                                                                                                                                                                                                                                                   |
+| 118 | Copilot (consistency, [4999518911](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999518911))                                            | Phase-1 rejection contract for gated features                                                                                                                                                                                                                        | Already in revision 16 (`identifier_gated` at publish and run time, per driver)                                                                                                                                                                                                                                                                                       |
+| 119 | Copilot (consistency, [4999519444](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519444))                                            | SQL-IDN-05 still had per-instance/default-schema wording                                                                                                                                                                                                             | Already fixed in revisions 16–17 (per destination, no default schema, separate caches); verified on the head                                                                                                                                                                                                                                                          |
+| 120 | Copilot (P2, [4999519374](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999519374))                                                     | MariaDB checks without a MariaDB CI target                                                                                                                                                                                                                           | MariaDB 11 LTS integration target added to the plan and SQL-IDN-13's acceptance (§9)                                                                                                                                                                                                                                                                                  |
