@@ -50,3 +50,14 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   and latest Grafana, and the feature refuses to run outside the tested range.
 - **Store or mode selection fails closed** (RFC 0007 §6.8): once evidence of the newer store exists, an
   unreadable state never falls back to the older, writable-by-more-people copy.
+- **A secret goes only where the manifest declares it** (RFC 0008, #74): `secret` fields list their
+  `placement` (named headers, named query values, body, bound SQL parameter); never a URL path, base URL
+  or hostname. Enforce it in the validators _and_ in one runtime accessor that every substitution path
+  calls (render, JSON body, SQL, presence checks), never by convention.
+- **Bind a secret to the destination it was entered for** (RFC 0008 §6.3): store the secret together with
+  its canonical destination (full URL, API base with path prefix, client ID, auth digest) in **one**
+  `secureJsonData` value, so no one can move it without re-entering it. Origins alone are too weak on
+  shared IdP or gateway hosts. Unbound values fail closed.
+- **Wrap third-party auth libraries so their defaults are unreachable** (RFC 0008 §6.4): x/oauth2 falls
+  back to `http.DefaultClient` without a context client, follows redirects, echoes error bodies and treats
+  a missing expiry as forever. One call site, a trap-transport test and a CI grep for forbidden calls.
