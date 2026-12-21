@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 10)                                                                                                                                                          |
+| Status         | Draft (revision 11)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -71,7 +71,7 @@ reasons in the bundled dashboard.
 
 - **Gap in the code.** `Datasource.query` builds one request, calls `doJSON` once and maps the body
   with `toFrame` (`pkg/plugin/datasource.go:243-270`). There is no loop, no page variable and no
-  `pagination` key in the schema (`pkg/manifest/manifest.schema.json`, `additionalProperties: false`
+  `pagination` key in the schema (`src/schemas/manifest.schema.json`, `additionalProperties: false`
   everywhere), so a manifest can't even describe it.
 - **Requirement debt.** MAN-FR-13 ("`cursor`, `page`/`offset` and `Link` header strategies with a page
   limit") and HTTP-FR-08 are P1 for GA and have no design; the build task can't start them because the
@@ -190,7 +190,8 @@ Validation rules (both validators, same messages, fixtures in `pkg/manifest/test
   (`pkg/manifest/compare.go:13-16`) with a fixed message ("query X: pagination changed, row counts may
   change"), not in `Breaking`: connections keep working. The TypeScript `compareManifests` matches.
 
-The JSON Schema (`pkg/manifest/manifest.schema.json`, copied to `src/schemas/`) gets the object with
+The JSON Schema (source of truth `src/schemas/manifest.schema.json`; the Go copy is generated from it by
+`go generate`, `pkg/manifest/schema.go:18-22`) gets the object with
 `additionalProperties: false`, so older builds that don't know `pagination` **reject** such a manifest
 at validation instead of silently fetching only the first page. No `schemaVersion` bump is needed: the
 field is optional and absent manifests behave exactly as today.
@@ -219,16 +220,28 @@ An empty query value is already left out (`addQueryValue`), so page 1 of a curso
 `cursor` parameter. A cursor longer than 4 KiB, or containing control characters, stops the query with
 `refused`: cursors are opaque tokens, and a multi-kilobyte one is an echo or amplification attempt.
 
+**Numeric cursors keep full precision.** A `next` value that is a JSON number is extracted from the raw
+body with `json.Number` (`UseNumber`), never through `float64`, so `9007199254740993` is sent back
+exactly; until HTTP-FR-13 (#68) makes `UseNumber` the default decoder, the paging loop decodes with it
+for the cursor lookup. A test covers a cursor above 2^53.
+
 **Placement is enforced at runtime too, not only by the validators.** `pageState` is set only on the
 `vars` passed to `addQueryValue` and `renderBody`; the path, header, base-URL and health renderers get
 `vars` without it and fail on any `__page.*` reference, so a manifest that slipped past validation (a
 direct registry write) still can't put a cursor in a host, path or header. User-supplied query params
-whose names start with `__` are refused (`pkg/plugin/datasource.go:232-234` merges any key today), so a
-dashboard user can't set `__page.cursor` either (HTTP-PAG-03). Whole-value placement is also enforced
+named `__page.` or starting with it are refused on **paginated** queries only, and validators reject a
+param, default or connection field declared with a `__page.` name on a query with `pagination`, so
+legacy non-paginated manifests that use other `__` names keep working (`pkg/plugin/datasource.go:232-234`
+merges any key today) (HTTP-PAG-03). Whole-value placement is also enforced
 at runtime: `addQueryValue` and `RenderJSONBody` resolve a `__page.*` reference only when the template
 is exactly that one placeholder (the existing whole-value branch, `pkg/plugin/runtime.go:232-245`); an
 embedded reference such as `prefix-${__page.cursor}` in a registry-sourced template fails the query
-before any request.
+before any request. Concretely, a **position validator** (`checkPagePositions`) walks the resolved
+query once before page 1: every `__page.*` reference must be the entire value of a `request.query` entry
+or an entire JSON value (never a JSON object key, never part of a string) in `request.body`; anything
+else stops the query. `pageState` lives in a separate `pageVars` value passed only to `addQueryValue`
+and `renderBody`; `vars.lookup` **errors** on a `__page.*` name when no `pageVars` is present, instead of
+returning empty text. Tests cover forbidden fields, partial values and JSON keys.
 
 ### 6.3 The page loop
 
@@ -265,7 +278,9 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   `size`), so nested `frame.rows` (`$.orders[*].lines[*]`) can't skip
   or repeat items.
 - **Totals that disagree.** When `total` or `totalPages` is declared and the loop ends with fewer items
-  or pages than it said (and not by `max_pages`), the query fails: the API capped `per_page` below
+  or pages than it said **counted from the requested start** (expected items = `max(0, total - start)`
+  for `offset`; expected pages = `max(0, totalPages - start + 1)` for `page`, page numbers being
+  1-based when `start` is omitted), and not by `max_pages`, the query fails: the API capped `per_page` below
   `size` or changed underneath, and the result is partial.
 - **Call budgets beyond one query.** `maxPages` bounds one query, but one `QueryData` request can carry
   many refs and many requests can run at once. Phase 1 therefore adds, per replica: a **per-request
@@ -398,15 +413,24 @@ link, the path **after the API base path** is shown as `/<continuation>` and eve
 than the base query keys as `<continuation>` (a token can sit in either); the `Link` response
 header is masked whole in inspected responses; the value at the `next` JSONPath is replaced by
 `<continuation>` in inspected body previews; and transport errors for pages after the first name the
-host and page number only, never the URL (HTTP-PAG-18).
+host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
+on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
+
+**Inspection metadata is bounded.** Inspected queries keep response headers only for page 1 and the last
+page, at most 16 KiB of headers per page and 64 KiB per query (the rest replaced by a "headers
+truncated" marker); per-page summaries of the other pages carry status, rows, bytes and duration only.
 
 ### 6.6 Interaction with other features
 
 - **Retries (HTTP-NFR-04)** apply per page when built; a retried page counts once against `maxPages`
-  and its bytes count against the budget.
+  and its bytes count against the budget. **Every outbound attempt** (each redirect hop and each
+  retry) is reserved against the per-connection pages-per-minute bucket and RFC 0001's `calls` budgets
+  before it is sent; `maxPages` keeps counting logical pages.
 - **RFC 0001 composite pipelines (#61):** each page is one call against the pipeline's `calls` budget
   and its per-connection calls-per-minute budget (CMP-FR-14); a step that paginates reports
-  `budget=calls` before the page budget if that is smaller. This RFC adds no pipeline syntax.
+  `budget=calls` before the page budget if that is smaller. This RFC adds no pipeline syntax. The
+  query's `pagination` block is part of RFC 0001's flow-source digest, so changing it on a query that
+  feeds an approved flow requires reconfirmation there; for single-service use it stays in `Changes`.
 - **RFC 0003 query variables (#66):** a variable query that paginates follows the same loop and the
   same caps; its option budgets apply to the merged rows.
 - **RFC 0009 (#78):** see §6.5.
@@ -452,8 +476,8 @@ func parseLinkNext(h http.Header) (string, bool) // RFC 8288, rel="next", first 
 `custom.pages[]` (per-page summaries) is sent **only when the query is inspected**, so dashboard frames
 stay small. The TypeScript types in `RequestDetails.tsx` gain both.
 
-`src/shared/manifest.ts` gets the same type and validation rules; `src/schemas/manifest.schema.json`
-stays generated from the Go copy.
+`src/shared/manifest.ts` gets the same type and validation rules; the schema change is made in
+`src/schemas/manifest.schema.json` and copied to Go by `go generate`.
 
 ## 7. Security considerations
 
@@ -487,6 +511,13 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
 - **Definition tab.** The JSON editor's schema autocomplete (MAN-FR-10) offers `pagination` and its
   keys with descriptions; inline errors use the validators' messages (e.g. "`${__page.cursor}` can only
   be used in query values and the request body").
+- **Settings.** The app configuration page gets the **Allow pagination in manifests** switch (and in
+  phase 2 **Allow link pagination**) as `Switch` fields in a `FieldSet` with a description of the
+  replica requirement; the connection editor's request limits (`RequestLimits.tsx`) get a **Max pages**
+  `Input` (1 to 100, empty = manifest's value) and updated help saying timeout and response size apply
+  to the **whole** query, all pages included, for paginated queries. Publishing while a switch is off
+  shows an `Alert` in the publish dialog naming the switch and who can turn it on. RTL tests cover all
+  three.
 - **Test tab.** The response panel (`src/pages/manifest/TestTab.tsx`, `RequestDetails.tsx`) gains a
   **Pages** section: a compact table built from `@grafana/ui` (`InteractiveTable`) with page number,
   status, rows, bytes and duration, and the stop reason as a `Badge` (`end` green, `max_pages` orange,
@@ -588,11 +619,14 @@ next links (some pre-signed URL APIs) are not supported.
 
 | Phase | Scope                                                                                                                                                                                                                                                                                                                     | Requirements                                                    |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 0     | **Gate** (evidence on the minimum and latest supported Grafana, recorded in the RFC): alert evaluation ignores frame notices; a query error with status 4xx/5xx follows the rule's configured error state; `FromAlert` is set on alert and recording-rule queries. If any fails, D3 is redesigned before phase 1.         | none                                                            |
 | 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page`; `pagedRedirectPolicy` with its path, query and secret checks and destination trap tests; with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05, 06 (redirects), 08…12, 13 (Go summaries), 14…19 |
 | 2     | `link` strategy (header and body) with the next-link checks, fuzz test; Test tab Pages section; samples; e2e; docs                                                                                                                                                                                                        | HTTP-PAG-06 (next links), 07, 20, 13 (UI part)                  |
 
 Phase 2 ships `link` separately so the destination check gets its own review and fuzzing before any
-upstream-named URL is followed. An old manifest is unaffected; a new one opts in explicitly, and its
+upstream-named URL is followed. Phase-1 validators **reject** `type: link` ("not supported by this
+version"), and phase 2 adds a **second** admin switch (`features.paginationLink`), so neither the format
+nor the first switch lets anyone publish a strategy some replicas can't run. An old manifest is unaffected; a new one opts in explicitly, and its
 publish waits for the admin switch (§6.1 Rolling upgrades).
 
 **Definition of done:** every requirement row `Done` with its acceptance test; trap-server tests and
@@ -668,3 +702,16 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 38  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997803822))          | The default `items` counts nested rows (`$.orders[*].lines[*]` counts lines, not orders)                                                                                                                                                              | `offset`/`page` require an explicit `items` when `frame.rows` is nested; the default applies only to single-collection paths; validation fixtures and runtime tests without a total                                 |
 | 39  | Codex security (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997885462)) | A next link can move the request to another tenant rendered in `request.path` or `request.query`                                                                                                                                                      | Check 5a: the link must keep page 1's rendered path (or the declared `scope` prefix) and every declared query value; D5 reworded; tests for a path tenant and a query tenant swap                                   |
 | 40  | Codex security (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997885473)) | Per-query limits don't bound many refs or concurrent requests                                                                                                                                                                                         | §6.3 Call budgets: per-request page budget, per-connection concurrency and pages-per-minute token bucket in phase 1, stop reason `budget` (429); T5; HTTP-PAG-19                                                    |
+| 41  | Copilot r1 (4997900346)                                                                                         | Pagination changes on a flow source bypass RFC 0001 reconfirmation                                                                                                                                                                                    | `pagination` is part of RFC 0001's flow-source digest (§6.6)                                                                                                                                                        |
+| 42  | Copilot r1 (4997900377)                                                                                         | Schema source of truth is `src/schemas`, not the Go copy                                                                                                                                                                                              | §3, §6.1, §6.7 corrected                                                                                                                                                                                            |
+| 43  | Copilot r1 (4997900416)                                                                                         | Numeric cursors lose precision above 2^53                                                                                                                                                                                                             | Cursor extracted as `json.Number` (§6.2); test                                                                                                                                                                      |
+| 44  | Copilot r1 (4997900464)                                                                                         | No explicit runtime position validator; `lookup` returns empty                                                                                                                                                                                        | `checkPagePositions`, separate `pageVars`, `lookup` errors (§6.2); tests for fields, partial values, JSON keys                                                                                                      |
+| 45  | Copilot r1 (4997900484)                                                                                         | Refusing all `__` params breaks legacy manifests                                                                                                                                                                                                      | Only `__page.` reserved, only on paginated queries; declared keys and defaults validated (§6.2, HTTP-PAG-03)                                                                                                        |
+| 46  | Copilot r1 (4997900565)                                                                                         | Totals compared without the start position                                                                                                                                                                                                            | Expected counts relative to `start` (§6.3); non-default-start fixtures                                                                                                                                              |
+| 47  | Copilot r1 (4997900712)                                                                                         | Redirect hops and retries not charged to call budgets                                                                                                                                                                                                 | Every outbound attempt reserved against the bucket and RFC 0001 budgets (§6.6)                                                                                                                                      |
+| 48  | Copilot r1 (4997900734)                                                                                         | Inspected headers unbounded across pages                                                                                                                                                                                                              | Headers only for page 1 and last, 16 KiB/page, 64 KiB/query (§6.5)                                                                                                                                                  |
+| 49  | Copilot r1 (4997900766)                                                                                         | No UX for the switch, the connection ceiling, whole-query help                                                                                                                                                                                        | §8 Settings bullet; RTL tests                                                                                                                                                                                       |
+| 50  | Copilot r1 (4997900812)                                                                                         | Trace URLs and exception messages of redirect hops not sanitised                                                                                                                                                                                      | Pagination-aware sanitiser on every hop's span attribute and span exceptions (§6.5)                                                                                                                                 |
+| 51  | Copilot r1 (4997900847)                                                                                         | One switch lets `link` be published before its runtime exists                                                                                                                                                                                         | Phase-1 validators reject `link`; second switch in phase 2 (§13)                                                                                                                                                    |
+| 52  | Copilot r1 (4997900915)                                                                                         | Alerting behaviour assumed, not verified                                                                                                                                                                                                              | Phase 0 gate with evidence on minimum and latest Grafana (§13)                                                                                                                                                      |
+| 53  | Copilot r1 (4997900502, 534, 599, 622, 648, 697, 867)                                                           | Array count, capped pages, relative-link base, `%3b`, encoded secrets, redirect base query, phase-1 redirect policy                                                                                                                                   | Already fixed in revisions 4-7 (rows 24, 28-33, 35-36); review was of 528053f                                                                                                                                       |
