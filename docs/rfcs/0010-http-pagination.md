@@ -2,11 +2,11 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 4)                                                                                                                                                           |
+| Status         | Draft (revision 5)                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
-| Requirements   | [http-connector.md](../requirements/http-connector.md) `HTTP-PAG-01`…`HTTP-PAG-16`, all `Proposed (RFC 0010)`; refines MAN-FR-13 and HTTP-FR-08                              |
+| Requirements   | [http-connector.md](../requirements/http-connector.md) `HTTP-PAG-01`…`HTTP-PAG-18`, all `Proposed (RFC 0010)`; refines MAN-FR-13 and HTTP-FR-08                              |
 | Related        | HTTP-FR-01, HTTP-FR-05, HTTP-NFR-01, HTTP-NFR-02, HTTP-NFR-04, SEC-FR-07, SEC-FR-10, AUTH-NFR-02, REL-FR-05, OBS-FR-01/02/05; RFC 0001 (#61), RFC 0003 (#66), RFC 0009 (#78) |
 | Decision owner | Repository owner                                                                                                                                                             |
 
@@ -219,7 +219,11 @@ An empty query value is already left out (`addQueryValue`), so page 1 of a curso
 `vars` without it and fail on any `__page.*` reference, so a manifest that slipped past validation (a
 direct registry write) still can't put a cursor in a host, path or header. User-supplied query params
 whose names start with `__` are refused (`pkg/plugin/datasource.go:232-234` merges any key today), so a
-dashboard user can't set `__page.cursor` either (HTTP-PAG-03).
+dashboard user can't set `__page.cursor` either (HTTP-PAG-03). Whole-value placement is also enforced
+at runtime: `addQueryValue` and `RenderJSONBody` resolve a `__page.*` reference only when the template
+is exactly that one placeholder (the existing whole-value branch, `pkg/plugin/runtime.go:232-245`); an
+embedded reference such as `prefix-${__page.cursor}` in a registry-sourced template fails the query
+before any request.
 
 ### 6.3 The page loop
 
@@ -247,9 +251,12 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 ```
 
 - **End of data.** `cursor`: `next` missing, `null` or empty (a non-scalar or multiple matches is an
-  error, not an end). `offset`/`page`: a page whose **raw item count** (`items`, default the `frame.rows`
-  match count before a single matched array is unwrapped into rows) is zero or below `size`, or
-  `total`/`totalPages` reached. `link`: no `rel="next"` link or an empty `next`. The offset always
+  error, not an end). `offset`/`page`: a page whose **raw item count** is **zero**, or `total`/`totalPages`
+  reached. The raw item count is the length of the array when `items` (default `frame.rows`) matches
+  one array (`$.items`, a root array), otherwise the number of matches. A short page (fewer items than
+  `size`) does **not** end the loop: APIs silently cap `per_page`, and a short page then looks like the
+  last one. Without `total`/`totalPages` the loop asks for one more page and ends on an empty one; with
+  them it ends when they are reached. `link`: no `rel="next"` link or an empty `next`. The offset always
   advances by `size`, never by frame rows, so nested `frame.rows` (`$.orders[*].lines[*]`) can't skip
   or repeat items.
 - **Totals that disagree.** When `total` or `totalPages` is declared and the loop ends with fewer items
@@ -260,7 +267,12 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 - **Per-page read limit.** `doJSON`'s limit becomes the **remaining** byte budget, so a hostile page
   can't allocate past the total (`readBody` already reads at most `limit+1`).
 - **Raw bodies** are dropped after rows are extracted, except page 1's and the last page's when the
-  query is inspected (Test tab), so memory is bounded by the budget plus the rows.
+  query is inspected (Test tab); their bytes count against the budget.
+- **Frame size.** Bytes don't bound frame memory: a tiny first row with 10 000 keys and 500 000 empty
+  rows would make 5 billion cells. The merged result is bounded **before allocation**: at most 1 000
+  inferred fields (`MaxInferredFields`) and at most 5 000 000 cells (rows × fields, `MaxFrameCells`),
+  checked as rows are appended; exceeding either stops with `bytes` ("result too large"). Frame mapping
+  runs under the same deadline as the network reads and checks it every 10 000 rows.
 - **Time.** The loop derives a context with the deadline; each page request inherits it, so the HTTP
   client's per-request timeout and the overall deadline both apply, whichever comes first.
   Cancellation (REL-FR-05) stops the loop between and during pages; pages already fetched are dropped.
@@ -307,7 +319,9 @@ otherwise stops with `refused` **before** building a request. Refusal messages, 
 quote the link or a cursor.
 
 1. Length at most 8 KiB; it parses as a URL reference; a relative reference is resolved against the
-   **URL sent for the current page** (before any redirect; RFC 3986 §5).
+   **final URL of the current page's response** (after its redirects, each of which already passed the
+   same checks; RFC 3986 §5), so `/v1/a` redirected to `/v1/b/` with `Link: <?page=2>` asks for
+   `/v1/b/?page=2`.
 2. Scheme `http` or `https`, no user info, fragment dropped.
 3. **Same origin** as the API base, by a new `canonicalOrigin` helper (lower-case scheme and host, IDNA
    A-label, default port removed). The redirect guard's `sameOrigin` is left as it is. An `https` base
@@ -321,8 +335,12 @@ quote the link or a cursor.
    (`?tenant=a` can't become `?tenant=b`).
 6. **No connection secret** in the URL other than the API key query parameter: for a query-param API key
    (`apiKey.in: query`) the parameter named `apiKeyName(m)` is **removed** from the link and set again by
-   the runtime's own rule; any other secret value found by `containsAny` (raw, query-escaped or
-   path-escaped) refuses the link.
+   the runtime's own rule. Every other component (each path segment, each query key and value) is
+   **percent-decoded** (any hex case, every byte, so `%73` for `s` counts) and compared with the
+   connection's secrets; a match, or a component that still holds a percent escape after one decode
+   (double encoding), refuses the link. `containsAny`'s three fixed spellings are not enough. Summaries
+   and logs redact every percent-encoded spelling the same way (as RFC 0008 #74 row 112 requires for
+   all redaction).
 
 The request is then built with the manifest's method (`GET`), headers (rendered as on page 1, without
 page variables), `Accept` and credentials added **only** through `setAuth` and the shared API-key setter
@@ -331,9 +349,10 @@ the link. The manifest's `request.query` values are **not** re-added: the next l
 upstream's own continuation of them.
 
 **Redirects.** Every page of a paginated query uses a stricter `CheckRedirect`: a hop outside the API
-base (canonical origin **and** escaped path prefix, checks 3-4) or that changes, adds or removes a
-value of a base query key (check 5) is refused while the request carries credentials, **same origin or
-not**. Every hop of a paginated query is checked the same way as a next link, so a tenant boundary in
+base (canonical origin **and** escaped path prefix, checks 3-4), that changes, adds, duplicates or
+removes a value of a base query key (check 5), or that fails check 6 is **refused**, same origin or not,
+and **whether or not the request carries credentials** (a paginated query never leaves the API base,
+so there is no credential-free exception to reason about). Every hop of a paginated query is checked the same way as a next link, so a tenant boundary in
 the base query (`?tenant=a`) can't be crossed by `302 Location: /api?tenant=b`. Without this, a valid next link answering `302 /tenant-b/export`
 would carry the token to a sibling prefix, because today's `redirectPolicy` keeps credentials on any
 same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time host policy
@@ -343,6 +362,15 @@ same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time 
 positions) is **added to** these checks and runs on every page and every hop; this RFC's checks stay as
 the earlier, page-specific refusal. Nothing here weakens RFC 0009; it doesn't need to land first because
 this RFC brings its own path-prefix redirect check for paginated queries.
+
+**Continuation tokens are masked.** Cursors and next links can be bearer-like (pre-signed or
+session-bound continuation tokens), and today's redaction only knows the connection's own secrets.
+So, structurally and not by value matching: a query value rendered from `${__page.cursor}` is shown as
+`<cursor>` in request summaries, `executedQueryString`, the trace URL (`traceableURL`) and logs; a next
+link's query values other than the base query keys are shown as `<continuation>`; the `Link` response
+header is masked whole in inspected responses; the value at the `next` JSONPath is replaced by
+`<continuation>` in inspected body previews; and transport errors for pages after the first name the
+host and page number only, never the URL (HTTP-PAG-18).
 
 ### 6.6 Interaction with other features
 
@@ -403,22 +431,23 @@ stays generated from the Go copy.
 The upstream is untrusted: it controls cursors, next links, totals, page sizes and timing. Manifest
 authors are registry editors (trusted to describe an API, not to exfiltrate credentials, per RFC 0009).
 
-| #   | Threat                                                                                                                                                                                             | Mitigation                                                                                                                                                                                                           | Requirement                           |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| T1  | Next link to another origin carries the connection's credentials there.                                                                                                                            | Same-origin and under-base-path check before building the request; refuse, never strip-and-follow (§6.5 steps 3-4).                                                                                                  | HTTP-PAG-06                           |
-| T2  | Next link escapes the base path on a shared gateway host (`/tenant-a/` → `/tenant-b/`, `/v1/..;/admin`, `%252e%252e`, `/v1%2Fx`).                                                                  | Escaped, segment-by-segment comparison with the base path; `;`, `%25`, encoded dots and slashes refused in the remainder; base query values kept (§6.5 steps 4-5); fuzz seeds for each.                              | HTTP-PAG-06                           |
-| T3  | Next link carries user info, a downgraded scheme or an echoed secret.                                                                                                                              | Refuse user info and `http` from an `https` base; remove and re-set the API key parameter; refuse any other secret value (§6.5 steps 2, 3, 6).                                                                       | HTTP-PAG-07                           |
-| T4  | Upstream-controlled cursor injected into the path, host or a header (traversal, header splitting), including through a manifest written straight to the registry or a user param named `__page.*`. | Validators allow `${__page.*}` only in whole query values and JSON body values; at runtime only those renderers see `pageState`; user params starting with `__` refused; cursor ≤ 4 KiB without control characters.  | HTTP-PAG-03, HTTP-PAG-04              |
-| T5  | Amplification: unbounded pages per query, multiplied by alert rules, dashboards and Grafana HA replicas (each replica evaluates alert rules, so load is pages × rules × replicas).                 | `maxPages` default 10, hard cap 100; an admin-set per-connection ceiling `maxPages` (HTTP-PAG-15); sequential pages; RFC 0001 call budgets count pages; pages-per-query metric.                                      | HTTP-PAG-08, HTTP-PAG-12, HTTP-PAG-15 |
-| T6  | Memory exhaustion: many pages each just under the per-response limit.                                                                                                                              | One byte budget for the whole query (connection response limit, max 20 MiB); each page's read limit is what remains; raw bodies dropped.                                                                             | HTTP-PAG-09                           |
-| T7  | Slow-drip upstream keeps a query and a goroutine alive across many pages.                                                                                                                          | One deadline for the whole query (connection timeout, max 120 s) plus cancellation.                                                                                                                                  | HTTP-PAG-10                           |
-| T8  | Infinite loop: the upstream returns the same cursor or link, or a cycle.                                                                                                                           | `seen` set of cursors and canonical next URLs; a repeat is an error.                                                                                                                                                 | HTTP-PAG-11                           |
-| T9  | Silent partial data in alerting hides an incident.                                                                                                                                                 | Truncation fails alert queries always; dashboards get a warning notice.                                                                                                                                              | HTTP-PAG-05                           |
-| T10 | `POST` body replayed to an upstream-named URL.                                                                                                                                                     | `link` strategy only with `GET` (validation).                                                                                                                                                                        | HTTP-PAG-02                           |
-| T11 | Secrets in per-page summaries, logs or traces.                                                                                                                                                     | Each page's summary goes through `summarizeRequest`/`inspect` and `d.redact` as page 1's does; logs and spans carry page numbers, counts and stop reasons, never URLs unredacted or cursors.                         | HTTP-PAG-13                           |
-| T12 | An older build mis-reads the new block, or a rolling upgrade breaks a manifest by surprise.                                                                                                        | `additionalProperties: false`: older replicas reject the whole manifest (every query of it fails, by design); publishing with `pagination` needs the admin switch, turned on after every replica is upgraded (§6.1). | HTTP-PAG-01, HTTP-PAG-16              |
-| T13 | A valid next link answers with a same-origin redirect to a sibling path prefix or another base-query tenant, and today's guard keeps the credentials.                                              | Paginated queries use `pagedRedirectPolicy`: any hop outside the API base (origin, escaped path prefix, base query values) is refused while credentials are attached (§6.5 Redirects).                               | HTTP-PAG-06                           |
-| T14 | A malformed `next`, a capped `per_page` or a filtered `frame.rows` ends the loop early and an alert evaluates a partial count.                                                                     | Non-scalar `next` is an error; offset advances by `size`; short page counted on raw `items`; disagreeing totals fail (§6.3).                                                                                         | HTTP-PAG-05, HTTP-PAG-11              |
+| #   | Threat                                                                                                                                                                                             | Mitigation                                                                                                                                                                                                                         | Requirement                           |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| T1  | Next link to another origin carries the connection's credentials there.                                                                                                                            | Same-origin and under-base-path check before building the request; refuse, never strip-and-follow (§6.5 steps 3-4).                                                                                                                | HTTP-PAG-06                           |
+| T2  | Next link escapes the base path on a shared gateway host (`/tenant-a/` → `/tenant-b/`, `/v1/..;/admin`, `%252e%252e`, `/v1%2Fx`).                                                                  | Escaped, segment-by-segment comparison with the base path; `;`, `%25`, encoded dots and slashes refused in the remainder; base query values kept (§6.5 steps 4-5); fuzz seeds for each.                                            | HTTP-PAG-06                           |
+| T3  | Next link carries user info, a downgraded scheme or an echoed secret.                                                                                                                              | Refuse user info and `http` from an `https` base; remove and re-set the API key parameter; refuse any other secret value (§6.5 steps 2, 3, 6).                                                                                     | HTTP-PAG-07                           |
+| T4  | Upstream-controlled cursor injected into the path, host or a header (traversal, header splitting), including through a manifest written straight to the registry or a user param named `__page.*`. | Validators allow `${__page.*}` only in whole query values and JSON body values; at runtime only those renderers see `pageState`; user params starting with `__` refused; cursor ≤ 4 KiB without control characters.                | HTTP-PAG-03, HTTP-PAG-04              |
+| T5  | Amplification: unbounded pages per query, multiplied by alert rules, dashboards and Grafana HA replicas (each replica evaluates alert rules, so load is pages × rules × replicas).                 | `maxPages` default 10, hard cap 100; an admin-set per-connection ceiling `maxPages` (HTTP-PAG-15); sequential pages; RFC 0001 call budgets count pages; pages-per-query metric.                                                    | HTTP-PAG-08, HTTP-PAG-12, HTTP-PAG-15 |
+| T6  | Memory exhaustion: many pages each just under the per-response limit.                                                                                                                              | One byte budget for the whole query (connection response limit, max 20 MiB); each page's read limit is what remains; raw bodies dropped.                                                                                           | HTTP-PAG-09                           |
+| T7  | Slow-drip upstream keeps a query and a goroutine alive across many pages.                                                                                                                          | One deadline for the whole query (connection timeout, max 120 s) plus cancellation.                                                                                                                                                | HTTP-PAG-10                           |
+| T8  | Infinite loop: the upstream returns the same cursor or link, or a cycle.                                                                                                                           | `seen` set of cursors and canonical next URLs; a repeat is an error.                                                                                                                                                               | HTTP-PAG-11                           |
+| T9  | Silent partial data in alerting hides an incident.                                                                                                                                                 | Truncation fails alert queries always; dashboards get a warning notice.                                                                                                                                                            | HTTP-PAG-05                           |
+| T10 | `POST` body replayed to an upstream-named URL.                                                                                                                                                     | `link` strategy only with `GET` (validation).                                                                                                                                                                                      | HTTP-PAG-02                           |
+| T11 | Secrets or bearer-like continuation tokens in per-page summaries, inspected bodies, logs, traces or transport errors.                                                                              | Connection secrets redacted in every percent-encoded spelling; cursors, next-link query values, the `Link` header and the `next` value masked structurally; page errors name host and page only (§6.5).                            | HTTP-PAG-13, HTTP-PAG-18              |
+| T15 | A small response expands into billions of frame cells (many inferred keys × many empty rows).                                                                                                      | At most 1 000 inferred fields and 5 000 000 cells per query, checked before allocation; mapping runs under the query deadline (§6.3).                                                                                              | HTTP-PAG-17                           |
+| T12 | An older build mis-reads the new block, or a rolling upgrade breaks a manifest by surprise.                                                                                                        | `additionalProperties: false`: older replicas reject the whole manifest (every query of it fails, by design); publishing with `pagination` needs the admin switch, turned on after every replica is upgraded (§6.1).               | HTTP-PAG-01, HTTP-PAG-16              |
+| T13 | A valid next link answers with a same-origin redirect to a sibling path prefix or another base-query tenant, and today's guard keeps the credentials.                                              | Paginated queries use `pagedRedirectPolicy`: any hop outside the API base (origin, escaped path prefix, base query values) is refused while credentials are attached (§6.5 Redirects).                                             | HTTP-PAG-06                           |
+| T14 | A malformed `next`, a silently capped `per_page`, a filtered or array-valued `frame.rows` ends the loop early and an alert evaluates a partial count.                                              | Non-scalar `next` is an error; offset advances by `size`; raw items count the elements of a single matched array; a short page never ends the loop (only an empty page or the declared totals do); disagreeing totals fail (§6.3). | HTTP-PAG-05, HTTP-PAG-11              |
 
 No existing control is weakened: the redirect guard, host policy, method and header rules, response
 limit and timeout all still apply, and the limit and timeout become **stricter** for paginated queries
@@ -473,7 +502,11 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
   link, oversized cursor, cursor with CR/LF, repeated cursor, byte budget exceeded on page 3, deadline on
   page 2, cancellation mid-loop, `maxPages` with `warn`, `error` and the alert header (also on the
   draft path). Also: a valid link answering `302` to a sibling prefix (T13), `..;`, `%252e%252e`,
-  `/v1%2Fx`, a changed base query value, a redirect that changes or removes a base query value (`302` to
+  `/v1%2Fx`, a changed base query value, a secret echoed as `%73…` or double-encoded, a redirect followed
+  by a relative link (resolved against the final URL), `$.items` array with exactly `size` and with
+  fewer items than `size` (loop continues to the empty page), 10 000 inferred keys × 500 000 rows
+  (refused before allocation), cursor masked in summary/trace/log, `Link` header and `next` value masked
+  in inspected output, `prefix-${__page.cursor}` written past the validator (runtime refusal), a redirect that changes or removes a base query value (`302` to
   `?tenant=b` or without `tenant`), offset with nested `frame.rows`, a capped `per_page` with
   `total`, a non-scalar `next`, a manifest with `${__page.cursor}` in a header written past the
   validator (runtime refusal), a user param `__page.cursor`, one revision across a mid-loop cache
@@ -523,7 +556,7 @@ next links (some pre-signed URL APIs) are not supported.
 
 | Phase | Scope                                                                                                                                                                                                                           | Requirements                                    |
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page` with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05, 08…12, 13 (Go summaries), 14…16 |
+| 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page` with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05, 08…12, 13 (Go summaries), 14…18 |
 | 2     | `link` strategy (header and body) with the next-link checks, fuzz test; Test tab Pages section; samples; e2e; docs                                                                                                              | HTTP-PAG-06, 07, 13 (UI part)                   |
 
 Phase 2 ships `link` separately so the destination check gets its own review and fuzzing before any
@@ -587,3 +620,11 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 22  | system-design-architect (persona, testing and UX lenses)                                               | Missing tests and UX details                                                                                                                                                                                                                          | §10 tests added (race, metrics, status table, inspect, old-build fixture, compare parity); §8 `renderExpandedRow`, labels, alert severities                                    |
 | 23  | rfc-consistency-reviewer (persona)                                                                     | Ten inconsistencies: section refs, T3 step, metric name, `items` missing from the struct, whole-value rule scope, phase of HTTP-PAG-13 Go part, nonexistent benchmark, metrics line range, truncation advice with the connection ceiling, table order | All fixed in revision 3; requirement rows 12 and 14 aligned                                                                                                                    |
 | 24  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997742597)) | Redirects of a paginated query could change the base query (`?tenant=a` → `?tenant=b`) and keep credentials                                                                                                                                           | §6.5 Redirects: every hop must keep the base query's exact ordered values (check 5) or is refused; T13 and HTTP-PAG-06 updated; trap test for a changed and a removed `tenant` |
+| 25  | Copilot (HIGH 1)                                                                                       | Redirect bypasses base-query isolation; are credential-free redirects allowed?                                                                                                                                                                        | Fixed in revision 4 (row 24); revision 5: every hop of a paginated query stays in the API base with or without credentials; duplicate values refused                           |
+| 26  | Copilot (HIGH 2)                                                                                       | `containsAny` misses other percent spellings (`%73…`)                                                                                                                                                                                                 | §6.5 step 6: components percent-decoded and compared; double encoding refused; redaction covers every spelling                                                                 |
+| 27  | Copilot (HIGH 3)                                                                                       | Byte budget doesn't bound frame memory                                                                                                                                                                                                                | §6.3 Frame size: 1 000 inferred fields, 5 000 000 cells, checked before allocation; deadline during mapping; T15, HTTP-PAG-17                                                  |
+| 28  | Copilot (MEDIUM 4)                                                                                     | Continuation tokens leak into traces, summaries, inspected bodies                                                                                                                                                                                     | §6.5 Continuation tokens are masked (structural); T11; HTTP-PAG-18                                                                                                             |
+| 29  | Copilot (HIGH 5)                                                                                       | `frame.rows: $.items` counts 1 item                                                                                                                                                                                                                   | Raw item count = length of a single matched array (§6.3); tests                                                                                                                |
+| 30  | Copilot (MEDIUM 6)                                                                                     | Silent `per_page` caps make page 1 look short                                                                                                                                                                                                         | A short page no longer ends the loop; only an empty page or declared totals do (one extra request); T14                                                                        |
+| 31  | Copilot (MEDIUM 7)                                                                                     | Relative links resolved against the pre-redirect URL                                                                                                                                                                                                  | Resolved against the final response URL, whose hops passed the same checks (§6.5 step 1; supersedes row 6's choice)                                                            |
+| 32  | Copilot (MEDIUM 8)                                                                                     | Whole-value placement not enforced at runtime                                                                                                                                                                                                         | §6.2: page variables resolve only as a whole template; embedded references fail the query; test past the validator                                                             |
