@@ -19,7 +19,7 @@ data frame.
 | HTTP-FR-10 | Alerting and recorded queries work (backend-only execution, no browser dependency).                                                                 | P0       | Done       |
 | HTTP-FR-11 | Time fields can declare an explicit epoch unit (`s`, `ms`, `us`, `ns`) or layout that overrides detection.                                          | P1       | Todo       |
 | HTTP-FR-12 | A query can declare `format: time_series` so a long JSON result (time, label and value columns) becomes wide series, as sql queries do (SQL-FR-06). | P1       | Todo       |
-| HTTP-FR-13 | Integers in JSON responses keep full precision: decoded as `json.Number`, never rounded through float64 above 2^53.                                 | P1       | Todo (#68) |
+| HTTP-FR-13 | Integers in JSON responses keep full precision: decoded as `json.Number`, never rounded through float64 above 2^53.                                 | P1       | Done (#68) |
 
 ## Non-functional requirements
 

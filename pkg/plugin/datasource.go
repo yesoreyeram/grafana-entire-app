@@ -258,6 +258,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 		return withMeta(userError(backend.StatusBadRequest, err.Error()), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
+	if frame.Meta != nil {
+		meta.Notices = append(meta.Notices, frame.Meta.Notices...)
+	}
 	frame.SetMeta(meta)
 	d.frameRedactor().apply(frame)
 	return backend.DataResponse{Frames: data.Frames{frame}}

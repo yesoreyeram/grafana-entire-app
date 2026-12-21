@@ -363,6 +363,13 @@ HTTP connections are closed before the plugin exits.
 numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. Times are
 returned in UTC; anything else, or a time outside years 1 to 9999, becomes an empty cell.
 
+**Number fields:** JSON numbers keep every digit. A `number` column is a float64 while that is exact;
+when its integers need more than 53 bits it becomes an int64 (or uint64) column, exact in alerts,
+expressions and recorded queries, with an info notice that panels show those values rounded
+(browsers read numbers as doubles). If no integer type fits (fractions mixed with large integers,
+or integers beyond 64 bits) the values are rounded and a warning notice says how many. Declare IDs
+as `string` to display every digit; inferred columns do this for integers above 2⁵³.
+
 **Request safety:** values never change where a request goes. Path values are encoded as data
 (`a/b` → `a%2Fb`), `.`/`..` and empty segments are rejected, and values used in a `template` base URL
 can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base URLs are allowed.
