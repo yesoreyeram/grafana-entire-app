@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 15)                                                                                                                                                                                            |
+| Status         | Draft (revision 16)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -496,7 +496,7 @@ host and path changes for non-OAuth2 credentials (§6.9).
   canonical renderer, `bindingKeys`, the reason vocabulary (`api_address_changed`, `ca_changed`,
   `redirect_outside_api_base`, plus this RFC's `credential_unbound`, `tls_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
-  `secret_in_redirect`, `legacy_credentials_present`; RFC 0008's `client_secret_unbound` stays for
+  `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`; RFC 0008's `client_secret_unbound` stays for
   OAuth2) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
   are deliberate: OAuth2 refuses `serverName`, `http` and skip-verify outright, other credentials bind
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
@@ -614,7 +614,8 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - `entire_secret_refused_total{manifest, reason}` (RFC 0008's counter, introduced here if this lands
   first) with reasons `credential_unbound`, `api_address_changed`, `tls_changed`, `ca_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
-  `secret_in_redirect`, `legacy_credentials_present`, `redirect_outside_api_base`. Draft runs aren't
+  `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
+  `redirect_outside_api_base`. Draft runs aren't
   counted (`observeQuery` already skips them).
 - One `warn` log line per connection instance and reason, with `datasourceUid`, manifest, key name and
   reason; never the secret, envelope, URL path or host. The query span gets a `credential_refused`
@@ -643,6 +644,10 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - Revision 13: a password echoed alone from a `bound.connectionString` is redacted; a legacy
   `connectionString` blocks the connection, is purged and counted by the dry run; an in-prefix redirect
   from `?api_key=…` sends no `Referer`; an `oauth2Client` with `proxy` parses.
+- Kind change without reload: load an HTTP and a SQL envelope once, run a manifest of the other kind and
+  assert `credential_kind_changed` in the preflight and at the send site before any network call or dial
+  (counted in the metric), then restore the original kind and assert the same loaded envelope works
+  without reloading settings.
 - Rollback: an old key re-added by provisioning after an earlier purge is caught by the final dry run.
 - Rollback: previous build plus retained old keys and a moved URL (also after a URL-only API edit of an
   unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
@@ -840,3 +845,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 63  | Copilot re-review of revision 13, item 1                                                                                                                                                                                                                                                                         | Glossary says bound values drop the query; §6.1 keeps it in `apiBase`                                                                                                                      | Glossary states credential envelopes keep the canonical base-URL query (RFC 0008's mode drops it)                                                                                             |
 | 64  | Copilot re-review of revision 13, items 2–3                                                                                                                                                                                                                                                                      | AUTH-BIND-02 and AUTH-BIND-11 acceptance criteria miss exact repeated query values, `Referer` removal and connection-string password redaction                                             | Added to both rows with their regression tests                                                                                                                                                |
 | 65  | Copilot round 4 ([4997224425](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997224425))                                                                                                                                                                                                 | `LoadPluginSettings` has no manifest, so the parser can't pick a schema from the manifest kind                                                                                             | Schema chosen from the envelope (`apiBase` xor `sqlTarget`); kind compatibility checked against the manifest run, in the preflight and at the send site (`credential_kind_changed`) (§6.1)    |
+| 66  | Copilot re-review of revision 15                                                                                                                                                                                                                                                                                 | No regression test for the no-reload kind revert; `credential_kind_changed` missing from the reason list and the metric                                                                    | Test added (§9); reason added to §6.9's vocabulary and `entire_secret_refused_total`                                                                                                          |
