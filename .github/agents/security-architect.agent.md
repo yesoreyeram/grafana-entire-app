@@ -58,6 +58,13 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   its canonical destination (full URL, API base with path prefix, client ID, auth digest) in **one**
   `secureJsonData` value, so no one can move it without re-entering it. Origins alone are too weak on
   shared IdP or gateway hosts. Unbound values fail closed.
+- **Every credential has one door** (RFC 0009, #78): parse credentials once into an opaque type with no
+  raw-string accessor, record which (key, position) a request used, and check the binding at the single
+  send site (and before a SQL driver dials), so the compiler finds every reader; a check inside one
+  template accessor misses bodies, SQL parameters, auth headers and the final URL. Never trust a
+  `jsonData` copy of security state for a decision or a warning: a datasource writer can forge it; serve
+  status from the backend. Renaming a key whose format changes keeps rolled-back builds from sending the
+  new format raw.
 - **Wrap third-party auth libraries so their defaults are unreachable** (RFC 0008 §6.4): x/oauth2 falls
   back to `http.DefaultClient` without a context client, follows redirects, echoes error bodies and treats
   a missing expiry as forever. One call site, a trap-transport test and a CI grep for forbidden calls.
