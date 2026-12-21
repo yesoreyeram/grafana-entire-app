@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                                         |
+| Status         | Draft (revision 15)                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -193,6 +193,13 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   revision History can show or restore, off-policy and imported ones included, not only for approved
   ones; the S4 ring keeps at least as many entries as the document history, and that retention counts
   in the budget and tests (row 101).
+- **S11. Exact authorship index.** As specified in §6.2: one record per manifest hash, server-owned,
+  never evicted, updated in the same commit as the write it records, with its own ceiling.
+- **S12. Activation record.** Enabling the rule writes, atomically with the policy, a server-owned
+  activation record that only `POST policy` with `off` removes. A missing policy with an activation
+  record present is enforced as `required` (row 111), so enabling on an empty org and then losing the
+  policy can't fall back to `off`; a test enables on an empty org, deletes the policy resource and
+  asserts `required`.
 
 Policy resource (server-owned, S2):
 
@@ -255,27 +262,37 @@ the org-readable `jsonData` (row 68):
   pasting old text can't launder its author. When **several** revisions match the same manifest hash,
   the draft inherits the **union** of all their publishers and contributors, and `"unknown"` if any
   match has incomplete or missing provenance; it never picks one match (row 82).
-- **Authorship index that never forgets (phase 2).** History rings evict, so matching alone can't
-  catch text pasted back after its revision rolled out of every history. The server-owned store also
-  keeps a per-org **authorship filter**: a Bloom filter of `(manifestHash, actorHash)` pairs, plus
-  `(manifestHash, loginHash)` and `(manifestHash, emailHash)` pairs under their key IDs, added for
-  every contributor and publisher of every draft write and publish and never removed. At publish the
-  backend also refuses (`publisher_is_contributor`) when the caller's pairs for the candidate's
-  manifest hash are in the filter. A Bloom filter has false positives but no false negatives, so it only
-  ever refuses more: a false positive means another eligible publisher must publish. Each filter is
-  64 KiB with a 1 % false-positive target at about 50,000 pairs; when one fills, a new one is started
-  and the old ones are kept and checked too (about 1.3 MiB per million pairs).
-  - **Automation marker.** Every draft write or publish involving a service account also adds
-    `(manifestHash, "automation")`; at publish a hit makes the draft count as automation-written (user
-    publisher and `automationAck` required), even after its revision left every history (row 102).
-  - **Capacity.** Filters have their **own** ceiling (default 64 MiB, about 50 million pairs),
-    separate from S4's creation budget; a `warn` log and the gauge
-    `entire_registry_authorship_filter_ratio` fire at 80 %. At the ceiling enforcement fails closed:
-    draft writes keep working, publishing under `required` is refused with `authorship_index_full` until
-    an operator raises the ceiling, and no pair is ever silently dropped (row 103).
-  - Tests paste revision text back after both the approval ring and the document history have rolled
-    over (human and automation cases), and exhaust the ceiling through edits to one existing entry
-    (row 98).
+- **Authorship index that never forgets (phase 2; S11).** History rings evict, so matching alone can't
+  catch text pasted back after its revision left every history. The server-owned store keeps an
+  **exact, keyed authorship index** (revision 15 replaces revision 13's Bloom-filter chain, whose false
+  positives compounded across filters; row 106):
+  - **Shape.** One record per manifest hash: the set of 64-bit truncated keyed identity hashes
+    (actor, login, email; each with its key ID) of every contributor and publisher of that content, an
+    `automation` bit, and an `unknownProvenance` bit. A lookup reads exactly one record; a false match
+    needs a 64-bit collision for the same content and only ever refuses more.
+  - **Writes are fenced (row 108).** The index record for the content being saved or published is read
+    and updated in the **same** transaction or precondition as the draft or publish commit (S9), so a
+    publisher can't pass the check and then race the same bytes in through another entry; a conflict
+    retries the whole check. A two-backend test races a publish with a draft write of the same bytes
+    in another entry.
+  - **Publish check.** Refuse (`publisher_is_contributor`) when any of the caller's identity hashes,
+    computed under **every** key ID present in the record, is in it; refuse with
+    `identity_key_missing` when a key ID the record uses is unavailable (row 110). `automation` makes
+    the content automation-written (user publisher and `automationAck`, row 102).
+    `unknownProvenance` requires a `legacyContentAck` from an eligible user publisher ("I didn't write
+    this content"), recorded and audited like `automationAck`.
+  - **Migration seeding (row 109).** On import (S8), every imported draft's and retained revision's
+    manifest hash gets a record with `unknownProvenance`, and the phase-1 contributor hashes as
+    additional deny entries, so imported content stays covered after its history rolls over.
+  - **Capacity (row 107).** The index has its own ceiling (default 64 MiB, about 1.5 million pairs at
+    ~40 bytes each), separate from S4's creation budget; a `warn` and the gauge
+    `entire_registry_authorship_index_ratio` fire at 80 %. At the ceiling, **every** operation that would
+    add a pair — content-changing draft writes and publishes, under any policy — is refused with
+    `authorship_index_full`; discards, deletes and reads keep working. Nothing is ever recorded
+    partially or dropped, so raising the ceiling needs no backfill.
+  - Tests: text pasted back after every history rolled over (human, automation and imported content);
+    eligible publishers still pass after one million recorded pairs; key rotation and a missing key;
+    exhaustion through edits to one existing entry, then discard, then recovery by raising the ceiling.
 - **Bounds.** At most 16 stored contributors; logins stored truncated to 64 characters (comparisons use
   `loginHash`/`emailHash` of the full values). Under `required` a 17th distinct actor is refused (`409`
   `too_many_contributors`); under `off` the save succeeds and the draft becomes sticky `"unknown"`.
@@ -400,7 +417,7 @@ policy gauge reports the enforced state: `off` or `required` (row 75).
 - **RFC 0005 (#71).** Phase 1 recording starts after RFC 0005 phase 1 so contributor data is
   confidential; its migration and conflict paths must carry `contributors` or leave them absent (read as
   `"unknown"`).
-- **REG-FR-10 store RFC.** Must meet S1–S6; this RFC's phase 2 is blocked until it does.
+- **REG-FR-10 store RFC.** Must meet S1–S12; this RFC's phase 2 is blocked until it does.
 
 ## 7. Security considerations
 
@@ -408,23 +425,23 @@ policy gauge reports the enforced state: `off` or `required` (row 75).
 state; who works on unpublished drafts. **Actors:** authors, publishers, settings administrators,
 service accounts and whoever controls their input, viewers, administrators with storage access.
 
-| #   | Threat                                                                                    | Mitigation                                                                                                                                                 | Requirement           |
-| --- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| T1  | Login rename or shared names                                                              | Actor = immutable UID (phase 0 gate); logins display-only                                                                                                  | APR-SEC-01            |
-| T1b | Author re-created under a new UID                                                         | Deny-only keyed login/email hash check; absent values never compared                                                                                       | APR-SEC-01            |
-| T2  | Self-publishing through automation                                                        | SA publishers need the policy flag; automation-written drafts need a user publisher and an acknowledgement; flag kept in server-owned history              | APR-FR-04, APR-SEC-04 |
-| T3  | Draft or current changes between review and publish                                       | RFC 0004 `summaryDigest`; conditional write (S1)                                                                                                           | APR-FR-03             |
-| T4  | Contributor loss                                                                          | Never dropped; sticky `"unknown"`; overflow under `off` becomes `"unknown"`                                                                                | APR-FR-02, APR-SEC-02 |
-| T5  | Old text laundered into a new draft                                                       | Server-side inheritance bound to generation and manifest hash                                                                                              | APR-FR-02             |
-| T6  | Policy reverted or relaxed outside `POST policy` (stale save, provisioning, forged write) | Server-owned policy resource with conditional writes (S1, S2); provisioning only tightens                                                                  | APR-FR-01             |
-| T7  | Rollback to old, unreviewed or forged content                                             | Only the recorded predecessor of `head`, within 30 days by server time, matching server-owned history                                                      | APR-FR-05             |
-| T8  | Rule turned off to self-publish                                                           | Only through `POST policy` by settings administrators; audited at `warn`; revision labelled `rule_off`                                                     | APR-FR-01, APR-FR-07  |
-| T9  | Forged evidence, history or replayed snapshots                                            | Server-owned fields (S2), monotonic `head` (S3); classification flags anything else                                                                        | APR-FR-06, APR-OBS-01 |
-| T10 | Identity data exposed to readers                                                          | Recording only once drafts are private; keyed hashes; no hashes in responses                                                                               | APR-SEC-03            |
-| T11 | Cross-replica lost updates                                                                | Conditional writes on the CAS store (S1); no enforcement before it (G5)                                                                                    | APR-SEC-02            |
-| T12 | Storage growth                                                                            | ≤ 16 contributors; compact history evidence; budget test on the CAS store                                                                                  | APR-NFR-01            |
-| T13 | Contributor cap as lockout                                                                | Discard always allowed; any non-contributor can publish                                                                                                    | APR-FR-02             |
-| T14 | Enforcement claimed on a store that can't enforce                                         | `required` refused with `store_required` until REG-FR-10 meets S1–S6; phase-1 evidence on settings labelled attribution only and never used for a decision | APR-FR-01             |
+| #   | Threat                                                                                    | Mitigation                                                                                                                                                  | Requirement           |
+| --- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| T1  | Login rename or shared names                                                              | Actor = immutable UID (phase 0 gate); logins display-only                                                                                                   | APR-SEC-01            |
+| T1b | Author re-created under a new UID                                                         | Deny-only keyed login/email hash check; absent values never compared                                                                                        | APR-SEC-01            |
+| T2  | Self-publishing through automation                                                        | SA publishers need the policy flag; automation-written drafts need a user publisher and an acknowledgement; flag kept in server-owned history               | APR-FR-04, APR-SEC-04 |
+| T3  | Draft or current changes between review and publish                                       | RFC 0004 `summaryDigest`; conditional write (S1)                                                                                                            | APR-FR-03             |
+| T4  | Contributor loss                                                                          | Never dropped; sticky `"unknown"`; overflow under `off` becomes `"unknown"`                                                                                 | APR-FR-02, APR-SEC-02 |
+| T5  | Old text laundered into a new draft                                                       | Server-side inheritance bound to generation and manifest hash                                                                                               | APR-FR-02             |
+| T6  | Policy reverted or relaxed outside `POST policy` (stale save, provisioning, forged write) | Server-owned policy resource with conditional writes (S1, S2); provisioning only tightens                                                                   | APR-FR-01             |
+| T7  | Rollback to old, unreviewed or forged content                                             | Only the recorded predecessor of `head`, within 30 days by server time, matching server-owned history                                                       | APR-FR-05             |
+| T8  | Rule turned off to self-publish                                                           | Only through `POST policy` by settings administrators; audited at `warn`; revision labelled `rule_off`                                                      | APR-FR-01, APR-FR-07  |
+| T9  | Forged evidence, history or replayed snapshots                                            | Server-owned fields (S2), monotonic `head` (S3); classification flags anything else                                                                         | APR-FR-06, APR-OBS-01 |
+| T10 | Identity data exposed to readers                                                          | Recording only once drafts are private; keyed hashes; no hashes in responses                                                                                | APR-SEC-03            |
+| T11 | Cross-replica lost updates                                                                | Conditional writes on the CAS store (S1); no enforcement before it (G5)                                                                                     | APR-SEC-02            |
+| T12 | Storage growth                                                                            | ≤ 16 contributors; compact history evidence; budget test on the CAS store                                                                                   | APR-NFR-01            |
+| T13 | Contributor cap as lockout                                                                | Discard always allowed; any non-contributor can publish                                                                                                     | APR-FR-02             |
+| T14 | Enforcement claimed on a store that can't enforce                                         | `required` refused with `store_required` until REG-FR-10 meets S1–S12; phase-1 evidence on settings labelled attribution only and never used for a decision | APR-FR-01             |
 
 ## 8. UX
 
@@ -482,7 +499,7 @@ controls automation input is an author; break-glass procedure.
    further interleaving — stale whole-settings saves, unverifiable secure-value freshness in a request
    context, replays, regressions — because the store has no conditional write and every field is
    writable by settings administrators. **Rejected**: a security control with a growing list of known
-   bypasses is worse than an honest "not yet". Its design work carries into S1–S6.
+   bypasses is worse than an honest "not yet". Its design work carries into S1–S12.
 
 ## 11. Pros and cons
 
@@ -498,7 +515,7 @@ accounts defeats it; legacy drafts must be recreated under the rule.
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 0     | Extend RFC 0004's spike: does `sub` carry the immutable user and service-account UID and survive a login rename?                                                                                                                                                 | Result recorded. **Gate:** if not, the RFC is revised.                                                                                                                                                                                                                                                                                                                                     |
 | 1     | After RFC 0004 phase 1 and RFC 0005 phase 1: contributors on drafts, revision attribution evidence (`contentDigest` without a generation), audit fields, History "Written by" and "Published by" columns. `draft-from-revision` and inheritance move to phase 2. | Phase-1 parts done: APR-FR-02 (recording, no inheritance), APR-FR-03 (digest without generation), APR-FR-06 (attribution evidence), APR-FR-07 (publish audit fields), APR-UI-01 ("Written by"/"Published by"), APR-SEC-01 (identity and keyed hashes; publish refusals are phase 2), APR-SEC-03, APR-NFR-01 (settings store); phase-1 tests green; README says attribution only (row 104). |
-| 2     | After the REG-FR-10 store meets S1–S6: policy resource and route, enforcement of publish, restore and samples, classification, metrics, UI.                                                                                                                      | All remaining APR rows done; phase-2 tests and OSS e2e green on the Grafana matrix.                                                                                                                                                                                                                                                                                                        |
+| 2     | After the REG-FR-10 store (RFC 0007, #73) meets S1–S12: policy resource and route, enforcement of publish, restore and samples, classification, metrics, UI.                                                                                                     | All remaining APR rows done; phase-2 tests and OSS e2e green on the Grafana matrix.                                                                                                                                                                                                                                                                                                        |
 | 3     | With RFC 0004 phase 4: Enterprise e2e with separate author and publisher roles.                                                                                                                                                                                  | An `Editor` with Manifest author can't publish own draft; a Manifest publisher can.                                                                                                                                                                                                                                                                                                        |
 
 No feature flag: the rule is the switch and defaults to `off`.
@@ -507,8 +524,8 @@ No feature flag: the rule is the switch and defaults to `off`.
 
 - RFC 0004 (#69) phase 1 — hard dependency for phase 1.
 - RFC 0005 (#71) phase 1 — hard dependency for phase 1.
-- REG-FR-10 compare-and-swap store meeting S1–S10 — hard dependency for phase 2; its design is RFC 0007
-  "App Platform registry store" (#73), which must list S1–S10 as requirements it meets.
+- REG-FR-10 compare-and-swap store meeting S1–S12 — hard dependency for phase 2; its design is RFC 0007
+  "App Platform registry store" (#73), which must list S1–S12 as requirements it meets.
 
 ## 14. Open questions and decisions
 
@@ -631,3 +648,10 @@ No feature flag: the rule is the switch and defaults to `off`.
 | 103 | Codex (4996622214)                                                                                              | Filter growth contradicted S4's promise that edits keep working at capacity.                                                                                                                     | Filters get their own ceiling; at it, publish under `required` fails closed (`authorship_index_full`) while drafts keep working (§6.2).                                                                                                                                                                                                                                                 |
 | 104 | Copilot (4996673835)                                                                                            | Phase-1 definition of done didn't list its partial requirements accurately.                                                                                                                      | Phase-1 parts listed per requirement (§12).                                                                                                                                                                                                                                                                                                                                             |
 | 105 | Copilot (4996673775, 4996673789, review of f7c992e)                                                             | Phase-1 inheritance without a data source; laundering after eviction.                                                                                                                            | Already fixed: inheritance moved to phase 2 in f5b605b (row 93); never-evicted authorship filter in d5f11a9 (row 98).                                                                                                                                                                                                                                                                   |
+| 106 | Codex (4996687446), Copilot (PR comment on 060fe03, #6)                                                         | False positives compound across the Bloom-filter chain until publishing is effectively unavailable.                                                                                              | Replaced by an exact keyed index, one record per manifest hash (S11, §6.2).                                                                                                                                                                                                                                                                                                             |
+| 107 | Copilot (PR comment on 060fe03, #2)                                                                             | Security: at the filter ceiling, edits and discards went unrecorded, so raising the ceiling couldn't recover.                                                                                    | At the index ceiling every operation that would add a pair is refused (any policy); discards, deletes and reads keep working; nothing is recorded partially (§6.2).                                                                                                                                                                                                                     |
+| 108 | Copilot (PR comment on 060fe03, #3)                                                                             | Security: index checks and updates weren't fenced with draft and publish commits.                                                                                                                | Index record read and updated in the same transaction or precondition as the commit (S9, S11); two-backend race test (§6.2).                                                                                                                                                                                                                                                            |
+| 109 | Copilot (PR comment on 060fe03, #4)                                                                             | Security: migration didn't seed the index, so imported content escaped after rollover.                                                                                                           | Imported hashes get `unknownProvenance` records plus phase-1 contributor deny entries; publishing such content needs `legacyContentAck` (§6.2, S8).                                                                                                                                                                                                                                     |
+| 110 | Copilot (PR comment on 060fe03, #5)                                                                             | Security: key loss for evicted authors escaped the fail-closed check.                                                                                                                            | Every index entry carries its key ID; lookups compute under all key IDs in the record and refuse with `identity_key_missing` if any is unavailable (§6.2).                                                                                                                                                                                                                              |
+| 111 | Copilot (PR comment on 060fe03, #1)                                                                             | Security: enabling on an empty org and then losing the policy fell back to `off`.                                                                                                                | S12 activation record written atomically with the enable; a missing policy with the record present enforces `required` (§6.1).                                                                                                                                                                                                                                                          |
+| 112 | Copilot (PR comment on 060fe03, #7)                                                                             | Phase-2 gate still said S1–S6.                                                                                                                                                                   | All gates say S1–S12 and name RFC 0007 (#73) (§6.8, §7, §12, §13).                                                                                                                                                                                                                                                                                                                      |
