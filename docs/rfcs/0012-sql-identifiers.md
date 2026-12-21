@@ -137,13 +137,15 @@ eligibility check can be pinned to the object the statement reads, name resoluti
 
 ## 5. Use cases
 
-1. **Table picker.** A manifest for an event store declares `table` with `kind: "table"` and
-   `scope: {catalog: {schemas: ["events"]}}`. The editor lists `events.*` tables; the panel query is
-   `SELECT count(*) FROM ${table} WHERE $__timeFilter(ts)` and compiles to `FROM "events"."page_views"`.
-2. **Column chooser.** `metric` is a column identifier with `allow: ["cpu", "mem", "disk"]`;
-   `SELECT ts AS time, ${metric} AS value FROM host_stats …`.
-3. **Several columns.** `cols` is a multi-value column identifier; `SELECT ${cols} FROM …` compiles to
-   `"a", "b"` (at most 64 values).
+1. **Column chooser** (phase 1). The template is `SELECT ts AS time, cpu, mem, disk FROM host_stats
+WHERE $__timeFilter(ts)`; `metric` is a column identifier with `allow: ["time", "cpu", "mem",
+"disk"]` and the query declares `project: {columns: "metric"}`; the panel's choice compiles to
+   `SELECT "time", "cpu" FROM (…) AS "__entire_src"` (the time column is listed in the allow-list and
+   the default).
+2. **Several columns and a sort** (phase 1). `cols` is a `multi` column identifier and `sortCol` a
+   single one; `project: {columns: "cols", orderBy: "sortCol", direction: "desc"}` compiles to
+   `SELECT "a", "b" FROM (…) AS "__entire_src" ORDER BY "b" DESC` (at most 64 columns).
+3. **Table picker** (phase 2, after G3 and the Q1 redesign).
 4. **Columns of the chosen table.** `col` is a column identifier with `catalog: {table: "table"}`; the
    editor lists the columns of whatever `table` is set to.
 5. **Dashboard variable.** A `$table` variable feeds the param; the backend checks the interpolated
@@ -178,9 +180,8 @@ eligibility check can be pinned to the object the statement reads, name resoluti
 - **Columns** are a single part (`column`), emitted unqualified, and the template may not qualify them
   either (`t.${col}` is refused, revision 12, §6.3). A multi-part column value could be read as a table in a `FROM` clause
   (`finance.payroll`), so it is refused (revision 3).
-- **Use-site position** is checked by the compiler, not trusted to the author (§6.3): a table reference
-  may appear only as a `FROM`/`JOIN` item, a column reference never there, and neither may be followed
-  by `(` (a quoted name followed by `(` calls a function) or `.`.
+- **Use site** (revision 18): identifier params are used only through the query's `project`; the
+  compiler generates every token around them (§6.3), and the template never references them.
 - `identifier.multi`: columns only; a list of 1–64 values, emitted comma-separated. Default `false`;
   refused on tables (`identifier_multi_table`).
 - `identifier.scope`: exactly one of
