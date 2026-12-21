@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                           |
+| Status         | Draft (revision 7)                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -328,8 +328,12 @@ quote the link or a cursor.
    never follows an `http` link.
 4. **Under the API base path, compared escaped.** The link's _escaped_ path is compared with the base's
    escaped path segment by segment, byte for byte (RFC 0009 §6.4 rule 2): `/v1` accepts `/v1/x`, not
-   `/v1x` or `/v1%2Fx`. In the remainder after the base path, `;`, `%25`, any spelling of an encoded
-   dot (`%2e`, `%2E`), `%2F`, `%5C`, a backslash and `.`/`..` segments are refused. `checkSegments` is not
+   `/v1x` or `/v1%2Fx`. In the remainder after the base path the escaped path is checked against an
+   **allow-list**, not a deny-list: each segment may contain only `A-Z a-z 0-9 - . _ ~ ! $ & ' ( ) * + , = : @`
+   and percent escapes of bytes **outside** printable ASCII (non-ASCII UTF-8 and `%20`). Every other
+   escape (so `%3B`/`%3b`, `%2E`, `%2F`, `%5C`, `%25` in any hex case), a literal `;`, a backslash and
+   `.`/`..` segments are refused, which also closes `/v1/..%3B/admin` for gateways that decode before
+   handling matrix parameters. `checkSegments` is not
    reused: it decodes once and is safe only for manifest paths that `url.PathEscape` already encoded.
 5. **Base query kept.** Every query key of the API base keeps its exact ordered values in the link
    (`?tenant=a` can't become `?tenant=b`).
@@ -361,7 +365,8 @@ same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time 
 **RFC 0009 (#78).** When it lands, its single send-site check (canonical API base with path prefix,
 positions) is **added to** these checks and runs on every page and every hop; this RFC's checks stay as
 the earlier, page-specific refusal. Nothing here weakens RFC 0009; it doesn't need to land first because
-this RFC brings its own path-prefix redirect check for paginated queries.
+this RFC brings its own path-prefix redirect check for paginated queries, shipped in **phase 1** with
+the first paginated strategy (cursor, offset and page requests can be redirected too).
 
 **Continuation tokens are masked.** Cursors and next links can be bearer-like (pre-signed or
 session-bound continuation tokens), and today's redaction only knows the connection's own secrets.
@@ -502,7 +507,7 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
   user info, path escape (`../`, `%2e%2e`, `%2f`), prefix confusion (`/v1x`), echoed bearer token in the
   link, oversized cursor, cursor with CR/LF, repeated cursor, byte budget exceeded on page 3, deadline on
   page 2, cancellation mid-loop, `maxPages` with `warn`, `error` and the alert header (also on the
-  draft path). Also: a valid link answering `302` to a sibling prefix (T13), `..;`, `%252e%252e`,
+  draft path). Also: a valid link answering `302` to a sibling prefix (T13), `..;`, `..%3B`, `..%3b`, `%252e%252e`,
   `/v1%2Fx`, a changed base query value, a secret echoed as `%73…` or double-encoded, a redirect followed
   by a relative link (resolved against the final URL), `$.items` array with exactly `size` and with
   fewer items than `size` (loop continues to the empty page), 10 000 inferred keys × 500 000 rows
@@ -555,10 +560,10 @@ next links (some pre-signed URL APIs) are not supported.
 
 ## 13. Rollout
 
-| Phase | Scope                                                                                                                                                                                                                           | Requirements                                    |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page` with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05, 08…12, 13 (Go summaries), 14…18 |
-| 2     | `link` strategy (header and body) with the next-link checks, fuzz test; Test tab Pages section; samples; e2e; docs                                                                                                              | HTTP-PAG-06, 07, 13 (UI part)                   |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                     | Requirements                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page`; `pagedRedirectPolicy` with its path, query and secret checks and destination trap tests; with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05, 06 (redirects), 08…12, 13 (Go summaries), 14…18 |
+| 2     | `link` strategy (header and body) with the next-link checks, fuzz test; Test tab Pages section; samples; e2e; docs                                                                                                                                                                                                        | HTTP-PAG-06 (next links), 07, 13 (UI part)                      |
 
 Phase 2 ships `link` separately so the destination check gets its own review and fuzzing before any
 upstream-named URL is followed. An old manifest is unaffected; a new one opts in explicitly, and its
@@ -571,7 +576,7 @@ set to `Done`.
 ## 14. Dependencies
 
 - TST-FR-05 mock API server (done, #57) for pagination endpoints.
-- RFC 0009 (#78) is **not** a prerequisite: phase 2 brings its own path-prefix redirect check for
+- RFC 0009 (#78) is **not** a prerequisite: phase 1 brings its own path-prefix redirect check for
   paginated queries (§6.5); when RFC 0009 lands its send-site check is added on every page.
 - RFC 0001 (#61) counts pages as calls if it lands later.
 
@@ -631,3 +636,5 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 32  | Copilot (MEDIUM 8)                                                                                     | Whole-value placement not enforced at runtime                                                                                                                                                                                                         | §6.2: page variables resolve only as a whole template; embedded references fail the query; test past the validator                                                                                                  |
 | 33  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997775722)) | Offset advancing by `size` skips records when the API silently caps the page size                                                                                                                                                                     | Offset advances by the page's raw item count (`items`, unflattened), so a capped page continues at the right offset; the empty page ends the loop; test with `size: 200` capped at 100 (supersedes row 11's choice) |
 | 34  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997775732)) | Cursor in a JSON request body not masked in summaries                                                                                                                                                                                                 | Body values rendered from `${__page.cursor}` are masked as `<cursor>`, the preview built from a masked render before truncation; body-cursor summary test                                                           |
+| 35  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997789886)) | Phase 1 strategies can be redirected but the stricter redirect policy was deferred to phase 2                                                                                                                                                         | `pagedRedirectPolicy` and its trap tests move to phase 1; only next-link following waits for phase 2 (§13, §14)                                                                                                     |
+| 36  | Codex (P1, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997789876)) | `/v1/..%3B/admin` passes the deny-list                                                                                                                                                                                                                | Step 4 is now an allow-list: only unreserved and safe sub-delims, percent escapes only for non-ASCII bytes and `%20`; `%3B` in any case refused; trap tests and fuzz seeds                                          |
