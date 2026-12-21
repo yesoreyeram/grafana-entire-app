@@ -117,6 +117,7 @@ func TestSummaryBody(t *testing.T) {
 		{"redacted", `{"token":"s3cret"}`, `{"token":"***"}`},
 		{"truncated on a rune boundary", long, strings.Repeat("é", maxSummaryBodyChars) + "…"},
 		{"secret straddling the cut", strings.Repeat("a", maxSummaryBodyChars-2) + "s3cret", strings.Repeat("a", maxSummaryBodyChars-2) + "**…"},
+		{"longer than the read limit", strings.Repeat("d", maxQuotedRequestBytes+10), strings.Repeat("d", maxSummaryBodyChars) + "…"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -250,7 +251,7 @@ func TestPreview(t *testing.T) {
 		{"redacted", `{"echo":"s3cret"}`, `{"echo":"***"}`},
 		{"invalid UTF-8 dropped", "a\xffb", "ab"},
 		{"cut after redaction", strings.Repeat("b", maxSummaryBodyChars-1) + "s3cret tail", strings.Repeat("b", maxSummaryBodyChars-1) + "*…"},
-		{"longer than the window", strings.Repeat("c", previewWindowBytes+5), strings.Repeat("c", maxSummaryBodyChars) + "…"},
+		{"longer than the redaction window", strings.Repeat("c", 100<<10), strings.Repeat("c", maxSummaryBodyChars) + "…"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

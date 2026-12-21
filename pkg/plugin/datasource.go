@@ -247,7 +247,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	creds := credentialsOf(m)
 	ex := exchange{request: summarizeRequest(req, creds, d.redact)}
 	started := time.Now()
-	res, err := doJSON(d.client, req, d.responseLimit)
+	res, err := doJSON(d.client, req, d.responseLimit, d.redact)
 	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
 	if qm.Inspect {
 		ex.response.inspect(res, creds, d.redact)
@@ -319,7 +319,7 @@ func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResul
 	if err != nil {
 		return d.unhealthy(err)
 	}
-	if _, err := doJSON(d.client, req, d.responseLimit); err != nil {
+	if _, err := doJSON(d.client, req, d.responseLimit, d.redact); err != nil {
 		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil

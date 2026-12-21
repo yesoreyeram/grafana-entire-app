@@ -81,7 +81,7 @@ description = "Go unit tests with the race detector and coverage"
 run = "go test -race -count=1 -coverprofile=coverage.out ./pkg/..."
 
 [tasks."test:fuzz"]
-description = "Short fuzz run for parsers, template references, the manifest schema, message quoting, JSON request bodies, the URL builder, time parsing, body previews, the host policy, the SQL template compiler and redaction of JSON values (FUZZTIME per target, default 30s)"
+description = "Short fuzz run for parsers, template references, the manifest schema, message quoting, JSON request bodies, the URL builder, time parsing, body previews and error quotes, the host policy, the SQL template compiler and redaction of JSON values (FUZZTIME per target, default 30s)"
 run = [
   "go test -run='^$' -fuzz=FuzzEval -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzReferences -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
@@ -92,6 +92,7 @@ run = [
   "go test -run='^$' -fuzz=FuzzFrameRedactorJSON -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzParseTime -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzPreview -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
+  "go test -run='^$' -fuzz=FuzzRedactThenCut -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzParse -fuzztime=${FUZZTIME:-30s} ./pkg/netguard",
   "go test -run='^$' -fuzz=FuzzCompile -fuzztime=${FUZZTIME:-30s} ./pkg/sqltemplate",
 ]

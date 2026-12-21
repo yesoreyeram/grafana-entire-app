@@ -34,7 +34,7 @@ func TestDecodeJSON(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := decodeJSON([]byte(c.body), c.contentType)
+			got, err := decodeJSON([]byte(c.body), c.contentType, redactWords("s3cret"))
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, c.wantErr)
