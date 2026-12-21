@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 29)                                                                                                                                                          |
+| Status         | Draft (revision 30)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -199,7 +199,10 @@ Validation rules (both validators, same messages, fixtures in `pkg/manifest/test
   `url.Values` and `RenderJSONBody` (SEC-FR-10).
 - Only the variables of the declared strategy are allowed (`${__page.cursor}` with `type: offset` is an
   error).
-- `compare.go` lists adding, removing or changing `pagination` in `ChangeSummary.Changes`
+- A change to a query's `scope` or `continuationKeys` that its connections' approvals no longer cover
+  is listed in `ChangeSummary.Breaking` (connections fail before page 2 until re-approved), in Go and
+  TypeScript, with comparison fixtures; HTTP-PAG-14 says so.
+- `compare.go` lists every other addition, removal or change of `pagination` in `ChangeSummary.Changes`
   (`pkg/manifest/compare.go:13-16`) with a fixed message ("query X: pagination changed, row counts may
   change"), not in `Breaking`: connections keep working. The TypeScript `compareManifests` matches.
 
@@ -223,9 +226,13 @@ that takes the same registry lock as publishing, and every registry write re-rea
 lock and writes back the value it just read, so a registry save can't restore a switch an admin turned
 off (`registry.Service.update` saves a whole-settings snapshot today). Publishing checks the switch from
 that fresh read. Across replicas, until RFC 0007's compare-and-swap store, a publish racing a switch-off
-can still land; this gate is a rollout aid, not a security boundary, and the worst case is the
-fail-closed one above (older replicas reject that manifest). A test interleaves a registry write with a
-switch-off.
+can still land, and a replica holding a stale whole-settings snapshot can even write the switch back
+on. The design does not rely on the switch for safety: an older replica rejects any manifest with
+`pagination` on its own (fail closed), so a switch that stays on only means paginated manifests keep
+failing on not-yet-upgraded replicas, never that one is mis-executed. An atomic, sticky switch-off
+comes with RFC 0007's compare-and-swap store (a dependency, §14); until then the rollback runbook is:
+turn the switch off, wait one registry cache TTL, confirm it reads off on every replica, repeat if not.
+Tests interleave a registry write with a switch-off in one process and across two simulated replicas.
 
 ### 6.2 Page variables
 
@@ -246,6 +253,19 @@ An empty query value is already left out (`addQueryValue`), so page 1 of a curso
 body with `json.Number` (`UseNumber`), never through `float64`, so `9007199254740993` is sent back
 exactly; until HTTP-FR-13 (#68) makes `UseNumber` the default decoder, the paging loop decodes with it
 for the cursor lookup. A test covers a cursor above 2^53.
+
+**Totals are well-formed.** A declared `total` or `totalPages` must select exactly one non-negative JSON
+integer (read as `json.Number`, at most 2^53); missing, negative, fractional, non-numeric or multiple
+matches fail the query, with fixtures for each.
+
+**Runtime-owned names.** A page variable may not be used in a `request.query` key equal to the API key
+parameter name (`apiKeyName(m)` when `apiKey.in: query`): the runtime sets that parameter after rendering
+and would overwrite the cursor. Validation and a runtime check refuse it.
+
+**No secrets in paginated URLs.** For every strategy, validation rejects a `secret` connection field (or
+`${config.<secret>}`) in `request.path`, `request.query` or `scope` of a paginated query, because step 6
+refuses any URL carrying a secret on every page; credentials go only through `auth` (`setAuth`, the API
+key setter). Validator and runtime fixtures cover each slot.
 
 **Every rebuilt request is checked like a link.** Before each page of any strategy is sent, its final
 URL passes step 6 (no connection secret in any decoded component or in the decoded path and query as a
@@ -433,12 +453,20 @@ quote the link or a cursor.
    scope must be a segment prefix of `request.path`'s **template** that keeps every templated segment
    (so `/api/tenants/` is invalid for `/api/tenants/${config.tenant}/items`): a scope can widen the static
    tail, never drop a tenant-bearing segment. At runtime the rendered scope must also contain page 1's
-   rendered path segment-wise (page 1's path starts with it), and the scope's own segments pass the same
-   allow-list as an upstream suffix, so a scope like `/v1/..;` can't grant an exemption.
+   rendered path segment-wise (page 1's path starts with it), and the scope's **literal** segments pass the same
+   allow-list as an upstream suffix, so a scope like `/v1/..;` can't grant an exemption; segments produced
+   by rendering a template value through `renderPath` (a tenant `a/b` rendered as `a%2Fb`) are trusted
+   like page 1's frozen path (encoded-tenant test). Scope templates may reference only `${config.*}`
+   values, never query params, so a scope renders identically on every run of a connection.
    Because a tenant can also be a **literal** segment (`/api/tenants/a/items`), any scope shorter than page
-   1's rendered path is a widening that the **connection** must approve: the connection editor shows the
-   rendered scope and stores the approved value (`jsonData.paginationScope`); a scope that differs from
-   the approved value, or any widening without one, is refused before page 2 with an actionable error.
+   1's rendered path is a widening that the **connection** must approve, **per query**, and so is any
+   non-empty `continuationKeys`: the connection editor lists each paginated query's scope template (and
+   its rendering for this connection) and its continuation keys, and stores the approved values in
+   `jsonData.paginationApprovals[<queryId>] = {scope, continuationKeys}`; a query whose scope or keys
+   differ from its approval, or that widens without one, is refused before page 2 with an actionable
+   error. `continuationKeys` may not name a key that `request.query` binds to a literal or a
+   `${config.*}` value (a connection-bound `tenant` can never become mutable). Multi-query and
+   sibling-tenant (`tenant` listed as a continuation key, not approved) fixtures.
    Without a declared scope, links must keep page 1's exact path. Literal-tenant trap test
    (`/api/tenants/a/items`, scope `/api/tenants/`, link to `/api/tenants/b/export`, not approved). Validation fixture and a broad-scope sibling-tenant trap test. Every
    query key declared in `request.query` (other than page variables **and keys listed in
@@ -524,16 +552,23 @@ that can't be sanitized is withheld; continuation values never reach returned fr
 `next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame mapping when it
 is an opaque token (a string of at least 8 characters) **outside** the records `frame.rows` selects (so
 `frame.rows: "$"` with inferred fields shows `<continuation>`); a cursor that is part of a record,
-such as `next: "$.items[-1].id"`, is result data and stays intact, as do numeric and short cursors, and `frameRedactor` also masks
+such as `next: "$.items[-1].id"`, is result data (the root object selected by `frame.rows: "$"` is an
+envelope, not a record, so its `next` is still masked) and stays intact, as do numeric and short cursors, and `frameRedactor` also masks
 continuation **tokens** seen in the query. A cursor whose `next` node lies inside a record selected by
-`frame.rows` (a record ID such as a UUID) is result data: it is **not registered** as a frame token, so
+`frame.rows` **as an element of an array** (a record ID such as a UUID), or whose value equals a field
+value of a row on the same page (`$.next_cursor` repeating `$.items[-1].id`), is result data: it is **not
+registered** as a frame token, so
 merged-frame redaction leaves it and the joins built on it intact (it is still masked in URLs, summaries,
 traces and logs); a fixture uses a UUID record ID as the cursor. To avoid altering ordinary data, frame masking applies to
 opaque tokens only: string cursors of at least 8 characters and next-link URLs; page numbers, offsets,
 numeric cursors and shorter strings are counters, are not treated as secrets in frames (they stay masked
 structurally in URLs, summaries and logs), and a short-token collision test (`page=2` vs a cell
-`item-2`) asserts the cell is untouched. Matching uses one precomputed, bounded matcher (all spellings
-built once, at most 100 tokens) and checks the query context every 10 000 cells, so redaction can't run
+`item-2`) asserts the cell is untouched. Matching does **not** enumerate escaped spellings (that grows exponentially):
+each text is normalised once into a decoded view (percent-decoding and JSON unescaping) with a map back to
+source positions, tokens are matched on that view with one automaton, and the mapped source spans are
+masked; text that can't be decoded unambiguously is withheld instead. At most 1 000 continuation values
+are tracked per query; reaching that bound stops the query with `budget` before another request. The
+work checks the query context every 10 000 cells, so redaction can't run
 past the deadline or a cancellation; and transport errors for pages after the first name the
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
@@ -760,11 +795,11 @@ next links (some pre-signed URL APIs) are not supported.
 
 ## 13. Rollout
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                     | Requirements                                                                    |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 0     | **Gate** (evidence on the minimum and latest supported Grafana, recorded in the RFC): alert evaluation ignores frame notices; a query error with status 4xx/5xx follows the rule's configured error state; `FromAlert` is set on alert and recording-rule queries. If any fails, D3 is redesigned before phase 1.         | none                                                                            |
-| 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page`; `pagedRedirectPolicy` with its path, query and secret checks and destination trap tests; with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05, 06, 07 and 20 (redirect parts), 08…12, 13 (Go summaries), 14…19 |
-| 2     | `link` strategy (header and body) with the next-link checks, fuzz test; Test tab Pages section; samples; e2e; docs                                                                                                                                                                                                        | HTTP-PAG-06, 07 and 20 (next-link parts), 13 (UI part)                          |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                     | Requirements                                                                                                          |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| 0     | **Gate** (evidence on the minimum and latest supported Grafana, recorded in the RFC): alert evaluation ignores frame notices; a query error with status 4xx/5xx follows the rule's configured error state; `FromAlert` is set on alert and recording-rule queries. If any fails, D3 is redesigned before phase 1.         | none                                                                                                                  |
+| 1     | Format and validators (Go, TS, schema, fixtures, compare); runtime loop for `cursor`, `offset`, `page`; `pagedRedirectPolicy` with its path, query and secret checks and destination trap tests; with runtime placement checks; budgets; truncation; status table; admin switch and per-connection ceiling; metrics, logs | HTTP-PAG-01…05 (non-link parts), 06, 07 and 20 (redirect parts), 08…12, 13 (Go summaries), 14…19 (16: first switch)   |
+| 2     | `link` strategy (header and body) with the next-link checks, fuzz test; Test tab Pages section; samples; e2e; docs                                                                                                                                                                                                        | HTTP-PAG-01, 02 and 16 (link parts: format, validation, second switch), 06, 07 and 20 (next-link parts), 13 (UI part) |
 
 Phase 2 ships `link` separately so the destination check gets its own review and fuzzing before any
 upstream-named URL is followed. Phase-1 validators **reject** `type: link` ("not supported by this
@@ -935,3 +970,20 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 128 | Copilot r10 (comment 7906166146 #1)                                                                             | `totalPages` can't prove capped pages complete                                                                                                                                                                                                        | `page`: a short non-last page always fails; a short last page needs a matching item `total`; fixture (400 records, `size=200`, capped at 100, `totalPages=2`)                                                                |
 | 129 | Copilot r10 (#2)                                                                                                | HTTP-PAG-11 and HTTP-PAG-18 disagree with §6.3/§6.5                                                                                                                                                                                                   | Requirements aligned: offset vs page short-page rules; frame masking limited to opaque, non-record tokens                                                                                                                    |
 | 130 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998629210))          | `page` can't declare the item `total` its short-last-page rule needs                                                                                                                                                                                  | `total` allowed for `page` with start-adjusted arithmetic `max(0, total - (start - firstPage) × size)`; fixture: 250 items in 100/100/50 with `totalPages: 3`, `total: 250` succeeds                                         |
+| 131 | Copilot r11 (4998773049)                                                                                        | Default selector with index or non-terminal wildcard                                                                                                                                                                                                  | Already fixed in revision 26 (row 115)                                                                                                                                                                                       |
+| 132 | Copilot r11 (4998773086)                                                                                        | Cross-replica switch restoration                                                                                                                                                                                                                      | Safety doesn't rely on the switch (older replicas fail closed); atomic sticky switch-off depends on RFC 0007; rollback runbook; two-replica interleaving test; **owner to confirm**                                          |
+| 133 | Copilot r11 (4998773125)                                                                                        | Missing collection ends the loop                                                                                                                                                                                                                      | Already fixed in revision 26 (row 117)                                                                                                                                                                                       |
+| 134 | Copilot r11 (4998773175)                                                                                        | `continuationKeys` can make a tenant key mutable without approval                                                                                                                                                                                     | Non-empty `continuationKeys` needs per-query connection approval; keys bound to literals or `${config.*}` can't be listed; sibling-tenant fixture                                                                            |
+| 135 | Copilot r11 (4998773209)                                                                                        | Root-object envelope treated as a record                                                                                                                                                                                                              | Only array elements are records; root envelope `next` still masked                                                                                                                                                           |
+| 136 | Copilot r11 (4998773251)                                                                                        | Enumerating escaped spellings grows exponentially                                                                                                                                                                                                     | Normalised decoded view with position mapping and one automaton; undecodable text withheld                                                                                                                                   |
+| 137 | Copilot r11 (4998773295)                                                                                        | More than 100 continuation values                                                                                                                                                                                                                     | Bound of 1 000 per query, fail closed with `budget` before another request                                                                                                                                                   |
+| 138 | Copilot r11 (4998773359)                                                                                        | Totals values undefined                                                                                                                                                                                                                               | Exactly one non-negative JSON integer (≤ 2^53) or the query fails; fixtures                                                                                                                                                  |
+| 139 | Copilot r11 (4998773405)                                                                                        | API key query name overwrites a page variable                                                                                                                                                                                                         | Page variables refused in the API key parameter's key (validation and runtime)                                                                                                                                               |
+| 140 | Copilot r11 (4998773452)                                                                                        | Scope changes needing re-approval aren't breaking                                                                                                                                                                                                     | Listed in `ChangeSummary.Breaking` in Go and TS; HTTP-PAG-14                                                                                                                                                                 |
+| 141 | Copilot r11 (4998773488)                                                                                        | Secret fields in paginated URLs validate but fail at runtime                                                                                                                                                                                          | Validation rejects secret fields in `request.path`, `request.query` and `scope` for every strategy                                                                                                                           |
+| 142 | Copilot r11 (4998773535)                                                                                        | Empty discovery page with `totalPages: 0`                                                                                                                                                                                                             | Already fixed in revision 27 (row 127)                                                                                                                                                                                       |
+| 143 | Copilot r11 (4998773583)                                                                                        | Scope compared without the base path                                                                                                                                                                                                                  | Already fixed in revision 26 (row 125)                                                                                                                                                                                       |
+| 144 | Copilot r11 (4998773621)                                                                                        | Encoded tenant in a templated scope fails the allow-list                                                                                                                                                                                              | Rendered template segments trusted; allow-list for literal scope segments only; encoded-tenant test                                                                                                                          |
+| 145 | Copilot r11 (4998773671)                                                                                        | One connection-wide approval can't cover several queries or parameterized scopes                                                                                                                                                                      | Per-query approvals of the template; scope templates use `${config.*}` only; multi-query fixture                                                                                                                             |
+| 146 | Copilot r11 (4998773723)                                                                                        | External cursor equal to a record ID masks the record                                                                                                                                                                                                 | A cursor whose value equals a row field on the same page isn't registered as a frame token; fixture                                                                                                                          |
+| 147 | Copilot r11 (4998773772)                                                                                        | HTTP-PAG-16 lacks the second switch; link parts not split                                                                                                                                                                                             | Requirement covers both switches; rollout table splits link parts of HTTP-PAG-01/02/16 into phase 2                                                                                                                          |
