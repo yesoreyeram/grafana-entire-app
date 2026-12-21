@@ -130,8 +130,8 @@ A new package `pkg/governor` owns the state; `pkg/plugin` calls it where attempt
 
 - **HTTP:** `doJSON` (`pkg/plugin/response.go`) is the only upstream send site (queries at
   `datasource.go:253`, health check at `datasource.go:334`; RFC 0009 makes it the binding-check site
-  too). It becomes `d.send(ctx, req, policy)`, which calls `Gov.Do` (§6.7): deadline, breaker, destination and
-  connection slots, bucket, `client.Do`, release, classify, maybe retry. RFC 0008's OAuth2 token requests go through the same
+  too). It becomes `d.send(ctx, req, policy)`, which calls `Gov.Do` (§6.7): deadline, breakers, connection,
+  destination and process slots, buckets, `client.Do`, release, classify, maybe retry. RFC 0008's OAuth2 token requests go through the same
   helper and are attempts on the connection (their own destination for the aggregate limits).
 - **Redirect hops** are attempts: `redirectPolicy` (`redirect.go`) admits each hop it allows against
   the connection bucket **and the hop target's own destination** (revision 3): it checks that
@@ -380,8 +380,8 @@ type Limits struct{ Concurrency, CallsPerMinute, MaxRetries int }
 // closed when the registry is full and nothing is evictable.
 func For(conn ConnKey, settingsHash [32]byte, l Limits) (*Gov, error)
 
-// Do runs one logical call under one deadline: breaker, destination and
-// connection slots, bucket, attempt, classification and retries. attempt is
+// Do runs one logical call under one deadline: breakers, connection,
+// destination and process slots, buckets, attempt, classification and retries. attempt is
 // called once per try with a fresh clone of the original request.
 func (g *Gov) Do(ctx context.Context, dest Dest, p RetryPolicy,
     attempt func(ctx context.Context) (Outcome, error), opts ...Option) error
