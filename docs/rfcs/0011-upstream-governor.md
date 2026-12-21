@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                                                                                            |
+| Status         | Draft (revision 7)                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -207,13 +207,15 @@ fixes a URL or credential isn't locked out (U9); the destination breaker doesn't
 Only entries that are **in use** (with holders or waiters) are pinned, and those are bounded by the
 process caps (256 in flight plus 1 024 waiters, far below the table size). Eviction is **lossless**:
 
-- An idle entry whose state is **no more permissive than a new entry's** (breaker closed, bucket at or
-  above a new entry's quarter level, retry budgets at or above a new entry's zero) is simply deleted:
+- An idle entry whose state is **no more permissive than a new entry's** (breaker closed with **no
+  fault history**: no fault in the rolling window and zero consecutive faults; bucket at or above a new
+  entry's quarter level; retry budgets at or above a new entry's zero) is simply deleted:
   re-creating it can't grant anything the evicted entry didn't have.
 - Any other idle entry is **compacted** to a **tombstone** holding its full accounting (breaker state,
-  cool-down level and end, bucket level and timestamp, both retry budgets; 64 bytes). A re-created entry
+  cool-down level and end, the consecutive-fault count and the rolling window's per-bucket counts, bucket level and timestamp, both retry budgets; 64 bytes). A re-created entry
   resumes from the tombstone, with the bucket refilled for the elapsed time. A tombstone is deleted once
-  its state has recovered to a new entry's (the bucket refills to a quarter within 15 s; the breaker
+  its state has recovered to a new entry's (the bucket refills to a quarter within 15 s; the fault
+  window empties within 30 s; the breaker
   closes after its cool-down, at most 5 min plus its probe), so tombstones are short-lived.
 - **Bounds and fairness.** Tombstones are bounded process-wide (20 000) and per org by the same fair
   share as entries, `max(64, capacity / number of orgs holding entries or tombstones)`. Eviction takes
@@ -406,9 +408,38 @@ It is a small own implementation with an injected clock (~80 lines), because it 
 lands), the host-policy dialer (dial-time SSRF check), the redirect policy and the response limit.
 Nothing from the failed response (no `Location`, no header) changes the retried request.
 
-**Transport replays are made impossible where the policy forbids them** (revision 6, replacing revision
-5's cancel-at-`GotConn`, which can't stop a write already queued). Go's transports re-send a request
-inside one `RoundTrip` in these cases only:
+**Transport replays** (revision 7, replacing revision 6's `GetBody` rule, which broke 307/308
+redirects with a body and didn't cover bodiless requests). Go's transports may re-send a request inside
+one `RoundTrip`: HTTP/1 only on a **reused** connection (when nothing was written, or, for requests it
+considers replayable, `GET`/`HEAD`/`OPTIONS`/`TRACE` or carrying `Idempotency-Key`/`X-Idempotency-Key`,
+when the server closed it before the first response byte), and HTTP/2 on `REFUSED_STREAM` or an
+uncovering `GOAWAY` (up to six times). The governor therefore uses **two transports** per connection,
+both built from the same SDK options, dialer, host policy and middlewares:
+
+- the **pooled** transport (keep-alives, HTTP/2 when negotiated) for requests whose policy allows
+  retries: `GET`/`HEAD` queries and health requests, and opted-in `POST` queries, when `maxRetries > 0`;
+- a **single-use** transport (`DisableKeepAlives: true`, HTTP/2 disabled with an empty `TLSNextProto`)
+  for every request whose policy forbids a replay: a non-opted `POST` query, every `POST` health request
+  (with or without an idempotency header, bodiless or not), and any request when `maxRetries` is 0. A
+  connection is never reused, so HTTP/1 can't replay, and HTTP/2's stream retries can't happen. Request
+  bodies keep their `GetBody`, so 307/308 redirects with a body still work (`redirectPolicy` decides
+  them as today). The cost, a new TCP and TLS handshake per such request, falls only on requests that
+  opted out of retries.
+
+On the pooled transport, internal replays are observed with `httptrace` **per transport round trip**: a
+thin RoundTripper directly around the transport opens a trace scope for each call, so a redirect hop
+(a new `RoundTrip`, already admitted by `AdmitHop`) is never mistaken for a replay; only a second
+`GotConn` inside one scope is. Each replay is **charged after the fact** to both buckets and both retry
+budgets, which may go **below zero without a floor**, so every replay is paid for exactly by delaying
+later attempts. A replay after the request was written (an HTTP/1 idle close) counts against
+`maxRetries` and as a retry in metrics; a replay of a request the upstream provably never processed
+(nothing written, `REFUSED_STREAM`, uncovering `GOAWAY`) counts as `kind="transport_replay"` but not
+against `maxRetries`, since the upstream processed it at most once. Tests against a trap server over
+HTTP/1 and HTTP/2: a bodiless `POST` health request with `Idempotency-Key` and a non-opted `POST` are
+never re-sent after a reused-connection close (they never use a reused connection); a non-retry-enabled
+`POST` and a `POST` health request follow a same-origin 307/308 with their body; repeated
+`REFUSED_STREAM` on a pooled `GET` is charged exactly; `maxRetries: 0` requests never replay; a redirect
+over a new connection isn't counted as a replay.
 
 - HTTP/1, on a **reused** connection, when **nothing** was written: the upstream received no byte;
 - HTTP/2, on `REFUSED_STREAM` or a `GOAWAY` whose last stream ID is below the request's: the protocol
@@ -465,6 +496,11 @@ States per connection and per destination: `closed` → `open` → `half-open` �
   denial, `budget=time`) returns the probe permit and the breaker stays half-open.
 - **Check now.** A datasource resource `POST check-now` runs the **published** manifest's health
   request as the probe, at most once per 10 s per connection; it doesn't reset the cool-down doubling.
+  It goes through `Gov.Probe` (§6.7, revision 7), which admits it through **both** open breakers as
+  their half-open probe: the connection breaker's, and the destination breaker's when that one is open
+  too (one probe permit each, returned if the probe doesn't reach the upstream). Its outcome is recorded
+  on both, so a success closes both and a fault reopens both with the doubled cool-down. Slots, buckets
+  and the alert reserve still apply.
   It answers callers with `datasources:write` on the connection, checked through Grafana's authorization
   API (fail closed), as `credential-status` in RFC 0009. Save & test by such a caller does the same.
   Drafts never change breaker state and are refused while it is open. A manifest without a health
@@ -521,6 +557,12 @@ func (g *Gov) AdmitHop(ctx context.Context, dest Dest) (hop *Hop, err error)
 // Reserve takes n tokens now (n ≤ max(1, capacity/10)) or fails; attempts
 // made with WithReservation(r) consume them; Release refunds the rest.
 func (g *Gov) Reserve(ctx context.Context, dest Dest, n int) (*Reservation, error)
+
+// Probe runs the published health request as the half-open probe of the
+// connection and, if open, the destination breaker (check-now, Save & test),
+// at most once per 10 s per connection.
+func (g *Gov) Probe(ctx context.Context, dest Dest,
+    attempt func(ctx context.Context) (Outcome, error)) error
 
 func (g *Gov) Status() Status // state, next probe, in-flight, waiters, limits; no values
 ```
@@ -587,9 +629,9 @@ server admins, a hostile or broken upstream, a network attacker.
 **Residual risks.** R1: limits are per replica; N replicas allow N × the limit (documented, shown on the
 bundled dashboard). R2: a viewer who can make the upstream fail can pause interactive queries on that
 connection for a cool-down; alerts keep running. R3: an upstream that answers 200 with an error body is
-invisible to the breaker. R4: Go's transports may still re-send a bodiless `GET`/`HEAD` after an idle-connection close, or a
-request the upstream provably never processed; these are charged after the fact as debt, not admitted
-beforehand (§6.4). R5: slots and queues are enforced from the first release, so a
+invisible to the breaker. R4: on the pooled transport Go may still re-send a retry-enabled request after an idle-connection
+close, or a request the upstream provably never processed; these are charged after the fact (no floor),
+not admitted beforehand (§6.4). R5: slots and queues are enforced from the first release, so a
 connection that today runs more than 8 attempts at once (or queues more than 64) is limited on upgrade.
 
 ## 8. UX
@@ -799,3 +841,9 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 64  | Copilot re-review of ce1311c, item 4 (security) | Tombstones have no process-wide bound                                                                                                                                                                                                                           | 20 000 process-wide and a per-org fair share; the org over its share is refused, nobody's state is reset (§6.1) (revision 6)                                                                                                                    |
 | 65  | Copilot re-review of ce1311c, note              | §9 metric lacks `transport_replay`                                                                                                                                                                                                                              | Added to the `kind` label (revision 6)                                                                                                                                                                                                          |
 | 66  | Codex (P2), §6.4                                | A `POST` health request with `Idempotency-Key` could be replayed by the transport                                                                                                                                                                               | Covered by the `GetBody` rule and its trap test (revision 6)                                                                                                                                                                                    |
+| 67  | Copilot re-review of aadc942, item 1 (security) | A bodiless `POST` health request with `Idempotency-Key` can still be replayed with `GetBody` nil                                                                                                                                                                | Policy-forbidden requests use a single-use transport (no keep-alive, no HTTP/2), so no reused connection exists to replay on (§6.4) (revision 7)                                                                                                |
+| 68  | Copilot re-review of aadc942, item 2 (security) | HTTP/2 can retry up to six times, past the debt floor and `maxRetries`                                                                                                                                                                                          | Single-use transport for `maxRetries: 0` and forbidden requests; pooled replays charged without a floor; unprocessed replays don't count against `maxRetries`, post-write ones do (§6.4) (revision 7)                                           |
+| 69  | Copilot re-review of aadc942, item 3            | Redirect hops counted as transport replays                                                                                                                                                                                                                      | Trace scope per transport round trip; only a second `GotConn` inside one scope is a replay; test (§6.4) (revision 7)                                                                                                                            |
+| 70  | Copilot re-review of aadc942, item 4            | Check now has no path through an open breaker                                                                                                                                                                                                                   | `Gov.Probe` admits it as the half-open probe of both open breakers and records the outcome on both; test with both open (§6.5, §6.7) (revision 7)                                                                                               |
+| 71  | Codex (P2), §6.4                                | A nil `GetBody` breaks 307/308 redirects with a body                                                                                                                                                                                                            | `GetBody` rule removed; redirects keep their body; test (§6.4) (revision 7)                                                                                                                                                                     |
+| 72  | Codex (P2), §6.1                                | Deleting closed entries drops fault history                                                                                                                                                                                                                     | Deletion needs empty fault history; tombstones keep consecutive faults and window counts; nine-faults test (§6.1) (revision 7)                                                                                                                  |
