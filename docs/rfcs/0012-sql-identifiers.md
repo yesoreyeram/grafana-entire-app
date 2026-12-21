@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                                                                                                                                             |
+| Status         | Draft (revision 7)                                                                                                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                                     |
 | Area           | sql, manifest, security, ui                                                                                                                                                                                                                                                                    |
@@ -237,7 +237,7 @@ in a position it positively recognises; anything unrecognised or ambiguous is re
 
 - **Statement:** the template must be one `SELECT` or `WITH … SELECT` query. Any of `INSERT`,
   `UPDATE`, `DELETE`, `MERGE`, `OUTPUT`, `RETURNING`, `INTO`, `EXEC`, `EXECUTE`, `CALL`, `DO`, `SET`,
-  `COPY`, `GRANT`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE` or a `;` outside literals and comments, at any
+  `COPY`, `GRANT`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `TABLE` (PostgreSQL's `TABLE name` is `SELECT * FROM name`, revision 7), `LATERAL` or a `;` outside literals and comments, at any
   depth, makes every identifier reference in the template refused (D17). So `DELETE ${col} OUTPUT
 DELETED.x` can't treat a column value as a target, even where the database user could delete.
 - **Contexts:** `select-list`, `from`, `expression` (`WHERE`, `HAVING`, `ON`, `GROUP BY`, `ORDER BY`,
@@ -261,7 +261,7 @@ hasn't landed) and again at every run, from the same code. Regression fixtures i
 `FROM ${col}`, `FROM (${col})`, `FROM (a JOIN ${col} …)`, `${col}(1)`, `${table}.x`, `x.${table}`,
 `JOIN ${col}`, a column in a `FROM` comma list, `FROM a JOIN b ON true, ${col} p`,
 `JOIN b ON a.x = ${col}`, `DELETE ${col} OUTPUT DELETED.x`, `SELECT …; SELECT ${col}`, and a quoted
-function name (`"pg_read_file"(…)`); real-database negative tests run SQL Server `DELETE … OUTPUT` and
+function name (`"pg_read_file"(…)`), `SELECT EXISTS (TABLE ${col})`; real-database negative tests run SQL Server `DELETE … OUTPUT` and
 MySQL `FROM (${col})`.
 
 `sqltemplate.Input.Lookup` keeps its signature; a new `Input.Identifier func(name string)
@@ -300,20 +300,21 @@ Before compiling, `checkIdentifiers(qt, v, catalog)` checks table params first, 
    refused from the negative cache with `identifier_out_of_scope` and counted with `reason="catalog_refresh_throttled"`.
    So random values cost at most one catalog read per key per 15 s, and a table created a moment ago
    works after at most 15 s.
-5. **Eligibility at use, pinned** (revisions 3–6): for every table reference, both scopes, the query
-   runs in one read-only transaction that first takes **`LOCK TABLE <schema>.<table> IN ACCESS SHARE
-MODE`** (allowed in read-only transactions; it conflicts with the `ACCESS EXCLUSIVE` lock that
-   `DROP`, `ALTER … RENAME` and `ATTACH`/`DETACH PARTITION` need, and is held until the rollback), then
-   runs `tableInfo(schema, table)` (type, foreign descendants and the schema **as the database resolved
-   it** through `to_regclass`), then the statement. Because the lock is taken before the check and held
-   through the statement, the object checked is the object read: a drop-and-replace or rename waits
-   until the query ends. A missing or ineligible table, or a resolved system schema, is
-   `identifier_out_of_scope` and the statement isn't sent; this doesn't depend on the snapshot's age or
-   size. Lock waits are bounded by the statement timeout (`lock_timeout` set to it). This is
-   PostgreSQL only: on MySQL/MariaDB, SQL Server and ClickHouse (which has no transactions,
-   `pkg/sqlrun/sqlrun.go:98-103`) no read-only mechanism pins the object without touching its data, so
-   table identifiers are out of scope there until gate G3 shows one (D16). Collation aliases (SQL Server
-   `sýs`) and temporary-table prefixes stay covered by §6.2 for column names and by G3 for tables.
+5. **Eligibility at use, pinned** (revisions 3–7): on PostgreSQL every table reference, both scopes,
+   is compiled as **`ONLY "schema"."table"`**, so the scan never includes inheritance children or
+   partitions, and **partitioned tables (relkind `p`) are ineligible** (revision 7: `ATTACH PARTITION`
+   takes only `SHARE UPDATE EXCLUSIVE` on the parent, which no lock a read-only transaction may take
+   conflicts with, so the descendant tree can't be pinned; `ONLY` makes it irrelevant for every other
+   table). The query's read-only transaction then takes **`LOCK TABLE ONLY <schema>.<table> IN ACCESS
+SHARE MODE`** (it conflicts with the `ACCESS EXCLUSIVE` lock that `DROP`, `ALTER … RENAME` and
+   `ALTER … SET SCHEMA` need, and is held until the rollback), runs `tableInfo(schema, table)` (relkind
+   and the schema **as the database resolved it** through `to_regclass`), then the statement. The
+   object checked is the object read, and nothing attached to it is read. A missing or ineligible
+   table, or a resolved system schema, is `identifier_out_of_scope` and the statement isn't sent. Lock
+   waits are bounded by the statement timeout (`lock_timeout` set to it). On MySQL/MariaDB, SQL Server
+   and ClickHouse (which has no transactions, `pkg/sqlrun/sqlrun.go:98-103`) no read-only mechanism
+   pins the object, so table identifiers are out of scope there until gate G3 shows one (D16);
+   partitioned PostgreSQL tables likewise wait for gate G4 (D19).
 6. Any failure refuses the query with status 400 before the statement runs. Failures are downstream
    errors (REL-FR-01): the query is wrong, not the plugin.
 
@@ -505,6 +506,9 @@ schemas or values as labels or log fields (OBS-NFR-01).
   resolved-schema check; MariaDB `SPIDER` and `S3` tables are neither listed nor accepted.
 - Revision 5: a PostgreSQL parent table with a foreign-table partition (and one nested two levels down)
   is neither listed nor accepted, and querying it reaches no foreign server.
+- Revision 7: a second session attaches a foreign partition (or `INHERIT`s a foreign child) between
+  `tableInfo` and the statement; the query reads no foreign server, and a partitioned parent is refused
+  outright.
 - Lexer tests: MySQL `"a\"${x}"` refused as a reference inside a string; ClickHouse backtick identifiers
   with backslashes.
 - Runtime tests: out-of-scope value refused with zero statements executed (counting `CatalogReader`
@@ -550,12 +554,12 @@ gets a table picker over its sample schema).
 
 ## 12. Rollout
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                        | Requirements                                                                                                                                                                                                                                                |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | **Gate G1** (every datasource resource path refused by Grafana without `datasources:query`, 13.2 and latest; evidence in the epic), **G2** (`Combobox` and `MultiCombobox` async options in `@grafana/ui` 13.2.4) and, separately, **G3** (a read-only mechanism on MySQL/MariaDB, SQL Server or ClickHouse that pins the checked table through the statement without reading its data; until shown, table identifiers stay PostgreSQL-only) | —                                                                                                                                                                                                                                                           |
-| 1     | Session pinning and lexer fixes (independent of identifiers, ships first); `allow` scopes: manifest rules (Go and TS), name rule, quoting, compiler, run-time check, `Compare`, metrics, fuzz target, real-database round trip, `ParamField` static options, docs                                                                                                                                                                            | SQL-IDN-01…03, SQL-IDN-04 (allow membership, shape, name rule), SQL-IDN-08 (static options), SQL-IDN-09 (refusal metric), SQL-IDN-10, SQL-IDN-11, SQL-IDN-13; **column identifiers only**: table identifiers need the eligibility check and ship in phase 2 |
-| 2     | PostgreSQL table identifiers with the pinned eligibility check; catalog scopes and the schema browser (all drivers): `Catalog` reader, statements and eligibility filters, cache, throttle, routes, editor async options, integration tests, samples                                                                                                                                                                                         | SQL-IDN-04 (catalog scopes, freshness, throttle), SQL-IDN-05…07, SQL-IDN-08 (async options), SQL-IDN-09 (catalog metrics), SQL-IDN-12, SQL-IDN-14                                                                                                           |
-| 3     | Optional, separate decision: identifier references in macro column arguments                                                                                                                                                                                                                                                                                                                                                                 | —                                                                                                                                                                                                                                                           |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Requirements                                                                                                                                                                                                                                                |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | **Gate G1** (every datasource resource path refused by Grafana without `datasources:query`, 13.2 and latest; evidence in the epic), **G2** (`Combobox` and `MultiCombobox` async options in `@grafana/ui` 13.2.4) **G4** (a read-only way to pin a PostgreSQL partitioned table's partition set through the statement; until shown, partitioned tables are ineligible) and, separately, **G3** (a read-only mechanism on MySQL/MariaDB, SQL Server or ClickHouse that pins the checked table through the statement without reading its data; until shown, table identifiers stay PostgreSQL-only) | —                                                                                                                                                                                                                                                           |
+| 1     | Session pinning and lexer fixes (independent of identifiers, ships first); `allow` scopes: manifest rules (Go and TS), name rule, quoting, compiler, run-time check, `Compare`, metrics, fuzz target, real-database round trip, `ParamField` static options, docs                                                                                                                                                                                                                                                                                                                                 | SQL-IDN-01…03, SQL-IDN-04 (allow membership, shape, name rule), SQL-IDN-08 (static options), SQL-IDN-09 (refusal metric), SQL-IDN-10, SQL-IDN-11, SQL-IDN-13; **column identifiers only**: table identifiers need the eligibility check and ship in phase 2 |
+| 2     | PostgreSQL table identifiers with the pinned eligibility check; catalog scopes and the schema browser (all drivers): `Catalog` reader, statements and eligibility filters, cache, throttle, routes, editor async options, integration tests, samples                                                                                                                                                                                                                                                                                                                                              | SQL-IDN-04 (catalog scopes, freshness, throttle), SQL-IDN-05…07, SQL-IDN-08 (async options), SQL-IDN-09 (catalog metrics), SQL-IDN-12, SQL-IDN-14                                                                                                           |
+| 3     | Optional, separate decision: identifier references in macro column arguments                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | —                                                                                                                                                                                                                                                           |
 
 No feature toggle (pre-release plugin, as RFC 0008 (#74) §12 decides). **Rolling upgrades:** a replica running an
 older build refuses a stored manifest with `type: "identifier"` (unknown type), so during a mixed-version
@@ -600,6 +604,9 @@ Decided in this draft, stricter option on security (the owner may revisit):
 - **D17** Identifier references only in a single `SELECT`/`WITH` statement; any DML, DDL, `OUTPUT`,
   `RETURNING`, `EXEC` or `;` refuses them; positions are recognised positively, ambiguity is refused.
 - **D18** Column catalog scopes need the table's schema in `browse`.
+- **D19** PostgreSQL table identifiers compile to `ONLY "s"."t"`; partitioned tables are ineligible
+  until gate G4 shows a way to pin partition membership from a read-only transaction; `TABLE` and
+  `LATERAL` in a template refuse identifier references.
 
 ## 15. Review log
 
@@ -642,3 +649,5 @@ Decided in this draft, stricter option on security (the owner may revisit):
 | 35  | Copilot (medium, security)                                                                                                | Check and query as separate statements don't pin the object                                                                                                                                                                                                          | PostgreSQL: `ACCESS SHARE` lock before the check, held through the statement; other drivers: table identifiers deferred to gate G3; ClickHouse no-transaction wording fixed (§6.4 step 5, §7, D16) |
 | 36  | Copilot (medium, security)                                                                                                | Parenthesised table factors (`FROM (${col})`) could be read as an expression depth                                                                                                                                                                                   | A `(` inside `FROM` opens an `other` context that refuses every reference; MySQL negative test (§6.3)                                                                                              |
 | 37  | Copilot (functional)                                                                                                      | Column catalog scope on an allow-scoped table without `browse` can't load options (404)                                                                                                                                                                              | Column catalog scopes require the table's schema in `browse` (§6.1, D18)                                                                                                                           |
+| 38  | Codex (P1, [4998747464](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998747464), security)      | `SELECT EXISTS (TABLE ${col})` reads a table from an expression context                                                                                                                                                                                              | `TABLE` (and `LATERAL`) in a template refuse every identifier reference; fixture added (§6.3, D19)                                                                                                 |
+| 39  | Codex (P1, [4998747459](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998747459), security)      | `ATTACH PARTITION` takes `SHARE UPDATE EXCLUSIVE`, compatible with `ACCESS SHARE`, so a foreign partition can be attached between check and query                                                                                                                    | PostgreSQL table identifiers compile to `ONLY "s"."t"` (no descendants scanned); partitioned tables ineligible until gate G4; two-session attach regression test (§6.4 step 5, §9, D19)            |
