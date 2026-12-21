@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 21)                                                                                                                                                                                            |
+| Status         | Draft (revision 22)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -204,11 +204,11 @@ Whether that kind fits the manifest **actually run** is checked later, in the pr
 site, and a mismatch is refused there (`credential_kind_changed`), so a temporary kind change that is
 reverted needs no settings reload:
 
-| Envelope                                    | Keys                                                                                                                                                                                                                                                                             |
-| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsSkipVerify`, `serverName`, `basicUser`, `positions`, `proxy`, `setId`                                                                                                           |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                                                                                          |
-| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy`, `clientCertDigest` and `templatesDigest`** (the amendments of §6.9); no `setId`, because an `oauth2` connection has no other credential (below) |
+| Envelope                                    | Keys                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsSkipVerify`, `serverName`, `basicUser`, `positions`, `proxy`, `setId`                                                                                                                                                                                              |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                                                                                                                                                                             |
+| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `manifest`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`; `manifest` keeps RFC 0008's manifest-reference and revision-pin check) **plus `proxy`, `clientCertDigest` and `templatesDigest`** (the amendments of §6.9); no `setId`, because an `oauth2` connection has no other credential (below) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
   fields such as a tenant are included. A base URL can't contain a secret (§6.2). **A base-URL query is
@@ -217,7 +217,13 @@ reverted needs no settings reload:
   the base URL's query, canonicalised (keys sorted, each value percent-encoded once, upper-case hex), and
   a changed tenant in the base-URL query is a changed `apiBase`.
 - `configDigest`: RFC 0008's digest (§6.3 there), the same bytes: SHA-256 over the JCS form of every
-  non-secret connection field value, defaults included. It binds tenants routed through **request**
+  non-secret connection field value, defaults included. **Each value is the stored representation**
+  (revision 22): the JSON value exactly as held in `jsonData.config` (type and characters, strings
+  untrimmed), the field's default when the key is absent, `null` when neither exists, never a value
+  normalised by `typed` (`runtime.go:100-108` trims numeric text, so `"1"` and `" 1 "` would digest
+  alike while `lookup`/`addQueryValue` send different query text). Every sending path (`lookup`,
+  `value`, `addQueryValue`, `renderBody`) is a function of the stored value, so any change in what is
+  sent changes the digest; RFC 0008 adopts the same preimage (§6.9). It binds tenants routed through **request**
   templates (`request.query`, headers, bodies built from `${config.tenant}`), which `apiBase` can't see;
   changing any non-secret connection field therefore needs the credentials re-entered (§14 Q10).
 - `setId`: a 128-bit random value (base64url) the editor generates for **one credential set** and writes
@@ -346,7 +352,12 @@ credential in the request's used set:
    must equal the bound list exactly (no added, removed or reordered values: `?tenant=a&tenant=b` fails a
    `?tenant=a` binding, because gateways differ on which repeated value wins; the builder supports
    repeated values, `pkg/plugin/runtime.go:232-240`), on the first request and every hop, else
-   `api_address_changed`. An https→http change is a different origin. **Path rule for credential-bearing
+   `api_address_changed`. An https→http change is a different origin. On a redirect hop the request's
+   **complete query** is checked too (revision 22): every key, including keys that aren't in the base
+   URL, must keep exactly the ordered value list of the initial request (no key added, removed or
+   changed), else `redirect_outside_api_base`. A connection-derived `?tenant=a` from `request.query`
+   isn't in `apiBase`, so without this a same-prefix redirect to `?tenant=b` would carry the retained
+   credential to another tenant with every digest unchanged. **Path rule for credential-bearing
    requests:** within the prefix, the path must equal the bound path byte for byte; after it, a
    dot-segment in any spelling (`.`, `..`, `%2e`, `%2E`, `%252e`, mixed) is refused, while encoded
    separators (`%2F`, `%5C`) are **allowed**, because today a parameter value `a/b` is sent as one
@@ -368,8 +379,8 @@ dial. An unparseable `bound.*` value or a credential the auth type needs with on
 **Redirects.** `redirectPolicy` is set once per client (`datasource.go:94`), so it reads the used set
 from the redirected request's context (Go copies the context to each hop). When the set is non-empty:
 
-- every hop's canonical URL is checked against each used credential's `apiBase` (rule 2 above) and a hop
-  outside it is **refused** (`redirect_outside_api_base`, RFC 0008's reason), same origin or not,
+- every hop's canonical URL is checked against each used credential's `apiBase` (rule 2 above, the
+  complete-query rule included) and a hop outside it is **refused** (`redirect_outside_api_base`, RFC 0008's reason), same origin or not,
   instead of followed without credentials;
 - every hop's URL, **inside** the prefix too, goes through RFC 0008's bounded layer-by-layer decoding
   guard (§6.1 there; whichever RFC lands first builds it, so it's a phase 1 deliverable here): a used
@@ -558,7 +569,8 @@ host and path changes for non-OAuth2 credentials (§6.9).
   digest of its auth block, other credentials bind their positions. Amendments RFC 0008 needs: classify
   host and path changes as breaking for every credential (§6.8); adopt the strict parser and write its
   envelope in JCS (§6.1); bind `proxy`, `clientCertDigest` and `templatesDigest` for OAuth2 too, checked whenever an access token,
-  cached or fresh, is sent (RFC 0008's `oauth2_secret_field` prohibition stays, so no `setId`); and answer §7 R1 and §14 Q5 by reference to this
+  cached or fresh, is sent (RFC 0008's `oauth2_secret_field` prohibition stays, so no `setId`); keep `manifest` in its exact key set; compute `configDigest` over
+  the stored representation of each field rather than the `typed` value (revision 22, above); and answer §7 R1 and §14 Q5 by reference to this
   RFC. They're recorded here for the next run to post on #74.
 - **RFC 0001 (#61).** Its per-service binding in `jsonData` protects against **registry editors**
   (who lack `datasources:write`). Envelopes protect against **datasource writers** too. Per-service keys
@@ -731,6 +743,14 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   the trap; changing only the Basic username is refused with `config_changed`; an `oauth2` manifest with
   a `secret` field fails publish (`oauth2_secret_field`); stored-client-certificate re-entry is required
   in the editor (RTL).
+- Revision 22: changing a number connection field used in `request.query` from `"1"` to `" 1 "` is
+  refused with `config_changed` (Go/TS digest vectors include this pair, whose digests must differ); a
+  same-prefix redirect from a connection-derived `?tenant=a` (not in the base URL) to `?tenant=b`, and
+  one that adds or drops a query key, is refused with `redirect_outside_api_base` and the trap server
+  gets nothing; a query with `params: {"config.tenant": ["other"]}` or `{"__x": …}` is refused (400)
+  before any request, and an undeclared param named like a routing field is ignored, so neither
+  changes routing nor reaches a credential without `Use`; an `oauth2Client` without `manifest` fails
+  the strict parser.
 - A health check called by a query-only user on a moved connection returns no address.
 - Redaction: envelope, secret and old raw keys absent from errors, logs, spans, frames and
   `executedQueryString`.
@@ -808,6 +828,13 @@ updated; security-architect sign-off recorded in the epic.
 - No new modules beyond RFC 0008's: `crypto/sha256` and `encoding/json` are standard library; IDNA
   host conversion (`golang.org/x/net/idna`) is the canonical renderer's dependency, which RFC 0008
   introduces (the main module doesn't import it today).
+
+- **SEC-FR-11 (#81), a hard prerequisite, met on `mvp`** (210c541): query `params` are built from the
+  query's declared params only, keys starting with `config.` or `__` are refused (400) and manifests
+  can't declare params under those prefixes (`pkg/plugin/params.go`, `pkg/manifest/input_rules.go`).
+  `${config.*}` therefore resolves from the connection only (`runtime.go:41-42`), so a query can't
+  override a connection-derived routing value or use a routing secret without `Use`. Phase 1 must not
+  ship on a branch without it, and §9 keeps two regressions that would fail if it were reverted.
 
 ## 14. Open questions and decisions
 
@@ -927,3 +954,7 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 77  | Copilot (P1, security), line 221                                                                                                                                                                                                                                                                                 | The Basic username (`jsonData.username`) isn't in `configDigest`; a gateway routing by username gets the password                                                                          | `basicUser` bound in HTTP envelopes, `config_changed`; T20; test (§6.1, §6.4)                                                                                                                            |
 | 78  | Copilot (P2), line 367                                                                                                                                                                                                                                                                                           | Preflight omits the `setId` comparison                                                                                                                                                     | Already in the preflight since revision 19 (b6640b3: "all stored envelopes must share one `setId`", both cases tested); no change                                                                        |
 | 79  | Copilot (P2), line 210                                                                                                                                                                                                                                                                                           | OAuth2 key set lacks `setId`, and RFC 0008 forbids secret fields on `oauth2` (`oauth2_secret_field`), so the mixed-set promise is inconsistent                                             | Decided the stricter way: RFC 0008's prohibition stays, the mixed-set promise and its test are removed, `oauth2Client` carries no `setId`; a test asserts the prohibition (§6.1, §6.9)                   |
+| 80  | Copilot (P2, [4998078912](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4998078912))                                                                                                                                                                                                     | OAuth2 exact key set omits RFC 0008's `manifest`                                                                                                                                           | `manifest` added to the OAuth2 key set and the §6.9 amendments; strict-parser test (§6.1, §9)                                                                                                            |
+| 81  | Copilot (P1, security, [4998078946](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4998078946))                                                                                                                                                                                           | `configDigest` hashes `typed` values, so `"1"` and `" 1 "` digest alike while the query text differs                                                                                       | `configDigest` hashes each field's stored representation (no trimming or typing); RFC 0008 amendment; representation-only test (§6.1, §6.9, §9)                                                          |
+| 82  | Copilot (P1, security, [4998078975](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4998078975))                                                                                                                                                                                           | A same-prefix redirect can change a connection-derived query value outside `apiBase`                                                                                                       | Every redirect hop must keep the initial request's complete query (all keys, ordered value lists), else `redirect_outside_api_base`; trap-server tests (§6.4, AUTH-BIND-02, §9)                          |
+| 83  | Copilot (P1, security, [4998079007](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4998079007))                                                                                                                                                                                           | Reserved/undeclared-param fix isn't a phase-1 prerequisite                                                                                                                                 | SEC-FR-11 (#81, 210c541) is already on `mvp`; recorded as a hard prerequisite in §13 with two regressions in §9                                                                                          |
