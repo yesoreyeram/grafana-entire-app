@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 9)                                                                                                                                                                          |
+| Status         | Draft (revision 10)                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -146,7 +146,10 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   generation, a `seq` that only grows) is updated in the same conditional write as the entry, so it
   can't regress (rows 44, 59, 62).
 - **S4. Entry generation.** Each entry has an immutable generation (the resource UID); a deleted and
-  recreated name is a new generation, and approval history is keyed by it (row 66).
+  recreated name is a new generation, and approval history is keyed by it (row 66). Deletion
+  tombstones and per-generation history are bounded by a global budget the store defines; when it is
+  reached, new creations are refused with a capacity error rather than reclaiming tombstones that
+  replay detection still needs (row 83).
 - **S6. Publication fenced against policy changes.** A publish, restore or delete commits only if the
   policy version it evaluated is still current: the store either commits the entry and checks the
   policy version in one transaction, or every policy change and every entry write go through one
@@ -210,7 +213,9 @@ the org-readable `jsonData` (row 68):
   **only** when that history entry's generation and manifest hash both match the revision being copied;
   otherwise it adds `"unknown"` (rows 65, 66, 67). Every draft write also compares the saved manifest
   hash with the entry's history and the approval history (same generation), inheriting the same way, so
-  pasting old text can't launder its author.
+  pasting old text can't launder its author. When **several** revisions match the same manifest hash,
+  the draft inherits the **union** of all their publishers and contributors, and `"unknown"` if any
+  match has incomplete or missing provenance; it never picks one match (row 82).
 - **Bounds.** At most 16 stored contributors; logins stored truncated to 64 characters (comparisons use
   `loginHash`/`emailHash` of the full values). Under `required` a 17th distinct actor is refused (`409`
   `too_many_contributors`); under `off` the save succeeds and the draft becomes sticky `"unknown"`.
@@ -455,3 +460,6 @@ backlog` item "App Platform registry store" (#70).
 | 79 | Copilot (4996415508) | APR-FR-06 still used a numeric baseline boundary. | Exact revision, manifest hash and generation match (approvals.md). |
 | 80 | Claude (decision) | Seven review rounds (rows 25–79) kept finding interleavings in enforcement on the plugin-settings store, which has no conditional write and whose every field settings administrators can write. | **Re-scoped** in revision 8: attribution ships in phase 1; enforcement only on the REG-FR-10 store meeting S1–S6; `required` refused with `store_required` until then (§1, §6.1, alternative 7, Q7). |
 | 81 | Codex (4996438789) | Security: per-resource conditional writes still let a publish evaluated under an obsolete policy commit after another server enabled the rule (write skew). | New store requirement S6: the publish commit validates the policy version atomically (transaction or single serialization point); two-backend interleaving test (§6.1). |
+| 82 | Copilot (4996506399, review of 58b5eb3) | Security: content matching several revisions with different authors; picking one could omit an author. | Inherit the union of all matches' publishers and contributors, and `"unknown"` if any match is incomplete (§6.2). |
+| 83 | Copilot (4996506414, review of 58b5eb3) | Unbounded deletion tombstones could exhaust capacity. | S4 adds a global budget with capacity refusal instead of reclaiming tombstones (§6.1). |
+| 84 | Copilot (4996506280, 4996506300, 4996506318, 4996506343, 4996506366, 4996506383, 4996506438, review of 58b5eb3) | Witness bootstrap, fencing, freshness, head advancement and regression, witness-hash inheritance and secure-value budget. | Superseded by revision 8's re-scope (row 80): no witness; the CAS store provides S1–S6 (fencing is S6, row 81). Inheritance already requires generation and manifest hash to match (row 66); evidence budget is measured against the CAS store (APR-NFR-01). |
