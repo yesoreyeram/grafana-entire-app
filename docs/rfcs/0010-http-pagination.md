@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 30)                                                                                                                                                          |
+| Status         | Draft (revision 31)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -464,8 +464,10 @@ quote the link or a cursor.
    its rendering for this connection) and its continuation keys, and stores the approved values in
    `jsonData.paginationApprovals[<queryId>] = {scope, continuationKeys}`; a query whose scope or keys
    differ from its approval, or that widens without one, is refused before page 2 with an actionable
-   error. `continuationKeys` may not name a key that `request.query` binds to a literal or a
-   `${config.*}` value (a connection-bound `tenant` can never become mutable). Multi-query and
+   error. `continuationKeys` may not name a key that `request.query` binds to a `${config.*}` value (a
+   connection-bound `tenant` can never become mutable); a key with a **literal** value (`page: "1"`) may be
+   listed, the literal being only its initial value on page 1, because the per-query approval shows the
+   connection owner every mutable key and its initial value. Multi-query and
    sibling-tenant (`tenant` listed as a continuation key, not approved) fixtures.
    Without a declared scope, links must keep page 1's exact path. Literal-tenant trap test
    (`/api/tenants/a/items`, scope `/api/tenants/`, link to `/api/tenants/b/export`, not approved). Validation fixture and a broad-scope sibling-tenant trap test. Every
@@ -987,3 +989,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 145 | Copilot r11 (4998773671)                                                                                        | One connection-wide approval can't cover several queries or parameterized scopes                                                                                                                                                                      | Per-query approvals of the template; scope templates use `${config.*}` only; multi-query fixture                                                                                                                             |
 | 146 | Copilot r11 (4998773723)                                                                                        | External cursor equal to a record ID masks the record                                                                                                                                                                                                 | A cursor whose value equals a row field on the same page isn't registered as a frame token; fixture                                                                                                                          |
 | 147 | Copilot r11 (4998773772)                                                                                        | HTTP-PAG-16 lacks the second switch; link parts not split                                                                                                                                                                                             | Requirement covers both switches; rollout table splits link parts of HTTP-PAG-01/02/16 into phase 2                                                                                                                          |
+| 148 | Copilot r12 (comment 7906697691)                                                                                | A literal `page: "1"` can't be a continuation key                                                                                                                                                                                                     | Literal values allowed as initial values of approved continuation keys; `${config.*}`-bound keys still excluded; `page=1` → `page=2` fixture validates                                                                       |
