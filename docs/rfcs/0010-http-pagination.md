@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 38)                                                                                                                                                          |
+| Status         | Draft (revision 39)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -167,6 +167,7 @@ checked at validation time like `frame.rows` (MAN-FR-21).
 | `source`           | `link`                  | enum          | `header`               | `header` reads the `Link` header (RFC 8288, `rel="next"`, first match); `body` reads `next`.                                                                                                                                                                                                |
 | `scope`            | `link`                  | path template | page 1's rendered path | Optional continuation scope: next links must start with this rendered path (segment-wise); without it they must keep page 1's path exactly (§6.5 check 5a). Same template rules as `request.path`, no page variables.                                                                       |
 | `continuationKeys` | `link`                  | string array  | `[]`                   | Query keys a next link may add or change (at most 10, unique, valid query names); may not name a base-URL query key or the API key parameter. U4 uses `["page"]`, U5 `["$skiptoken"]`; without it a link that adds any key is refused.                                                      |
+| `recordCursor`     | `cursor`                | boolean       | `false`                | Declares the cursor is a record identifier, so its values aren't masked in frames (§6.5, decision D9); masked everywhere else.                                                                                                                                                              |
 | `onTruncate`       | all                     | enum          | `warn`                 | `warn`: dashboards get the rows and a warning notice; `error`: the query fails. Alert evaluation **always** fails on truncation, whatever this says (§6.4, decision D3).                                                                                                                    |
 
 Validation rules (both validators, same messages, fixtures in `pkg/manifest/testdata/validation.json`):
@@ -344,9 +345,13 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   anything else is an error. **Missing is not empty**: the selector's parent must exist and, for a
   collection, be an array; a 200 response without it (`{"error":"rate limited"}`) fails the query instead of
   ending it, and only an existing empty array (or zero wildcard matches over an existing array) counts as
-  zero items. The same shape check applies to `frame.rows` on every page of **every** strategy, so a
-  `cursor` or `link` page answering 200 `{"error":"rate limited"}` (no rows, no next) fails instead of
-  ending the loop as complete; a genuinely empty collection still ends it (fixtures for both). For `page`, a page with **more** raw items than `size` fails the query (502, "page 3 returned more items than `size`"): numbered pages advance by `size`, so a larger page overlaps the next one (400 records served 200 at a time from `(page-1)*100` would otherwise return 700 rows); fixture. A non-empty page shorter than `size` is accepted **only** as the last page of a run that
+  zero items. Item counting (array-only) applies to `offset`/`page`. For **every** strategy, `frame.rows` gets a
+  separate **presence** check on every page: its selector's parent must exist (always true for `$`) and,
+  when it names an array or a wildcard over one, that array must exist; object and scalar rows are
+  accepted as today's mapper accepts them. So a `cursor` or `link` page answering 200
+  `{"error":"rate limited"}` to a `$.items` selector (no rows, no next) fails instead of ending the loop
+  as complete; a genuinely empty array still ends it; a paginated `frame.rows: "$"` object envelope
+  keeps working (fixtures for all three). For `page`, a page with **more** raw items than `size` fails the query (502, "page 3 returned more items than `size`"): numbered pages advance by `size`, so a larger page overlaps the next one (400 records served 200 at a time from `(page-1)*100` would otherwise return 700 rows); fixture. A non-empty page shorter than `size` is accepted **only** as the last page of a run that
   starts at `firstPage` and declares an item `total` that the cumulative items received match exactly
   (with or without `totalPages`; a 100/100/50 run with `total: 250` succeeds). Every other short page
   fails closed, including any short page when `start` skips earlier pages (a skipped prefix can't prove
@@ -618,23 +623,21 @@ is shown as `/<continuation>` and every query **key and value** other than the b
 header is masked whole in inspected responses; in inspected body previews **every continuation
 value seen so far in the query** (all cursors and links, raw and in any escaped spelling, wherever they
 appear, e.g. a `previous_cursor` echo) is replaced by `<continuation>` before truncation, and a preview
-that can't be sanitized is withheld; continuation values never reach returned frames: the node at the
-`next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame mapping when it
-is an opaque token (a string of at least 8 characters) **outside** the records `frame.rows` selects (so
-`frame.rows: "$"` with inferred fields shows `<continuation>`); a cursor that is part of a record,
-such as `next: "$.items[-1].id"`, is result data (the root object selected by `frame.rows: "$"` is an
-envelope, not a record, so its `next` is still masked) and stays intact, as do numeric and short cursors, and `frameRedactor` also masks
-continuation **tokens** seen in the query. A cursor whose `next` node lies inside a record selected by
-`frame.rows` **as an element of an array** (a record ID such as a UUID), or whose value equals a field
-value of **any row in the merged result** (checked once, after the last page and before frame redaction:
-`$.next_cursor` repeating `$.items[-1].id`, or naming the first record of the next page), is result data: it is **not
-registered** as a frame token, so
-merged-frame redaction leaves it and the joins built on it intact (it is still masked in URLs, summaries,
-traces and logs); a fixture uses a UUID record ID as the cursor. To avoid altering ordinary data, frame masking applies to
-opaque tokens only: string cursors of at least 8 characters and next-link URLs; page numbers, offsets,
-numeric cursors and shorter strings are counters, are not treated as secrets in frames (they stay masked
-structurally in URLs, summaries and logs), and a short-token collision test (`page=2` vs a cell
-`item-2`) asserts the cell is untouched. Matching does **not** enumerate escaped spellings (that grows exponentially):
+that can't be sanitized is withheld; continuation values never reach returned frames (decision D9, stricter): every value the **upstream**
+chose (each cursor, whatever its type or length, and each next-link URL) is registered as a frame token,
+and the node at the `next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame
+mapping (so `frame.rows: "$"` with inferred fields shows `<continuation>`). Neither length nor equality with
+a row field proves a cursor isn't a credential, so there is no heuristic exemption. Values the
+**runtime** generates (offsets, page numbers) are counters, not upstream secrets, and are never
+registered. Tokens of at least 8 characters are masked wherever they appear in a cell; shorter tokens and
+numeric cursors are masked only in cells whose **whole** value equals them, so `page=2`-style collisions
+can't alter a cell like `item-2` (test). The one exception is explicit: `pagination.recordCursor: true`
+(`cursor` only) declares that the cursor is a record identifier (`next: "$.items[-1].id"` or a
+`$.next_cursor` naming the next page's first record); its values are then not registered as frame tokens,
+so record IDs and joins stay intact, and they stay masked in URLs, summaries, traces and logs. The flag is
+listed in the manifest diff and shown in the connection's Pagination section. Fixtures: an API echoing an
+opaque cursor in a row (masked), a short and a numeric cursor echoed as a whole cell (masked) and inside a
+longer cell (untouched), and a UUID record cursor with `recordCursor: true` (intact). Matching does **not** enumerate escaped spellings (that grows exponentially):
 each text is normalised once into a decoded view (percent-decoding and JSON unescaping) with a map back to
 source positions, tokens are matched on that view with one automaton, and the mapped source spans are
 masked; text that can't be decoded unambiguously is withheld instead. At most 1 000 continuation values
@@ -644,9 +647,11 @@ past the deadline or a cancellation; and transport errors for pages after the fi
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on exception messages recorded on spans. Because the tracing middleware ends each HTTP span before the
 body is decoded, values discovered later can't be masked after the fact: for a paginated query, every
-hop's `http.url` attribute (page 1 included) records the path and query **keys** only, every query value
-written as `<redacted>`, with no value-based masking needed (test: a bound page-1 value later returned as
-the cursor never appears in any span).
+hop's `http.url` attribute (page 1 included) records the origin, the manifest's **unrendered**
+`request.path` template (`/v1/tenants/${config.tenant}/items`, never a rendered or upstream-chosen path)
+and the query **keys** only, every query value written as `<redacted>`, with no value-based masking
+needed (tests: a bound page-1 path or query value later returned as the cursor, and a token-bearing path
+in an approved next link, never appear in any span).
 
 **Error bodies.** For every page after the first, **and** for any page (page 1 included) that was
 reached through a redirect carrying upstream-chosen continuation values, **every** error snippet of the page (`errorSnippet`: the
@@ -905,16 +910,17 @@ set to `Done`.
 
 ## 15. Decisions on the open questions
 
-| #   | Question                                                           | Decision and reasons                                                                                                                                                                                                                    |
-| --- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | Per-response or whole-query byte limit?                            | Whole query (stricter). A per-page limit gives `maxPages ×` memory and is invisible to operators.                                                                                                                                       |
-| D2  | Per-request or whole-query timeout?                                | Whole query. Same reason; the connection timeout's ceiling (120 s) stays the bound users already know.                                                                                                                                  |
-| D3  | Truncation in alerting?                                            | Always an error, whatever `onTruncate` says: partial counts in alerting can hide incidents, and notices aren't shown there.                                                                                                             |
-| D4  | Follow cross-origin next links without credentials?                | No (stricter on security; §11 alternative 3).                                                                                                                                                                                           |
-| D5  | Re-add the manifest's query values to a next link?                 | No, but **require** them: the link must keep page 1's rendered path (or the declared `scope`) and every declared query value unchanged (check 5a), so an upstream can't move a request to another tenant rendered in the path or query. |
-| D6  | Page variables in headers (some APIs take the cursor in a header)? | No in v1: header values are where splitting risks are, and no API in the use cases needs it. A later amendment may allow it with a stricter value grammar.                                                                              |
-| D7  | Per-connection page ceiling?                                       | Yes (stricter): an admin can lower `maxPages` per connection; it can never raise it above the manifest's value or 100.                                                                                                                  |
-| D8  | How are older replicas protected?                                  | Fail closed (they reject the manifest) and an admin switch gates publishing until every replica is upgraded.                                                                                                                            |
+| #   | Question                                                           | Decision and reasons                                                                                                                                                                                                                                              |
+| --- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | Per-response or whole-query byte limit?                            | Whole query (stricter). A per-page limit gives `maxPages ×` memory and is invisible to operators.                                                                                                                                                                 |
+| D2  | Per-request or whole-query timeout?                                | Whole query. Same reason; the connection timeout's ceiling (120 s) stays the bound users already know.                                                                                                                                                            |
+| D3  | Truncation in alerting?                                            | Always an error, whatever `onTruncate` says: partial counts in alerting can hide incidents, and notices aren't shown there.                                                                                                                                       |
+| D4  | Follow cross-origin next links without credentials?                | No (stricter on security; §11 alternative 3).                                                                                                                                                                                                                     |
+| D5  | Re-add the manifest's query values to a next link?                 | No, but **require** them: the link must keep page 1's rendered path (or the declared `scope`) and every declared query value unchanged (check 5a), so an upstream can't move a request to another tenant rendered in the path or query.                           |
+| D6  | Page variables in headers (some APIs take the cursor in a header)? | No in v1: header values are where splitting risks are, and no API in the use cases needs it. A later amendment may allow it with a stricter value grammar.                                                                                                        |
+| D7  | Per-connection page ceiling?                                       | Yes (stricter): an admin can lower `maxPages` per connection; it can never raise it above the manifest's value or 100.                                                                                                                                            |
+| D8  | How are older replicas protected?                                  | Fail closed (they reject the manifest) and an admin switch gates publishing until every replica is upgraded.                                                                                                                                                      |
+| D9  | Mask short, numeric and record-equal cursors in frames?            | Yes (stricter; decided in revision 39, replacing the open owner question on thread 4998371586): every upstream-chosen continuation value is masked in frames, short and numeric ones as whole cells only; the only exception is an explicit `recordCursor: true`. |
 
 The Grafana plugin docs index (`https://grafana.com/developers/plugin-tools/llms.txt`) could not be
 fetched during drafting; the platform facts this RFC relies on (`backend.FromAlertHeaderName`,
@@ -1121,3 +1127,6 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 194 | Copilot r17 (4999396498)                                                                                        | Short-page paragraph contradicts the `page` rule                                                                                                                                                                                                      | Paragraph scoped to `offset` and `total`                                                                                                                                                                                     |
 | 195 | Copilot r17 (4999396604)                                                                                        | POST without body follows 301/302/303                                                                                                                                                                                                                 | Every non-GET paginated request follows only 307/308                                                                                                                                                                         |
 | 196 | Copilot r17 (4999396571)                                                                                        | Decoding before bounds                                                                                                                                                                                                                                | Already fixed in 7a5b382 (row 182): one streaming budgeted decoder, cursor lookup included; `{}` regression                                                                                                                  |
+| 197 | Copilot r18 (comment 7908184412, #1)                                                                            | Span path can carry a token                                                                                                                                                                                                                           | Spans record the unrendered `request.path` template and query keys only; page-1 path value and token-bearing link path tests                                                                                                 |
+| 198 | Copilot r18 (comment 7908184412, #2)                                                                            | Short, numeric and row-equal cursors exempt from frame masking                                                                                                                                                                                        | D9: every upstream-chosen cursor masked in frames (short and numeric as whole cells); only exception is explicit `recordCursor: true`; echo and short-token fixtures; HTTP-PAG-18                                            |
+| 199 | Copilot r18 (comment 7908184412, #3)                                                                            | Array-only shape check breaks object `frame.rows`                                                                                                                                                                                                     | Item counting stays array-only for offset/page; `frame.rows` gets a presence check for every strategy; paginated root-object fixture                                                                                         |
