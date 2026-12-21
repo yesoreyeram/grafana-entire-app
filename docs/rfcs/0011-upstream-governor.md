@@ -441,28 +441,6 @@ never re-sent after a reused-connection close (they never use a reused connectio
 `REFUSED_STREAM` on a pooled `GET` is charged exactly; `maxRetries: 0` requests never replay; a redirect
 over a new connection isn't counted as a replay.
 
-- HTTP/1, on a **reused** connection, when **nothing** was written: the upstream received no byte;
-- HTTP/2, on `REFUSED_STREAM` or a `GOAWAY` whose last stream ID is below the request's: the protocol
-  guarantees the upstream didn't process it (RFC 9113 §8.7);
-- HTTP/1, on a reused connection the server closed before the first response byte, **after** the
-  request was written, for requests Go considers replayable (`GET`, `HEAD`, `OPTIONS`, `TRACE`, or one
-  carrying an `Idempotency-Key` or `X-Idempotency-Key` header).
-
-Every case that carries a body needs `req.GetBody` to rewind it. The governor builds each attempt's
-request itself and sets `GetBody` to **nil** whenever the request's policy forbids a replay (a `POST`
-without the opt-in, every `POST` health request, with or without an idempotency header, and any request
-with a body when `maxRetries` is 0), so the transport **can't** re-send it and returns the error to the
-governor instead; the governor's own retries build a fresh request and don't need `GetBody`. What
-remains are bodiless `GET`/`HEAD` requests (idempotent by HTTP semantics and retry-eligible) and
-requests the upstream provably never processed. Those replays are observed through `httptrace` (each
-`GotConn` after the first in one attempt) and **charged after the fact**: one token from each bucket
-and each retry budget, which may go into debt (down to minus 10 % of capacity) so the next attempts pay
-for it; they count in `entire_upstream_attempts_total{kind="transport_replay"}` and
-`meta.custom.attempts`. Tests run against a trap server over HTTP/1 and HTTP/2 with empty budgets: a
-`POST` health request carrying `Idempotency-Key` and a non-opted `POST` query are never replayed after a
-complete write or a `REFUSED_STREAM`; a `GET` replay after an idle close is charged as debt and delays
-the next attempt; `maxRetries: 0` with a body is never replayed.
-
 ### 6.5 Circuit breaker (REL-FR-04)
 
 States per connection and per destination: `closed` → `open` → `half-open` → `closed`.
