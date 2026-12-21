@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 11)                                                                                                                                                                                                                           |
+| Status         | Draft (revision 12)                                                                                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -215,20 +215,32 @@ now states exactly what can be lost, by whom, and accepts it).
   within 85 s; the fault window (consecutive faults included, §6.5) empties within 30 s of the last
   fault; retry budgets are never negative, so never below a new entry's zero; an open breaker passes to
   half-open after its cool-down (at most 5 min) and needs a probe to close.
-- **Fair share.** Each org's fair share is `max(64, capacity / number of orgs holding entries)`, and no
-  org may hold more than half of the table. An org below its fair share is **always** admitted.
-- **Eviction, cheapest first.** When the table is full, the governor evicts an idle entry (no holders
-  or waiters) from the **org holding the most entries above its fair share**, preferring, in order: an
-  entry whose state equals a new entry's (nothing is lost); then the least recently used entry whose
-  bucket, window or breaker hasn't recovered yet. Evicting the latter re-creates the key, when next used,
-  as a **new** entry: closed breaker, a new entry's bucket and no retry tokens. Entries of an org at or
-  below its fair share are never evicted, so one org's churn never touches another org's state.
-- **Accepted loss** (R6). An org that holds more than its fair share can lose the unrecovered state of
-  its own idle entries under pressure: a key can come back with a closed breaker before its cool-down
-  ended (it reopens after at most 10 faulted attempts), or with a new entry's bucket (a quarter plus one
-  chunk, never a full one). The destination entries, the destination's limits and breaker, and the
-  process caps still apply to it, and new entries start with no retry tokens, so the gain is bounded and
-  falls only on the org causing the pressure.
+- **Fair share** (revision 12). Each org's fair share is `floor(capacity / number of orgs holding
+entries)`, counting an arriving org, with **no minimum**, and no org may hold more than half of the
+  table. Shares therefore sum to at most the capacity: when a full table meets a new org, at least one
+  org holds more than its share **as recomputed with the newcomer** (ten orgs at 1 000 each become
+  candidates once an eleventh arrives and the share drops to 909). The guarantees are stated against
+  that recomputed share: an org at or below it is never evicted, and an arriving org is always admitted
+  to the connection table. Pinned entries (at most 1 280) never prevent this.
+- **Connection-table eviction, cheapest first.** When the connection table is full, the governor evicts
+  an idle connection entry (no holders or waiters) from the **org holding the most entries above its
+  share**, preferring an entry whose state equals a new entry's (nothing is lost), then the least
+  recently used one. A re-created connection entry starts as a **new** entry: closed breaker, a new
+  entry's bucket and no retry tokens.
+- **Destination entries keep their rate state** (revision 12). The destination bucket is what enforces
+  the aggregate upstream limit, so it is never reset by eviction. A destination entry is evictable only
+  when its **bucket has recovered** to a new entry's level (at most 85 s after its last debit); its
+  breaker and window may be lost (R6). When the destination table is full and no such victim exists in
+  an over-share org, a new destination entry waits for one inside the call deadline (a bucket recovers within
+  85 s of its last debit) and, if none appears in time, fails with `budget=destination` (429), so churn can delay admission to a new destination but never amplify
+  the rate to an existing one. A test repeatedly forces a destination out and checks its aggregate rate
+  is never exceeded.
+- **Accepted loss** (R6). An org above its share can lose, under pressure, the unrecovered state of its
+  own idle **connection** entries (a key can come back with a closed breaker before its cool-down ended,
+  reopening after at most 10 faulted attempts, or with a new entry's bucket) and the breaker and window
+  of its own idle destination entries. Destination buckets, the destination's limits and the process
+  caps still apply, and new connection entries start with no retry tokens, so the loss never raises the
+  aggregate rate to any upstream and falls only on the org causing the pressure.
 
 ### 6.2 Limits and who sets them
 
@@ -875,3 +887,5 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 86  | Copilot re-review of 7df778d, item 2 (security)                 | Marker decay can pause healthy connections of another org                                                                                                                                                                                                       | No markers; another org's state is never evicted; an over-share org's own idle entries come back as new entries (closed, never paused); accepted loss R6 (§6.1) (revision 11)                                                                                                        |
 | 87  | Copilot re-review of 7df778d, item 3                            | Go's HTTP/2 transport allows seven re-sends, not six                                                                                                                                                                                                            | R4 and §6.4 corrected; boundary test (revision 11)                                                                                                                                                                                                                                   |
 | 88  | Codex (P2), §6.3                                                | The deadline starts inside `Gov.Do`, after admission and token waits                                                                                                                                                                                            | One deadline per query created before `Gov.Admit` and token acquisition, passed into `Gov.Do`; tests (§6.3) (revision 11)                                                                                                                                                            |
+| 89  | Codex (P2) and Copilot re-review of 6f78d84, item 1 (security)  | The 64-entry minimum share leaves no victim; arrival changes shares                                                                                                                                                                                             | Share `floor(capacity / orgs)` with the newcomer and no minimum; guarantees stated against the recomputed share; tests for 2 048 orgs and for ten orgs at 1 000 plus an eleventh (§6.1) (revision 12)                                                                                |
+| 90  | Copilot re-review of 6f78d84, item 2 (security)                 | Evicting a destination entry resets its aggregate bucket, so churn amplifies the upstream rate                                                                                                                                                                  | Destination entries evictable only once their bucket has recovered; otherwise admission to a new destination waits or fails with `budget=destination`; repeated-eviction test (§6.1) (revision 12)                                                                                   |
