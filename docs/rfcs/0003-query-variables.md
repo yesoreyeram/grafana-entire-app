@@ -525,8 +525,11 @@ Combobox `width={40}`):
 
 4. **States:** manifest load failure (reuse the query editor's `Alert`); query removed; zero options
    ("The query returned no options", from the **Last run** summary of item 3, never from a `fields` run); a cancelled or superseded run keeps the previous summary, marked
-   as stale; a failed run shows its error (item 3); **more than 1 000 options** shows "Selecting All or
-   more than 1 000 values can't be passed to an Entire query param" (§5.5 selection limit).
+   as stale; a failed run shows its error (item 3); **more than 1 000 options** shows "Selecting All
+   (without a custom all value) or more than 1 000 values can't be passed to an Entire query param; set
+   a custom all value to pass All as one value" (§5.5 selection limit). A variable with a custom all
+   value passes All as one element (§5.5 item 1), so the notice names only the individual-selection case
+   for it.
 5. **Accessibility:** per-editor ids built from a React `useId()` prefix (`${id}-query`,
    `${id}-text`, `${id}-value`, `${id}-properties`), stable for the editor's life and unique when two
    editors are mounted, matching `htmlFor`; tests select by role and label, not by id; `aria-live="polite"` for loading and errors; accessible
@@ -863,3 +866,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 71  | Verification against `mvp` (this round)    | The shared matcher on `mvp` (#63) also matches the JSON-string-escaped form; the RFC named three forms and `secrets()` in `datasource.go`       | Drop rule uses all four forms of `redactValues` (raw, query, path, JSON-string); references point at `pkg/plugin/redact.go`; #63 and #67 marked done on `mvp` (§1, §5.2 step 4, T3, §8, §9, VAR-SEC-02)                                                                                                                                                                        |
 | 72  | Copilot (overview on 9b01241, unpublished) | The PR description still says the frame uses `__text`/`__value`, contradicting §5.2 step 6                                                      | PR description corrected to `text`/`value` (and to drop-not-redact, text-only truncation); RFC unchanged                                                                                                                                                                                                                                                                       |
 | 73  | Codex (P2)                                 | With a custom All value scenes bypasses the formatter, so whole references collected nothing                                                    | A whole reference that collected nothing but returned a non-empty string yields that string as one element; scalar and array tests (§5.5)                                                                                                                                                                                                                                      |
+| 74  | Copilot                                    | The over-1 000 notice said All can't be passed, contradicting the custom All rule                                                               | Notice qualified to All without a custom all value, with the custom value as the fix (§5.4 item 4)                                                                                                                                                                                                                                                                             |
