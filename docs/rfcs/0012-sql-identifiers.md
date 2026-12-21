@@ -1,0 +1,525 @@
+# RFC 0012: SQL identifier parameters and a scoped schema browser
+
+| Field          | Value                                                                                                                                                                                                                                                                                          |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status         | Draft (revision 2)                                                                                                                                                                                                                                                                             |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                              |
+| Created        | 2026-12-21                                                                                                                                                                                                                                                                                     |
+| Area           | sql, manifest, security, ui                                                                                                                                                                                                                                                                    |
+| Requirements   | [sql-connector.md](../requirements/sql-connector.md) `SQL-IDN-01`…`SQL-IDN-14`, all `Proposed (RFC 0012)`; refines SQL-FR-04 and SQL-FR-08                                                                                                                                                     |
+| Related        | SQL-FR-03, SQL-FR-05, SQL-FR-10, SQL-FR-11, SQL-NFR-01, SQL-NFR-02, SQL-NFR-03, SQL-NFR-04, SQL-NFR-05, SQL-NFR-06, SEC-FR-09, SEC-FR-11, SEC-NFR-05, MAN-NFR-02, MAN-FR-10, MAN-FR-14, AUD-FR-01, REL-FR-01, SCL-FR-01, OBS-NFR-01, UI-NFR-02; RFC 0003 (#66), RFC 0004 (#69), RFC 0011 (#80) |
+| Decision owner | Repository owner                                                                                                                                                                                                                                                                               |
+
+## 1. Summary
+
+A sql manifest can bind **values** safely today (`${param}` always becomes a driver placeholder,
+`pkg/sqltemplate/bind.go`), but it can't let a user pick **which table or column** a query reads: a
+placeholder can't stand for a name, and a reference inside quotes is refused
+(`compile.go:errQuotedReference`). Authors who need "pick a table" either publish one query per table
+or give up. Grafana's own SQL datasources solve it with free-text SQL, which Entire deliberately does
+not offer (SQL-FR-03).
+
+This RFC adds:
+
+1. A query-param type **`identifier`** whose value the compiler writes into the SQL as a **quoted,
+   schema-qualified identifier in the dialect's syntax** (`"events"."orders"`, `` `events`.`orders` ``,
+   `[events].[orders]`), never as text and never bound, and only after the value is **checked against a
+   scope the manifest declares**: a static allow-list, or the live catalog restricted to allow-listed
+   schemas. System schemas, quote characters and tables that make the database connect elsewhere are
+   never in scope.
+2. A **schema browser**: three read-only resource routes on the datasource (`sql/schemas`,
+   `sql/tables`, `sql/columns`) that list the objects in the manifest's declared browse scope, with
+   fixed per-dialect catalog statements, bounded rows, a short timeout and a per-instance cache. The
+   query editor uses them to fill identifier pickers (`Combobox`), and the same catalog snapshot is
+   what catalog-scoped identifiers are validated against.
+3. **Pinned lexical session settings** on every driver (MySQL `sql_mode`, PostgreSQL
+   `standard_conforming_strings`, SQL Server `QUOTED_IDENTIFIER`) and lexer fixes, so the compiler reads
+   SQL exactly as the database does. This also closes an existing gap: the compiler treats MySQL `"…"` as
+   an identifier while MySQL's default mode treats it as a string with backslash escapes.
+
+Nothing in this RFC lets a user type SQL, and no value ever becomes unquoted SQL text.
+
+## 2. Glossary
+
+- **Identifier param:** a query param with `type: "identifier"`.
+- **Scope:** the set of names an identifier param accepts: `allow` (static list in the manifest) or
+  `catalog` (every eligible object of the declared kind in the declared schemas that the connection's
+  database user can see).
+- **Catalog snapshot:** the result of the fixed catalog statements for one connection, driver and
+  schema (tables) or table (columns), cached per instance (§6.5).
+- **Eligible table:** a base table or view stored by the database itself; foreign, external and
+  remote-engine tables are not eligible (§6.5).
+- **System schema:** a schema holding the database's own metadata or users. Per-dialect deny lists,
+  compared after Unicode case folding: PostgreSQL `information_schema` and every name starting with
+  `pg_`; MySQL `mysql`, `sys`, `performance_schema`, `information_schema`; SQL Server `sys`,
+  `INFORMATION_SCHEMA`, `guest`, every `db_*` role schema; ClickHouse `system`, `information_schema`,
+  `INFORMATION_SCHEMA`. The lists are constants in `pkg/sqltemplate` with shared Go/TS fixtures.
+
+## 3. Motivation
+
+### 3.1 What happens today
+
+- `sqltemplate.Compile` turns every `${name}` into a placeholder (`bind.go:reference`); a template that
+  needs a table name can only hard-code it. The `tables` query of
+  `src/samples/postgres-sample.manifest.json` can list tables, but no query can then read one the user
+  picked.
+- Macro columns are fixed text matched by a regex (`macros.go:18-19`); a user can't choose the time
+  column either.
+- SQL-FR-04 ("identifiers only from a param of type `identifier` validated against an allow-list or the
+  live schema") and SQL-FR-08 ("schema browser via resource calls") are `Todo` with no design. The only
+  resource route is `GET manifest` (`pkg/plugin/datasource.go:362-385`).
+- The compiler's lexer doesn't match every database's: MySQL `"…"` is lexed as an identifier without
+  backslash escapes (`compile.go` `step`, `quoted('"', false)`), ClickHouse backslash escapes inside
+  backtick identifiers aren't recognised, and no driver pins the session settings that decide quoting
+  (`mysqlReadOnlySession`, `postgresSessionDefaults`). Today a mismatch can only misnumber placeholders in
+  a template a registry editor wrote; once catalog names become SQL text it would matter more.
+- The tempting shortcuts are all unsafe: string-replacing a value into the SQL (injection), dialect
+  escaping without a scope (reads any table the database user can, including `pg_catalog` or
+  `mysql.user` where granted), or a free-text SQL editor (removes SQL-FR-03 altogether).
+
+### 3.2 Expected value
+
+- **Who benefits:** manifest authors (one query instead of N), dashboard builders (a table or column
+  picker, dashboard variables that switch tables), and security reviewers (one audited mechanism
+  instead of copy-pasted queries, and a lexer that matches the databases).
+- **How we'd know:** the sample manifests drop their per-table copies; the e2e test switches a panel's
+  table through a dashboard variable; the real-database round-trip test (§9) passes for hostile names.
+- **Cost:** a compiler extension, a validator rule set (Go and TS), three resource routes, one editor
+  control, session settings per driver. `golang.org/x/text` (NFC checks) moves from an indirect to a
+  direct dependency; `golang.org/x/sync` (single-flight) is already direct.
+
+## 4. Goals and non-goals
+
+**Goals**
+
+1. Identifier params for tables, views and columns on all four drivers.
+2. Values are accepted only from a declared scope, checked server-side on every run, and emitted as
+   dialect-quoted, schema-qualified identifiers built from canonical names.
+3. A schema browser limited to the manifest's declared browse scope, never system schemas, usable by
+   the query editor and by nobody who can't already query the connection.
+4. A compiler lexer that matches each database's lexer under pinned session settings.
+5. Identical validation in Go and TypeScript (MAN-NFR-02) and identical compile output fixtures.
+
+**Non-goals**
+
+- Free-text SQL or a SQL code editor (SQL-FR-03 stays absolute).
+- Identifiers in connection fields (`${config.table}`): a datasource writer could then widen what every
+  dashboard reads; revisit with RFC 0004's roles.
+- Identifier references inside macros (`$__timeFilter(${col})`) in phase 1 (D6).
+- Several tables in one param (`multi` with `kind: "table"` would compile to a cross join, D9).
+- Function names, operators, `ORDER BY` direction keywords: only object names.
+- Names containing `.`, `,`, quote or bracket characters, backslashes or control characters (§6.2).
+- PostgreSQL materialized views (not in `information_schema.tables`; use an `allow` scope or a view).
+- Dependent dropdowns between params (MAN-FR-14) beyond "columns of the chosen table" (§6.6).
+
+## 5. Use cases
+
+1. **Table picker.** A manifest for an event store declares `table` with `kind: "table"` and
+   `scope: {catalog: {schemas: ["events"]}}`. The editor lists `events.*` tables; the panel query is
+   `SELECT count(*) FROM ${table} WHERE $__timeFilter(ts)` and compiles to `FROM "events"."page_views"`.
+2. **Column chooser.** `metric` is a column identifier with `allow: ["cpu", "mem", "disk"]`;
+   `SELECT ts AS time, ${metric} AS value FROM host_stats …`.
+3. **Several columns.** `cols` is a multi-value column identifier; `SELECT ${cols} FROM …` compiles to
+   `"a", "b"` (at most 64 values).
+4. **Columns of the chosen table.** `col` is a column identifier with `catalog: {table: "table"}`; the
+   editor lists the columns of whatever `table` is set to.
+5. **Dashboard variable.** A `$table` variable feeds the param; the backend checks the interpolated
+   value against the scope like any other value.
+6. **Alerting.** An alert rule runs the same query; validation and quoting are server-side, so the rule
+   behaves exactly like the panel.
+
+## 6. Proposal
+
+### 6.1 Manifest shape
+
+```json
+{
+  "key": "table",
+  "label": "Table",
+  "type": "identifier",
+  "identifier": {
+    "kind": "table",
+    "scope": { "catalog": { "schemas": ["events", "billing"] } }
+  },
+  "default": "events.page_views",
+  "required": true
+}
+```
+
+- `identifier.kind`: `table` (eligible tables and views) or `column`. Required.
+- **Tables** are always emitted schema-qualified (`schema.table`). A value may be written as
+  `schema.table` or, in a catalog scope, as `table`, which is qualified with the snapshot's resolved
+  default schema (§6.4). `allow` entries for tables must be `schema.table`. Unqualified table names are
+  never sent: PostgreSQL resolves them through `search_path` with `pg_catalog` searched first, and SQL
+  Server falls back to `dbo`, so the object checked and the object read could differ.
+- **Columns** are `column` or `table.column` (two parts at most; three parts would read as
+  `database.schema.table` on SQL Server in a `FROM` clause).
+- `identifier.multi`: columns only; a list of 1–64 values, emitted comma-separated. Default `false`;
+  refused on tables (`identifier_multi_table`).
+- `identifier.scope`: exactly one of
+  - `allow`: 1–1 000 names in the forms above; or
+  - `catalog: {schemas: [...]}` (tables): 1–32 schema names (ClickHouse: databases; SQL Server: schemas
+    of the connection's database); or
+  - `catalog: {table: "<param key>"}` (columns): the columns of the table chosen in that param, which
+    must be a **single-valued, required table identifier param of the same query**. Its scope may be
+    `allow` or `catalog`; the table's schema must be in `browse.schemas`.
+- Identifier params must be `required` or have a `default` (`identifier_optional`): an unset identifier
+  can't be bound as `NULL` (`FROM NULL` is not SQL) and must not silently fall back.
+- `options` is refused on identifier params (`identifier_options`): the scope is the list.
+- `default`, when set, must be in an `allow` scope; with a catalog scope it is checked at run time like
+  any value.
+- `type: "identifier"` is refused in http manifests and in connection fields (`identifier_not_allowed`; a missing or unknown `kind` is `identifier_kind`).
+- Every name in `allow`, `schemas` and `browse` passes §6.2's rule for the manifest's driver, and a
+  system schema (case-folded) is refused (`identifier_system_schema`).
+- The manifest declares what connections may reveal as `browse: {schemas: [...]}` at top level (1–32
+  names). The browser lists nothing without it, and every catalog scope's schemas, and every `allow`
+  table's schema, must be in `browse.schemas` (`identifier_scope_outside_browse`).
+
+`pkg/manifest/manifest.go` gets `Identifier *IdentifierSpec` on `Input` and `Browse *Browse` on
+`Manifest`; both copies of `manifest.schema.json` and `src/shared/manifest.ts` change in step, with
+shared fixtures.
+
+### 6.2 Name rule, lexical settings and quoting
+
+**Name rule** (publish and run time, Go and TS from the same fixtures; the backend decides when the
+browser's `normalize()` disagrees, since Unicode versions differ):
+
+- Each part is valid UTF-8 in **NFC**, at most the driver's limit: PostgreSQL 63 bytes (it silently
+  truncates longer names, so two names could reach one table), MySQL 64 characters, SQL Server 128
+  characters, ClickHouse 128 bytes.
+- Refused characters: C0 and C1 controls, DEL, `.`, `,`, `"`, `` ` ``, `'`, `[`, `]`, `\`, bidi controls
+  (U+202A–U+202E, U+2066–U+2069) and zero-width characters (U+200B–U+200D, U+FEFF); no leading or
+  trailing whitespace; no empty part. Values that differ from their NFC form are refused, not
+  normalised. `,` is refused because `applyTemplateVariables` formats variables as CSV
+  (`src/datasource/datasource.ts:38-41`).
+- Scope comparison is byte-exact against the canonical name (the `allow` entry or the catalog row), and
+  the **canonical name** is what's emitted, never the caller's spelling.
+
+**Lexical session settings** (SQL-IDN-13), applied with the existing read-only hooks before every
+statement, catalog reads included:
+
+| Driver     | Pinned                                                                                                          | Lexer change                                                |
+| ---------- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| mysql      | `sql_mode` with `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` removed (read, strip, set; refused if it can't be set) | `"…"` is a string with backslash escapes, not an identifier |
+| postgres   | `standard_conforming_strings=on` (runtime parameter in `postgresSessionDefaults`)                               | none                                                        |
+| mssql      | `SET QUOTED_IDENTIFIER ON` per session                                                                          | none                                                        |
+| clickhouse | none (fixed by the server)                                                                                      | backslash escapes inside backtick and `"` identifiers       |
+
+**Quoting** (`Dialect.QuoteIdent`, new in `pkg/sqltemplate/dialect.go`): PostgreSQL `"part"`, MySQL and
+ClickHouse `` `part` ``, SQL Server `[part]`, joined with `.`. Since the name rule refuses every quote,
+bracket and backslash character, no escaping is needed; `QuoteIdent` still refuses (panics in tests,
+errors at run time) any part containing one, as a second layer.
+
+### 6.3 Compiler
+
+`sqltemplate.Input.Lookup` keeps its signature; a new `Input.Identifier func(name string)
+(IdentValue, bool)` returns the canonical, validated parts for identifier params. In `reference()`:
+
+1. If `Identifier(name)` reports the name, the compiler writes `QuoteIdent(parts)` (comma-joined for
+   `multi` columns) into the output and binds **nothing**.
+2. Otherwise the existing bind path runs, unchanged.
+
+References inside quotes stay refused, so `'${table}'` can't turn a name into text. Identifier
+references in macro arguments are refused with a message (D6). `executedQueryString` (`sqlMeta`) shows
+the quoted canonical names: they are scope-checked names, not secrets.
+
+`compileSQL` (`pkg/plugin/sql.go`) builds the `Identifier` callback from `v.sqlValue`'s declared-param
+map: only declared identifier params qualify (SEC-FR-11 already refuses `config.*` and `__*` keys, and
+connection fields can't be identifiers).
+
+### 6.4 Run-time scope check
+
+Before compiling, `checkIdentifiers(qt, v, catalog)` checks table params first, then column params
+(a column param whose table param fails reports the table's error, not its own):
+
+1. **Shape:** a string for single params; a list of 1–64 strings for `multi` columns. A list on a
+   single param (a multi-value or "All" variable) is `identifier_type`.
+2. **Name rule** (§6.2), else `identifier_invalid`.
+3. **Scope:**
+   - `allow`: exact membership.
+   - `catalog` tables: the schema part (or the default schema, read once per pool with a fixed
+     statement: `current_schema()`, `DATABASE()`, `SCHEMA_NAME()`, `currentDatabase()`; a `NULL` or
+     unreadable default schema refuses unqualified values with `catalog_unavailable`) must be in
+     `schemas`, and the table must be in that schema's snapshot.
+   - `catalog` columns: the column must be in the snapshot of the (already validated) table.
+4. **Freshness:** a hit is accepted from a snapshot up to **5 minutes** old (a table dropped since then
+   still fails at the database); a snapshot older than the 60 s TTL is refreshed in the background. A
+   **miss** forces one refresh, at most **once per key every 15 s**; misses inside that window are
+   refused from the negative cache with `identifier_out_of_scope` and counted with `reason="catalog_refresh_throttled"`.
+   So random values cost at most one catalog read per key per 15 s, and a table created a moment ago
+   works after at most 15 s.
+5. Any failure refuses the query with status 400 before the statement runs. Failures are downstream
+   errors (REL-FR-01): the query is wrong, not the plugin.
+
+**Fail closed:** if a catalog-scoped check needs a read and the catalog can't be read (timeout,
+permission, governor refusal, oversize), the query is refused with `catalog_unavailable` or
+`catalog_too_large` (502/400, downstream), never run unchecked. `allow`-scoped table params don't need
+the catalog.
+
+**Draft runs** use the draft manifest's scopes. Drafts are not a scope boundary: registry editors, the
+only people who can run drafts (SEC-FR-09), can already run any template there.
+
+### 6.5 Catalog reads and cache
+
+- A new `sqlrun.DB.Catalog(ctx, stmt, maxRows)` runs catalog statements through the same read-only
+  session and transaction as `Query` (`pkg/sqlrun/query.go:readOnly`), but with **its own row cap**
+  (not the connection's `Limits.RowLimit`, which can be 1) and **its own 10 s deadline that includes waiting
+  for a pooled connection**. The plugin uses it through a `CatalogReader` interface, so tests use a
+  counting fake.
+- At most **one catalog read per instance at a time** (a semaphore acquired before RFC 0011's governor
+  slot when that lands), so catalog reads use at most one of the pool's 10 connections
+  (`sqlrun.MaxOpenConns`) and can't starve panels.
+- Fixed statements per dialect in `pkg/sqlrun/catalog.go`, **one schema per statement**, the schema
+  bound as a parameter, `LIMIT 5001` (`TOP 5001` on SQL Server; 5 000 tables per schema; 2 001 for 2 000 columns per table).
+  Only eligible tables:
+  - PostgreSQL: `information_schema.tables` with `table_type IN ('BASE TABLE', 'VIEW')` (excludes
+    foreign tables); columns from `information_schema.columns`.
+  - MySQL: `INFORMATION_SCHEMA.TABLES` with `TABLE_TYPE IN ('BASE TABLE', 'VIEW')` and `ENGINE` not
+    `FEDERATED` or `CONNECT`.
+  - SQL Server: `sys.tables` with `is_external = 0` plus `sys.views`, joined to `sys.schemas`
+    (metadata visibility limits rows to objects the user has a permission on).
+  - ClickHouse: `system.tables` filtered by `database` with an engine allow-list (`*MergeTree`, `Log`,
+    `TinyLog`, `StripeLog`, `Memory`, `View`, `MaterializedView`); `URL`, `S3`, `MySQL`, `PostgreSQL`,
+    `JDBC`, `Distributed`, `Kafka` and other remote engines are excluded, because reading them makes the
+    database connect elsewhere, around the host policy (SQL-NFR-06).
+- More rows than the cap refuses catalog scopes for that schema (`catalog_too_large`, advising an
+  `allow` scope or narrower schemas) rather than truncating, which would refuse valid names at random.
+- Names failing §6.2's rule are left out of the snapshot (and counted), so neither the browser nor the
+  check ever offers or accepts them.
+- **Cache:** per datasource instance, keyed by `(driver, schema)` for tables and `(driver, schema,
+table)` for columns, because contents depend on the connection, not the manifest revision (a publish
+  doesn't re-read the catalog; scopes are applied when checking). 60 s TTL, 5 min hit grace, LRU of 64
+  entries and **4 MiB**, single-flight per key (`golang.org/x/sync/singleflight`, as SCL-FR-01 does for
+  the registry). A settings change disposes the instance and its cache (`lifecycle.go`). Replicas
+  cache separately and can disagree for up to one TTL; that's acceptable because each replica checks
+  against its own snapshot before sending.
+
+### 6.6 Schema browser routes
+
+Added to `callResource` (`pkg/plugin/datasource.go:362`), sql manifests only (http: 404):
+
+| Route                              | Returns                                                         |
+| ---------------------------------- | --------------------------------------------------------------- |
+| `GET sql/schemas`                  | the `browse.schemas` that exist and the user can see            |
+| `GET sql/tables?schema=s`          | `[{name, type: "table"\|"view"}]` of the eligible tables of `s` |
+| `GET sql/columns?schema=s&table=t` | `[{name, type}]` (database type name, ≤ 64 bytes) of `s.t`      |
+
+- `sql/columns` answers only for a table present in the tables snapshot of `s`, so arbitrary table
+  names can't make the plugin read the catalog or evict cache entries.
+- `?draft=true` follows the `GET manifest` rule: registry editors only (`resourceDraftAccess`).
+- A `schema` outside `browse.schemas`, a system schema, or a table not in the snapshot is 404 (not 403,
+  so the response doesn't say what exists).
+- Responses are JSON with `Cache-Control: no-store`, at most 512 KiB; a larger answer is
+  `catalog_too_large` (an error, never a truncated list).
+- For a column param, the editor interpolates the table param's value with `getTemplateSrv().replace`
+  (variables) before calling `sql/columns`.
+
+**Who can call them.** Resource calls carry the caller's identity in the plugin context. Phase 0 gate G1
+verifies, on the minimum (13.2) and latest supported Grafana, that Grafana refuses a datasource
+resource call from a user without `datasources:query` on that datasource **on every path that reaches
+it**: `/api/datasources/uid/:uid/resources/*`, the legacy `/api/datasources/:id/resources/*`, and the
+`/apis/…` datasource endpoints where they exist. If any path fails G1, the routes check the caller's
+permission through Grafana's authorization API with the caller's token (RFC 0004's helper) and **fail
+closed**. Either way, a caller who can query the connection could learn the same names by trying
+values, so the browser reveals nothing beyond the scope the author published.
+
+### 6.7 Editor
+
+- `ParamField` (`src/datasource/components/ParamField.tsx`) renders identifier params with `Combobox`
+  (single) or `MultiCombobox` (`multi` columns), never the deprecated `Select`. Options come from the
+  `allow` list or, for catalog scopes, from the routes (async options, loaded on open, debounced, with
+  the loading state). Dashboard variables are **appended to the options** (as the existing select
+  params do) and `createCustomValue` stays `false`, so free text can't be entered; the backend checks
+  the interpolated value anyway.
+- Errors from the routes show inline under the field, never as a toast, and don't block editing.
+- `applyTemplateVariables` is unchanged; commas are refused in names (§6.2), so CSV formatting can't
+  split or merge one. "All" on a multi-value column variable needs no custom `allValue`; on a single
+  param it is `identifier_type`, and the editor says so.
+- The manifest editor's JSON schema gains `identifier` and `browse` (MAN-FR-10).
+
+### 6.8 Validators and `Compare`
+
+- Go (`pkg/manifest/input_rules.go`, new `identifier_rules.go`) and TS (`src/shared/manifest.ts`) apply
+  §6.1–§6.2 with the same messages (`messages.go`).
+- SQL-FR-11 (compile at publish), when built, compiles identifier references with a placeholder name
+  that satisfies the rule.
+- `Compare` (`pkg/manifest/compare.go`): `ChangeSummary` gains an optional
+  `SecurityRelevant []string` (JSON `securityRelevant`; absent in older audit records, read as empty; TS mirror and the publish
+  dialog updated; AUD-FR-01's stored summaries keep their shape otherwise). `compareQuery`, which
+  compares only `Type` today, learns identifier specs: removing an allowed name or schema, changing
+  `kind`, `multi` or the column's table param is **breaking**; adding names or schemas to a scope or
+  `browse` is **security-relevant** (it widens what dashboards can read).
+
+## 7. Security considerations
+
+| #   | Threat                                                                                                                                                                             | Mitigation                                                                                                                                                                                                                  | Requirement            |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| T1  | SQL injection through an identifier value                                                                                                                                          | Scope membership first; name rule refuses every quote, bracket, backslash, comma, dot, control, bidi and zero-width character; quoting refuses them again                                                                   | SQL-IDN-02, SQL-IDN-03 |
+| T2  | The compiler's lexer and the database disagree (MySQL `"…"` and `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `standard_conforming_strings`, `QUOTED_IDENTIFIER`, ClickHouse backslashes) | Session settings pinned per driver before every statement; lexer fixed for MySQL and ClickHouse; real-database round-trip test                                                                                              | SQL-IDN-13             |
+| T3  | An unqualified name resolves to a system object (`pg_catalog` searched first, SQL Server `dbo` fallback)                                                                           | Tables always emitted schema-qualified with canonical names; unreadable default schema fails closed                                                                                                                         | SQL-IDN-01, SQL-IDN-04 |
+| T4  | Reading system catalogs (`pg_authid`, `mysql.user`, `sys.sql_logins`) through case or prefix variants                                                                              | Per-dialect deny lists, Unicode case-folded, `pg_` prefix; refused at publish, at run time and in the browser                                                                                                               | SQL-IDN-01, SQL-IDN-04 |
+| T5  | Cross-database reads with three-part names (SQL Server `master.dbo.x`)                                                                                                             | At most two parts for columns, exactly two for tables                                                                                                                                                                       | SQL-IDN-01             |
+| T6  | Tables that make the database connect elsewhere (fdw, `FEDERATED`, external, ClickHouse `URL`/`S3`/`Distributed`) bypass the host policy                                           | Only eligible tables in snapshots and the browser; engine and type allow-lists per driver                                                                                                                                   | SQL-IDN-14             |
+| T7  | A Viewer picks a table the author didn't intend                                                                                                                                    | Only declared scopes inside `browse.schemas`, and only what the DB user can see; read-only session unchanged                                                                                                                | SQL-IDN-04             |
+| T8  | Unicode tricks: homoglyphs, NFD vs NFC, bidi overrides                                                                                                                             | NFC required (no silent normalisation), bidi and zero-width refused; byte-exact comparison with canonical names                                                                                                             | SQL-IDN-02             |
+| T9  | Value turned into text by quoting (`'${t}'`) or into a function call                                                                                                               | References inside quotes stay refused; a quoted identifier can't call a function; no identifier references in macros                                                                                                        | SQL-IDN-03             |
+| T10 | Catalog enumeration by someone without query access                                                                                                                                | Routes need query permission on every resource path (G1, else authz API, fail closed); 404 outside `browse`                                                                                                                 | SQL-IDN-06, SQL-IDN-07 |
+| T11 | Unchecked run when the catalog is down                                                                                                                                             | `catalog_unavailable` refuses; `allow` tables don't depend on the catalog                                                                                                                                                   | SQL-IDN-05             |
+| T12 | Catalog reads as a DoS lever: random values, refresh storms, arbitrary `sql/columns` tables, huge catalogs                                                                         | One forced refresh per key per 15 s with a negative cache; `sql/columns` only for snapshot tables; one catalog read per instance; per-schema `LIMIT`; 10 s deadline; 64-entry, 4 MiB LRU; governor slot once RFC 0011 lands | SQL-IDN-05, SQL-IDN-07 |
+| T13 | A 64-table cross join through a multi-value table param                                                                                                                            | `multi` refused on tables                                                                                                                                                                                                   | SQL-IDN-01             |
+| T14 | A draft with a wider scope                                                                                                                                                         | Only registry editors run drafts (SEC-FR-09); drafts are not a scope boundary, since editors can already run any template                                                                                                   | SQL-IDN-06             |
+| T15 | A publish silently widens what every dashboard can read                                                                                                                            | `Compare` lists added names and schemas as security-relevant in the publish review                                                                                                                                          | SQL-IDN-10             |
+| T16 | Identifier smuggled through `config.*` or `__*` params                                                                                                                             | Connection fields can't be identifiers; SEC-FR-11 refuses reserved keys; only declared params qualify                                                                                                                       | SQL-IDN-01, SQL-IDN-03 |
+| T17 | Names or values leak through logs, metrics or errors shown to other viewers                                                                                                        | Errors name the rule and quote at most 64 bytes passed through `redact`; metrics labelled by manifest and reason only (OBS-NFR-01); no names in logs                                                                        | SQL-IDN-09             |
+
+Residual risks: a catalog scope trusts the database's own privileges for which objects inside an
+allowed schema are visible, so admins who share a database user across teams should keep a read-only
+user per connection (SQL-NFR-01) or use `allow` scopes. A **view** in an allowed schema can itself read
+a foreign or remote table; the eligibility filter sees only the view, so authors who allow schemas
+containing such views accept what those views read (stated in the README).
+
+## 8. UX
+
+- Identifier fields look like the existing select fields (`InlineField` + `Combobox`), with the label,
+  description and a `Table` or `Column` placeholder; multi-value columns use `MultiCombobox`.
+- Empty catalog: "No tables in events, billing that this connection's database user can read".
+- Out-of-scope or invalid value: "This table isn't one of the tables this query allows: \<value, at most
+  64 bytes, redacted\>"; a list on a single param: "Table takes one value; the variable has several".
+- Catalog too large: the manifest editor's Test tab says the schema has more than 5 000 tables (or the table more than 2 000 columns) and suggests an `allow` list.
+- Light and dark themes at 1280 px (UI-NFR-02); keyboard reachable; no new custom components.
+
+## 9. Observability, testing and docs
+
+**Observability:** `entire_sql_identifier_refused_total{manifest, reason}` (reasons `identifier_type`,
+`identifier_invalid`, `identifier_out_of_scope`, `catalog_unavailable`, `catalog_too_large`,
+`catalog_refresh_throttled`); `entire_sql_catalog_reads_total{manifest, result}` and a duration
+histogram; `entire_sql_catalog_names_dropped_total{manifest}`; a `catalog_read` span event. No names,
+schemas or values as labels or log fields (OBS-NFR-01).
+
+**Testing:**
+
+- Go table tests and shared Go/TS fixtures (pinned Unicode data) for the manifest rules (§6.1) and the
+  name rule (§6.2): NFD input, bidi controls, zero-width joiner, per-driver length limits (64-byte
+  PostgreSQL name refused), every refused character, case-variant system schemas (`SYS`, `Pg_Catalog`,
+  `INFORMATION_SCHEMA`), `pg_temp_3`, three-part names, `multi` tables, optional identifiers.
+- Compile fixtures per dialect: qualified tables, single and multi columns, reserved-word names.
+- Fuzz target `FuzzIdentifier`: any value the name rule accepts compiles to SQL whose re-lex yields
+  exactly the expected quoted identifiers (SEC-NFR-05).
+- **Real-database round trip** on the four CI databases (SQL-NFR-05): the fuzz corpus's accepted names
+  are created as tables and columns and read back through the compiler, and compared with the
+  database's own quoting (`quote_ident`, `QUOTENAME`, `SELECT 1 AS <ident>`); pinned-session tests
+  start MySQL with `ANSI_QUOTES,NO_BACKSLASH_ESCAPES` and PostgreSQL with
+  `standard_conforming_strings=off` and assert the session settings are reapplied.
+- Lexer tests: MySQL `"a\"${x}"` refused as a reference inside a string; ClickHouse backtick identifiers
+  with backslashes.
+- Runtime tests: out-of-scope value refused with zero statements executed (counting `CatalogReader`
+  fake and test driver); catalog down → `catalog_unavailable`; a new table accepted after one refresh;
+  1 000 distinct random values cause at most one read per 15 s (fake clock); a system-schema value from
+  a hand-edited stored manifest refused; foreign and remote-engine tables absent from snapshots.
+- `-race` tests for single-flight, the refresh throttle and the semaphore; a pool-saturation test (10
+  busy panel queries) shows catalog-scoped hits still served from the grace window.
+- Resource route tests: 404 outside `browse` and for unknown tables, draft refused for non-editors, size
+  cap error, G1 per resource path.
+- Jest/RTL: `ParamField` static and async options and variables; `applyTemplateVariables` with an
+  identifier param; validators. e2e (`@grafana/plugin-e2e`): pick a table, run, switch it through a
+  dashboard variable.
+
+**Docs:** README manifest reference (`identifier`, `browse`, eligible tables, the view residual risk),
+`docs/requirements/sql-connector.md` query-template section, sample manifests (each driver's sample
+gets a table picker over its sample schema).
+
+## 10. Alternatives
+
+1. **Free-text SQL** like Grafana's SQL datasources: rejected, removes SQL-FR-03 and the manifest's
+   role as the reviewed contract.
+2. **Quoting without a scope:** rejected (T4, T7): any readable table, including catalogs.
+3. **`select` params mapped to fixed SQL fragments:** safe for small lists, but each fragment is SQL
+   text the compiler can't check, and it can't follow the live catalog. `allow` covers the same need
+   with checked names.
+4. **Validate against the catalog only, no `browse` list:** rejected; the author must state what a
+   connection may reveal, and a DB user with wide grants would expose everything.
+5. **Escaping instead of refusing quote characters:** rejected; escaping is only as good as the
+   lexer agreement (T2), and refusing costs only exotic names.
+6. **`github.com/grafana/sqlds` table/column resources** (SQL-NFR-04): unscoped; reusing its shape is
+   fine, its behaviour is not.
+
+## 11. Pros and cons
+
+| Pros                                                                                    | Cons                                                                                                                       |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Table and column pickers without free-text SQL                                          | Catalog scopes add a cached read before the first query per schema                                                         |
+| One checked mechanism for every driver; fuzzed and round-tripped on real databases      | Names with quotes, dots, commas or backslashes can't be used                                                               |
+| Fixes the existing MySQL/ClickHouse lexer gaps and pins session settings                | Pinning `sql_mode` changes session behaviour for MySQL servers that relied on `ANSI_QUOTES` (templates must use backticks) |
+| Schema browser scoped by the manifest, eligibility filters and the DB user's privileges | Large catalogs must use `allow` lists; materialized views on PostgreSQL aren't listed                                      |
+| Alerts and panels behave the same (server-side check)                                   | Two more manifest concepts (`identifier`, `browse`) to document and validate                                               |
+
+## 12. Rollout
+
+| Phase | Scope                                                                                                                                                                                                                                                             | Requirements                                                                                                                                                 |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0     | **Gate G1** (every datasource resource path refused by Grafana without `datasources:query`, 13.2 and latest; evidence in the epic) and **G2** (`Combobox` and `MultiCombobox` async options in `@grafana/ui` 13.2.4)                                              | —                                                                                                                                                            |
+| 1     | Session pinning and lexer fixes (independent of identifiers, ships first); `allow` scopes: manifest rules (Go and TS), name rule, quoting, compiler, run-time check, `Compare`, metrics, fuzz target, real-database round trip, `ParamField` static options, docs | SQL-IDN-01…03, SQL-IDN-04 (allow membership, shape, name rule), SQL-IDN-08 (static options), SQL-IDN-09 (refusal metric), SQL-IDN-10, SQL-IDN-11, SQL-IDN-13 |
+| 2     | Catalog scopes and the schema browser: `Catalog` reader, statements and eligibility filters, cache, throttle, routes, editor async options, integration tests, samples                                                                                            | SQL-IDN-04 (catalog scopes, freshness, throttle), SQL-IDN-05…07, SQL-IDN-08 (async options), SQL-IDN-09 (catalog metrics), SQL-IDN-12, SQL-IDN-14            |
+| 3     | Optional, separate decision: identifier references in macro column arguments                                                                                                                                                                                      | —                                                                                                                                                            |
+
+No feature toggle (pre-release plugin, as RFC 0008 (#74) §12 decides). **Rolling upgrades:** a replica running an
+older build refuses a stored manifest with `type: "identifier"` (unknown type), so during a mixed-version
+rollout those replicas fail its queries closed; accepted for a pre-release plugin and stated in the
+release note. Phase 2 ships only after G1 or the authz-API fallback is in place.
+
+**Definition of done:** every SQL-IDN acceptance criterion passes in CI on the four databases; the fuzz
+target and the round-trip test run in CI; `mise run security` clean; README and samples updated;
+security-architect sign-off in the epic.
+
+## 13. Dependencies
+
+- SEC-FR-11 (#81, on `mvp`): reserved param keys refused; relied on by T16.
+- SEC-FR-09: draft access rule reused by the routes.
+- RFC 0011 (#80): catalog reads take a governor slot once it lands, after the per-instance semaphore;
+  not blocking.
+- RFC 0004 (#69): its authorization-API helper is the G1 fallback; if it hasn't landed, phase 2 builds
+  the same check for these routes (fail closed).
+- RFC 0003 (#66): variable queries may list identifier params' options later; no change needed here.
+
+## 14. Decisions on open questions
+
+Decided in this draft, stricter option on security (the owner may revisit):
+
+- **D1** Out-of-scope or unknown values are refused, never dropped or replaced by the default.
+- **D2** Catalog unavailable → refuse (`catalog_unavailable`), no unchecked run.
+- **D3** NFC is required, not applied: non-NFC values are refused.
+- **D4** Oversized catalogs are refused for catalog scopes, not truncated.
+- **D5** The browser returns 404, not 403, outside `browse`, for system schemas and unknown tables.
+- **D6** No identifier references in macro arguments in phase 1.
+- **D7** Connection fields can't be identifiers (non-goal §4).
+- **D8** Identifier params must be required or have a default.
+- **D9** No `multi` for tables (cross joins).
+- **D10** Quote, bracket, backslash and comma characters are refused in names rather than escaped.
+- **D11** Tables are always emitted schema-qualified.
+- **D12** Remote, foreign and external tables are never eligible.
+
+## 15. Review log
+
+| #   | Reviewer                                          | Finding                                                                                                                                                                                                                                                              | Resolution                                                                                                                                                                                      |
+| --- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | security-architect (high)                         | Quoting relies on the compiler lexing SQL as the database does; MySQL `"…"`, `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `standard_conforming_strings`, `QUOTED_IDENTIFIER` and ClickHouse backslashes aren't pinned or lexed; the self-lexing fuzz target can't see it   | Name rule refuses quote, bracket and backslash characters (D10); session settings pinned and lexer fixed (§6.2, SQL-IDN-13); real-database round trip (§9)                                      |
+| 2   | security-architect (high), system-design (high)   | Unqualified names resolve through `search_path` (`pg_catalog` first) or SQL Server's `dbo` fallback, so the checked object and the read object can differ                                                                                                            | Tables always emitted schema-qualified with canonical names; NULL default schema fails closed (§6.1, §6.4, D11)                                                                                 |
+| 3   | security-architect (medium)                       | System-schema refusal was byte-exact; databases compare case-insensitively; `pg_temp_N`; SQL Server three-part names cross databases                                                                                                                                 | Case-folded per-dialect deny lists with `pg_` prefix; canonical names emitted; at most two parts (§2, §6.1, T4, T5)                                                                             |
+| 4   | security-architect (medium), system-design (high) | Random values force a catalog read each (single-flight merges only concurrent calls)                                                                                                                                                                                 | One forced refresh per key per 15 s, negative cache, `catalog_refresh_throttled` (§6.4)                                                                                                         |
+| 5   | security-architect (medium)                       | `sql/columns` with arbitrary tables; `multi` tables cross-join; `LIMIT` covered all schemas together; 512 KiB vs 5 000 names                                                                                                                                         | `sql/columns` only for snapshot tables; no `multi` tables (D9); one schema per statement; oversize is an error; 4 MiB cache budget (§6.5, §6.6)                                                 |
+| 6   | security-architect (medium)                       | Foreign, external and remote-engine tables make the database dial out, bypassing the host policy                                                                                                                                                                     | Eligibility filters per driver (§6.5, D12, SQL-IDN-14); views over them stated as residual risk (§7)                                                                                            |
+| 7   | security-architect (low)                          | G1 must cover every resource path; T9 implied drafts are bounded by `browse`                                                                                                                                                                                         | G1 lists the uid, legacy id and `/apis` paths with a negative test each; drafts are not a scope boundary (§6.4, §6.6, T14)                                                                      |
+| 8   | security-architect (low), system-design (high)    | Commas break identifiers through CSV-formatted variables; a multi-value variable on a single param gave a misleading error                                                                                                                                           | `,` refused (§6.2); a list on a single param is `identifier_type` (§6.4, §6.7); Jest test for `applyTemplateVariables`                                                                          |
+| 9   | security-architect (low), system-design (medium)  | 128-byte limit doesn't match databases (PostgreSQL truncates at 63 bytes)                                                                                                                                                                                            | Per-driver limits (§6.2)                                                                                                                                                                        |
+| 10  | security-architect (nit), system-design (low)     | "No new dependency" isn't true (`golang.org/x/text` becomes direct); browser NFC can differ                                                                                                                                                                          | Stated (§3.2); backend decides; pinned fixtures (§6.2, §9)                                                                                                                                      |
+| 11  | security-architect (nit), system-design (low)     | Error text quoting the value conflicted with "no names in errors"                                                                                                                                                                                                    | At most 64 bytes through `redact` everywhere (§8, T17)                                                                                                                                          |
+| 12  | system-design (high)                              | `DB.Query` truncates at the connection's `rowLimit` and uses its timeout, so `catalog_too_large` can't be detected                                                                                                                                                   | `DB.Catalog(ctx, stmt, maxRows)` with its own cap and 10 s deadline; `CatalogReader` interface (§6.5)                                                                                           |
+| 13  | system-design (medium)                            | Catalog refreshes compete with panels for the 10-connection pool and could fail panels with `catalog_unavailable`                                                                                                                                                    | 5-minute hit grace with background refresh; misses alone fail closed; one catalog read per instance (§6.4, §6.5)                                                                                |
+| 14  | system-design (medium)                            | Column → table dependency underspecified (multi, order, schema, variables, which part is the schema)                                                                                                                                                                 | Table param must be single, required, same query; tables checked first; `allow` or catalog tables both work; editor interpolates `$table`; two-part column is `table.column` (§6.1, §6.4, §6.6) |
+| 15  | system-design (medium)                            | `Compare` has no security-relevant category; `compareQuery` compares only `Type`                                                                                                                                                                                     | Optional `SecurityRelevant []string` in `ChangeSummary` (older audit records read as empty), TS mirror, publish dialog; `compareQuery` extended (§6.8)                                          |
+| 16  | system-design (medium)                            | Older replicas refuse `type: "identifier"` during a rolling upgrade                                                                                                                                                                                                  | Stated and accepted for the pre-release plugin, fails closed (§12)                                                                                                                              |
+| 17  | system-design (low)                               | Cache keyed by revision splits entries and re-reads on every publish                                                                                                                                                                                                 | Keyed by `(driver, schema[, table])`; replica disagreement for one TTL stated (§6.5)                                                                                                            |
+| 18  | system-design (low, UX)                           | `createCustomValue` is boolean; G2 must cover `MultiCombobox`; `required: false` meaningless with D8                                                                                                                                                                 | Variables appended to options, `createCustomValue={false}`; G2 covers both; identifiers must be required or defaulted (§6.1, §6.7, §12)                                                         |
+| 19  | system-design (low)                               | PostgreSQL `information_schema.tables` omits materialized views                                                                                                                                                                                                      | Non-goal, documented (§4)                                                                                                                                                                       |
+| 20  | system-design (low, testing)                      | Self-lexing fuzz misses shared misunderstandings; no race, throttle or saturation tests                                                                                                                                                                              | Real-database round trip, `-race`, fake-clock throttle and pool-saturation tests (§9)                                                                                                           |
+| 21  | rfc-consistency-reviewer                          | Phase mapping (SQL-IDN-04, 09, 12), NULL-default-schema wording, throttled reason label, SQL Server `TOP`, `Limits.RowLimit`, `identifier_kind` naming, Related row, T12 governor tense, RFC 0008 link, Test tab count, `securityRelevant` naming, lexer test string | All fixed in revision 2 (§6.1, §6.4, §6.5, §6.8, §8, §12, T12, SQL-IDN-05, SQL-IDN-13)                                                                                                          |
