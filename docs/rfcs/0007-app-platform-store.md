@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Status         | Draft (revision 9, after Codex review)                                                                                                                                                           |
+| Status         | Draft (revision 10, after Codex review)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                |
 | Created        | 2026-12-21                                                                                                                                                                                       |
 | Area           | registry, scalability, reliability, security                                                                                                                                                     |
@@ -322,7 +322,11 @@ stored as plain JSON in Grafana's database, so moving drafts there unencrypted w
 control. To keep it (G5):
 
 - The app backend holds a **key ring** in the app's `secureJsonData` (`registryKeys`):
-  `{active, keys: {id: {draftKey, nameKey}}}`, 256-bit keys, **random key IDs** (they are visible in
+  `{nameKey, active, keys: {id: draftKey}}`, 256-bit keys. The **naming key** is a single, separate
+  key that draft-key rotation never touches, so every draft keeps the object name it was created under.
+  Replacing the naming key (only if it is exposed) is its own procedure: the sweeper copies each draft to
+  its new name with create-must-not-exist, then deletes the old object conditionally, while draft writes
+  look under both names and refuse to create a second draft. Draft keys use **random key IDs** (they are visible in
   `secureJsonFields`, so they never encode names), readable only from `DecryptedSecureJSONData` in the
   backend.
 - `ManifestDraft` stores AES-256-GCM ciphertext with a random 96-bit nonce; the AAD is
@@ -706,3 +710,4 @@ tests green; docs and upgrade notes published; no open security finding.
 | 36  | Codex (P2)                     | A delete paused past its lock's expiry could still commit and orphan a newer draft.                                                                                                                                                                   | Locks don't expire: a save breaking a stale lock first fences the delete with a conditional `Manifest` write, so the paused tombstone commit gets `conflict` (§6.5 Delete).                                                      |
 | 37  | Codex (P2)                     | Takeover during `activating` could adopt a superseded holder's late create and resurrect a deleted entry.                                                                                                                                             | In `activating`, adoption only re-stamps objects matching the checkpoint's `sourceDigests`; others stay inert and are swept (§6.8 fencing).                                                                                      |
 | 38  | Codex (P2)                     | The incarnation needed for the AAD was only inside the ciphertext, so never-published drafts couldn't be decrypted after a restart.                                                                                                                   | Incarnation, key ID and nonce in the draft's plaintext envelope (random, name-free); published entries also match it against `Manifest.spec.incarnation` (§6.3, §6.5a).                                                          |
+| 39  | Codex (P2)                     | Draft object names depended on a per-ring-entry naming key, so rotation broke lookups.                                                                                                                                                                | One stable naming key outside draft-key rotation; replacing it is a separate rename procedure that looks under both names (§6.5a).                                                                                               |
