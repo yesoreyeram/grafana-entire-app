@@ -68,3 +68,11 @@ You are the security architect for **Entire**. Manifests let users make the Graf
 - **Wrap third-party auth libraries so their defaults are unreachable** (RFC 0008 §6.4): x/oauth2 falls
   back to `http.DefaultClient` without a context client, follows redirects, echoes error bodies and treats
   a missing expiry as forever. One call site, a trap-transport test and a CI grep for forbidden calls.
+- **An upstream-named URL is checked like a redirect, and more strictly** (RFC 0010, #79): next links,
+  `Location` headers and any URL the response chooses are untrusted. Follow them only on the API base's
+  canonical origin, its **escaped** path prefix compared byte for byte per segment (refuse `;`, `%25`,
+  encoded dots and slashes after it) and its base query values; refuse rather than strip credentials and
+  follow. A same-origin hop is not enough on a shared gateway host.
+- **Budgets apply to the whole operation, not to each request** (RFC 0010 D1/D2): a loop of requests gets
+  one byte budget and one deadline, otherwise `N ×` limits hide from operators. Alert evaluation never
+  gets silently partial data: truncation is an error there.

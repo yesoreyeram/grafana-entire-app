@@ -15,4 +15,4 @@ description: Answer new review findings (personas, Copilot, Codex, people) on an
 8. **Checklist**: keep the PR description's review checklist current; list owner decisions the RFC took with the stricter option.
 9. **Cross-RFC effects**: when a fix changes another open RFC's contract, amend that RFC too (its own review log row, "RFC NNNN cross-check").
 
-Several RFC PRs can be answered in parallel by sub-agents, one per PR, each in its own git worktree.
+Several RFC PRs can be answered in parallel by sub-agents, one per PR, each in its own git worktree. Sub-agents of one run share the scratchpad: name every scratch file after the PR (`body-72.md`, never `body.md`), and re-read a PR's description right before PATCHing it, or one PR's body can overwrite another's.
