@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -100,12 +101,31 @@ func validateInput(in *Input, types []string) error {
 		// A default would be stored in the manifest in plain text (AUTH-FR-03).
 		return fmt.Errorf("a secret can't have a default")
 	}
+	if t == InputNumber {
+		if err := in.checkNumberDefault(); err != nil {
+			return err
+		}
+	}
 	if (t == InputSelect || t == InputMultiSelect) && len(in.Options) > 0 {
 		for _, d := range defaultValues(in.Default) {
 			if !slices.Contains(in.Options, d) {
 				return fmt.Errorf("default %s is not one of the options", quote(d))
 			}
 		}
+	}
+	return nil
+}
+
+// checkNumberDefault refuses a number input's default that isn't one number
+// (MAN-FR-22): every query would otherwise fail the value check (MAN-FR-19).
+// A JSON number or number text such as "10" is accepted, so stored manifests
+// that run today keep running.
+func (in *Input) checkNumberDefault() error {
+	if _, isList := in.Default.([]any); isList {
+		return errors.New("default must be one number, not a list")
+	}
+	if err := in.CheckValue(in.Default, false); err != nil {
+		return fmt.Errorf("default %w", err)
 	}
 	return nil
 }

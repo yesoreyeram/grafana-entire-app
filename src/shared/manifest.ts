@@ -317,6 +317,28 @@ function defaultValues(d: ManifestInput['default']): string[] {
   return Array.isArray(d) ? d.map(String) : [String(d)];
 }
 
+/** How much of a refused value an error repeats, as maxQuotedValue in pkg/manifest/input_values.go. */
+const MAX_QUOTED_VALUE = 64;
+
+/** Keeps an error readable when a refused value is long, as shorten in pkg/manifest/input_values.go. */
+function shorten(text: string): string {
+  const chars = [...text];
+  return chars.length <= MAX_QUOTED_VALUE ? text : chars.slice(0, MAX_QUOTED_VALUE).join('') + '…';
+}
+
+/**
+ * Refuses a number input's default that isn't one number (MAN-FR-22), as checkNumberDefault in
+ * pkg/manifest/input_rules.go: every query would otherwise fail the value check (MAN-FR-19).
+ * A JSON number or number text such as "10" is accepted.
+ */
+function numberDefaultError(d: ManifestInput['default']): string | undefined {
+  if (Array.isArray(d)) {
+    return 'default must be one number, not a list';
+  }
+  const text = defaultValues(d).find((v) => v !== '' && !isNumberText(v));
+  return text === undefined ? undefined : `default must be a number, not ${quote(shorten(text))}`;
+}
+
 function checkInput(input: ManifestInput, types: InputType[]): string | undefined {
   const t = input.type ?? 'string';
   if (!types.includes(t)) {
@@ -324,6 +346,12 @@ function checkInput(input: ManifestInput, types: InputType[]): string | undefine
   }
   if (t === 'secret' && input.default !== undefined && input.default !== null) {
     return `a secret can't have a default`;
+  }
+  if (t === 'number') {
+    const error = numberDefaultError(input.default);
+    if (error) {
+      return error;
+    }
   }
   if ((t === 'select' || t === 'multiselect') && (input.options ?? []).length > 0) {
     const outside = defaultValues(input.default).find((d) => !input.options!.includes(d));

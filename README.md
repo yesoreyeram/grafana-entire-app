@@ -199,7 +199,8 @@ editor shows exactly what publishing would report:
   // Extra connection fields, rendered in each connection's settings.
   // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
   // required: queries and "Save & test" fail until the field has a value or a default.
-  // A secret can't have a default; a select default must be one of its options.
+  // A secret can't have a default; a select default must be one of its options; a number default
+  // must be one number (10 or "10"), not other text, a boolean or a list (MAN-FR-22).
   // The backend refuses queries and "Save & test" while a number field's value isn't a JSON number
   // or a select field's value isn't one of its options (a manifest can drop an option in use).
   "connection": {

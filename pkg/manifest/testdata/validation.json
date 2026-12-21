@@ -599,6 +599,159 @@
       "error": "query \"a\" params: \"p\": default \"c\" is not one of the options"
     },
     {
+      "name": "number param default is a JSON number",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": 10
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "number param default is number text",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": " 2.5e3 "
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "number param default is empty text",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": ""
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "number param default is not a number",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": "abc"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"n\": default must be a number, not \"abc\""
+    },
+    {
+      "name": "number param default is a list",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": [1, 2]
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"n\": default must be one number, not a list"
+    },
+    {
+      "name": "number param default that is not a number is shortened",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"n\": default must be a number, not \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\""
+    },
+    {
+      "name": "number connection field default is a boolean",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "number",
+              "default": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"f\": default must be a number, not \"true\""
+    },
+    {
       "name": "multiselect default outside options",
       "manifest": {
         "name": "m",
