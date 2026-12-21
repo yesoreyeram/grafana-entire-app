@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 23)                                                                                                                                                          |
+| Status         | Draft (revision 24)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -498,8 +498,10 @@ header is masked whole in inspected responses; in inspected body previews **ever
 value seen so far in the query** (all cursors and links, raw and in any escaped spelling, wherever they
 appear, e.g. a `previous_cursor` echo) is replaced by `<continuation>` before truncation, and a preview
 that can't be sanitized is withheld; continuation values never reach returned frames: the node at the
-`next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame mapping (so
-`frame.rows: "$"` with inferred fields shows `<continuation>`), and `frameRedactor` also masks
+`next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame mapping when it
+is an opaque token (a string of at least 8 characters) **outside** the records `frame.rows` selects (so
+`frame.rows: "$"` with inferred fields shows `<continuation>`); a cursor that is part of a record,
+such as `next: "$.items[-1].id"`, is result data and stays intact, as do numeric and short cursors, and `frameRedactor` also masks
 continuation **tokens** seen in the query. To avoid altering ordinary data, frame masking applies to
 opaque tokens only: string cursors of at least 8 characters and next-link URLs; page numbers, offsets,
 numeric cursors and shorter strings are counters, are not treated as secrets in frames (they stay masked
@@ -889,3 +891,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 110 | Copilot r7 (4998371826)                                                                                         | Phase mapping for HTTP-PAG-07/20                                                                                                                                                                                                                      | Already split in revision 20 (row 89)                                                                                                                                                                                        |
 | 111 | Copilot r8 (comment 7905620603)                                                                                 | A scope can drop a literal tenant segment                                                                                                                                                                                                             | Any widening scope needs the connection's approval of its rendered value (`jsonData.paginationScope`); literal-tenant trap test                                                                                              |
 | 112 | Copilot r8 (comment 7905620603)                                                                                 | HTTP-PAG-20 contradicts `continuationKeys`                                                                                                                                                                                                            | Requirement aligned; page-1 `page=1` → `page=2` case                                                                                                                                                                         |
+| 113 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998413677))          | Pre-mapping `next` replacement erases a record's numeric ID used as cursor                                                                                                                                                                            | Replacement only for opaque tokens outside the records `frame.rows` selects; record fields, numeric and short cursors stay intact; fixture with a numeric record ID as cursor                                                |
