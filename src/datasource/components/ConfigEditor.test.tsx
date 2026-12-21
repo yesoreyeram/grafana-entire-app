@@ -313,3 +313,60 @@ describe('ConfigEditor connection field values (MAN-FR-19)', () => {
     expect(screen.queryByText(/must be a number|no longer one of the options/)).not.toBeInTheDocument();
   });
 });
+
+describe('ConfigEditor readable secret values (AUTH-FR-17)', () => {
+  it('drops a readable value under a secret key and names the field, not the value', async () => {
+    const { onOptionsChange } = renderEditor(settings({ tenant: 'acme', key: 'leaked-value' }, { 'config.key': true }));
+    expect(await screen.findByText('Readable secret values removed')).toBeInTheDocument();
+    expect(screen.getByText(/Signing key had a value stored where anyone/)).toBeInTheDocument();
+    expect(screen.queryByText(/leaked-value/)).not.toBeInTheDocument();
+    expect(onOptionsChange).toHaveBeenCalledTimes(1);
+    const saved = lastChange(onOptionsChange);
+    expect(saved.jsonData.config).toEqual({ tenant: 'acme' });
+    expect(saved.secureJsonData).toEqual({});
+    expect(saved.secureJsonFields).toEqual({ 'config.key': true });
+  });
+
+  it('keeps the warning once the cleaned settings come back, and changes them only once', async () => {
+    const onChange = jest.fn();
+    function Stateful() {
+      const [options, setOptions] = React.useState(settings({ tenant: 'acme', key: 'leaked-value' }));
+      return (
+        <ConfigEditor
+          options={options}
+          onOptionsChange={(o) => {
+            onChange(o);
+            setOptions(o);
+          }}
+        />
+      );
+    }
+    render(
+      <MemoryRouter>
+        <Stateful />
+      </MemoryRouter>
+    );
+    expect(await screen.findByText('Readable secret values removed')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('acme')).toBeInTheDocument();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(lastChange(onChange).jsonData.config).toEqual({ tenant: 'acme' });
+    expect(screen.getByText('Readable secret values removed')).toBeInTheDocument();
+  });
+
+  it('names every field whose value it removed', async () => {
+    const two: Manifest = {
+      ...manifest,
+      connection: { fields: [...(manifest.connection?.fields ?? []), { key: 'pin', label: 'PIN', type: 'secret' }] },
+    };
+    jest.mocked(loadRegistry).mockResolvedValue(registryOf(two));
+    renderEditor(settings({ key: 'a', pin: 'b' }));
+    expect(await screen.findByText(/Signing key, PIN had values stored/)).toBeInTheDocument();
+  });
+
+  it('changes nothing when no secret field has a readable value', async () => {
+    const { onOptionsChange } = renderEditor(settings({ tenant: 'acme' }));
+    expect(await screen.findByDisplayValue('acme')).toBeInTheDocument();
+    expect(onOptionsChange).not.toHaveBeenCalled();
+    expect(screen.queryByText('Readable secret values removed')).not.toBeInTheDocument();
+  });
+});

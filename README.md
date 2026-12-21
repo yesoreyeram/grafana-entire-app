@@ -386,7 +386,10 @@ can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base UR
 query inspector and in error messages. A connection can only use an auth type its manifest lists; the
 backend refuses any other. Requests follow at most 3 redirects, and a redirect to another scheme, host
 or port drops the auth headers and every header carrying a secret; a redirect whose URL contains a
-secret (for example an echoed API key) is refused.
+secret (for example an echoed API key) is refused. A secret connection field is read only from
+`secureJsonData`; if a readable copy sits in `jsonData.config` (the field became `secret` later, or
+the value was written through the API), the connection editor removes it on the next save and asks
+for the value again.
 
 ## Layout
 
