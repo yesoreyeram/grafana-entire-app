@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 12)                                                                                                                                                                                            |
+| Status         | Draft (revision 13)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -197,11 +197,11 @@ OAuth2-only fields:
 **Required key sets** (exactly these, no more, no fewer; the parser picks the set from the key name and
 the connection's manifest kind):
 
-| Envelope                                    | Keys                                                                                                                                    |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`                               |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`                                                 |
-| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`), unchanged by this RFC |
+| Envelope                                    | Keys                                                                                                                                                      |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`                                                 |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`                                                                   |
+| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy`** (the amendment of §6.9) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
   fields such as a tenant are included. A base URL can't contain a secret (§6.2). **A base-URL query is
@@ -269,7 +269,10 @@ changed as RFC 0008 describes.
   - `Binding() Binding`: the non-secret bound values, for the checks and `credential-status`.
 
   Redaction doesn't read values either: `models.Settings.Redactor()` returns a redactor built inside
-  `pkg/models` from every envelope's secret, raw envelope string and old raw key, and
+  `pkg/models` from every envelope's secret, raw envelope string and old raw key, and, for
+  `bound.connectionString` and a legacy `connectionString`, the **parsed password** and its encoded forms
+  too (the envelope's `secret` is the whole string, so a password echoed alone would otherwise pass),
+  with RFC 0002's short-secret withholding and fragment redactor applied to it; and
   `ContainsCredential(s string) bool` serves the redirect guard. Nothing else returns a value.
 
 - Every reader calls `Use`: `setAuth`, `requestURL`'s API key, `vars.lookup` (header and query
@@ -323,6 +326,9 @@ from the redirected request's context (Go copies the context to each hop). When 
   credential found in the hop's path, a query name, or a query value other than a bound `query:<name>`
   position is refused (`secret_in_redirect`), so a same-prefix redirect can't move a header-only secret
   into the URL;
+- the `Referer` header is removed on **every** redirect, same origin included, when the used set is
+  non-empty: Go builds it from the previous URL, so a hop from `?api_key=…` would otherwise carry the key
+  in an unbound header; a query-credential redirect regression test covers it;
 - a `307`/`308` to another origin whose request had a body is refused unconditionally, because Go
   re-sends the body (`GetBody`) and a body may carry a secret field (as RFC 0008 §6.1 does).
 
@@ -425,7 +431,8 @@ Grafana's authorization API as RFC 0004 does (fail closed: no ID token or no ans
   key in the same update.
 - **Old keys are purged, not kept.** The binding-aware build can't write settings, so removal is done by
   the writers that can: (1) the config editor resets every old credential key (`password`, `token`,
-  `apiKey`, `config.*`) in the same `updateBound` call on any save of a connection that still has one,
+  `apiKey`, `config.*`, a credential-bearing `connectionString`, and their per-service forms
+  `services.<svc>.*` once RFC 0001 lands) in the same `updateBound` call on any save of a connection that still has one,
   not only the key being replaced; (2) `scripts/purge-legacy-secrets.mjs`, shipped with phase 1, uses a
   service-account token to reset those keys on every `yesoreyeram-entire-datasource` connection through
   `PUT /api/datasources/uid/:uid` (dry run by default, prints connection UIDs and key names only, never
@@ -627,6 +634,9 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - Binding details (revision 12): a duplicated base-query key on the first request and on a redirect is
   refused; `credential-status` reports simultaneous mismatches and the bound and current transport; the
   TLS-only downgrade confirmation works after a page reload.
+- Revision 13: a password echoed alone from a `bound.connectionString` is redacted; a legacy
+  `connectionString` blocks the connection, is purged and counted by the dry run; an in-prefix redirect
+  from `?api_key=…` sends no `Referer`; an `oauth2Client` with `proxy` parses.
 - Rollback: an old key re-added by provisioning after an earlier purge is caught by the final dry run.
 - Rollback: previous build plus retained old keys and a moved URL (also after a URL-only API edit of an
   unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
@@ -815,3 +825,9 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 54  | Copilot round 2 PR comment, item 1 (security)                                                                                                                                                                                                                                                                    | Repeated base-query keys (`?tenant=a&tenant=b`) pass a presence check                                                                                                                      | Each bound key's complete ordered value list must match exactly, first request and every hop; tests (§6.4)                                                                                    |
 | 55  | Copilot round 2 PR comment, item 2                                                                                                                                                                                                                                                                               | `credential-status` lacks the bound transport the downgrade confirmation needs                                                                                                             | Returns `boundTransport` and `currentTransport` (non-secret); confirmation uses the backend comparison; reload test (§6.6)                                                                    |
 | 56  | Copilot round 2 PR comment, item 3                                                                                                                                                                                                                                                                               | Status states omit `config_changed`, `proxy_changed`, `legacy_credentials_present`                                                                                                         | `states` is a list of every mismatch over the full reason set (§6.6)                                                                                                                          |
+| 57  | Copilot round 3 ([4997176080](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176080), security)                                                                                                                                                                                       | A `bound.connectionString` redacts the whole string, not the embedded password echoed alone                                                                                                | The model-owned redactor also registers the parsed password and encodings, with RFC 0002's short-secret and fragment handling; regression test (§6.3)                                         |
+| 58  | Copilot round 3 ([4997176191](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176191), security)                                                                                                                                                                                       | Legacy `connectionString` missing from the old-key lists                                                                                                                                   | Included in refusal, redaction, editor resets and purge detection, per service too; rollback tests (§6.3, §6.7)                                                                               |
+| 59  | Copilot round 3 ([4997176044](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176044))                                                                                                                                                                                                 | OAuth2 key set lacks `proxy` though §6.9 binds it                                                                                                                                          | `proxy` added to the OAuth2 key set and fixtures (§6.1)                                                                                                                                       |
+| 60  | Copilot round 3 ([4997176119](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176119), security)                                                                                                                                                                                       | Go's redirect `Referer` carries a query credential in an unbound header                                                                                                                    | `Referer` removed on every redirect when credentials are used; regression test (§6.4)                                                                                                         |
+| 61  | Copilot round 3 ([4997175995](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997175995))                                                                                                                                                                                                 | AUTH-BIND-08 limited defaults to "used" fields and omitted field-set changes                                                                                                               | Row aligned with §6.8: any non-secret field added, removed or default changed is breaking; shared fixtures                                                                                    |
+| 62  | Copilot round 3 ([4997176096](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176096), [4997176152](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176152))                                                                                                 | Repeated base-query keys; missing status states (reviewed 555c10b)                                                                                                                         | Already fixed in a56613b (rows 54, 56)                                                                                                                                                        |
