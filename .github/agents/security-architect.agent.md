@@ -29,3 +29,15 @@ You are the security architect for **Entire**. Manifests let users make the Graf
 - **Plugin-to-plugin calls are authorized by RBAC on a verified service-account identity**, never by matching a login or name, and a service account never holds read and write on the same asset when one suffices.
 - **Fail closed** on every authorization dependency (RFC 0004 T2): no fallback to the org role.
 - Before accepting a finding about current behaviour, check it on the integration branch (`mvp`), not an RFC branch's older base.
+- **Identities compare on the verified ID token's immutable UID, never on login, email or display name**
+  (RFC 0006, #72): Grafana users can rename their own login. Store a namespaced hash, not the raw ID,
+  where the data is org-readable; a login match may only ever _deny_.
+- **Unknown provenance blocks, never unblocks** (RFC 0006): a missing, empty or undecodable authorship
+  or approval record is treated as the worst case and stays sticky until the object is discarded or
+  published; a re-save by someone else never clears it.
+- **A security setting must not turn itself off by being lost** (RFC 0006): settings live in their own
+  `jsonData` key (whole-settings writes by older builds, stale replicas and provisioning drop unknown
+  fields inside `registry`), and when the stored value is missing but evidence says it was on, enforce
+  it and alert.
+- **Prefer checks made with the caller's own token** over checking a third party's permissions later:
+  the latter needs extra `iam` grants and a freshness story (RFC 0006 alternative 1).
