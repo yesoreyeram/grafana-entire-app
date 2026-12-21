@@ -16,6 +16,10 @@ used by any file here **or** any open PR titled `RFC NNNN: …`, so concurrent d
 2. **Review.** Open a separate pull request for the RFC alone, targeting `mvp`. The specialist
    personas in `.github/agents/` (system design, security, UX/UI, observability, testing and the
    others that apply) review it; their findings and how the RFC answers them go in the review log.
+   After their findings are folded in, the `rfc-consistency-reviewer` persona does a fresh-eyes
+   consistency pass before the PR is opened. When a design rests on Grafana platform behaviour that
+   can't be verified from the docs at drafting time, the RFC states it as a phase 0 **gate** (checks
+   with evidence) instead of assuming it.
 3. **Approval.** The repository owner approves and merges the RFC PR. Only the owner merges RFCs, and
    only when the PR has **no outstanding review**:
    - every review thread (personas, Codex, Copilot, people) is answered and resolved, and every

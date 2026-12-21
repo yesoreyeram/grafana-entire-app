@@ -41,3 +41,12 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   it and alert.
 - **Prefer checks made with the caller's own token** over checking a third party's permissions later:
   the latter needs extra `iam` grants and a freshness story (RFC 0006 alternative 1).
+- **Moving data to new storage never drops a control it had** (RFC 0007, #73): data that was encrypted at
+  rest in `secureJsonData` stays encrypted (application-level AEAD, AAD bound to org, object and
+  incarnation) when it moves to plain storage, and object names, labels and logs never reveal
+  never-published names.
+- **Gate on platform facts you can't verify** (RFC 0007 §6.1): write the check list, require evidence
+  and a security sign-off before building on it; the authorization checks become CI tests on the minimum
+  and latest Grafana, and the feature refuses to run outside the tested range.
+- **Store or mode selection fails closed** (RFC 0007 §6.8): once evidence of the newer store exists, an
+  unreadable state never falls back to the older, writable-by-more-people copy.
