@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 15)                                                                                                                                                          |
+| Status         | Draft (revision 16)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -421,11 +421,12 @@ header is masked whole in inspected responses; the value at the `next` JSONPath 
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
 
-**Error bodies.** For pages after the first, the error snippet of a non-2xx response (`errorSnippet`,
-`pkg/plugin/response.go:54-55`) is redacted for the page's own continuation values too: every
+**Error bodies.** For pages after the first, **every** error snippet of the page (`errorSnippet`: the
+non-2xx path, `pkg/plugin/response.go:54-55`, and the decoding-error path in `decodeJSON` for a 200
+non-JSON body such as an HTML login page) is redacted for the page's own continuation values too: every
 occurrence of the cursor or next-link URL (and its path suffix and query values), raw and in any
 percent-encoded or JSON-escaped spelling, becomes `<continuation>` **before** the snippet is cut, the
-same redact-then-cut order as AUTH-NFR-01. Test: page 2 answers 400 with a body echoing its token.
+same redact-then-cut order as AUTH-NFR-01. Tests: page 2 answers 400 with a body echoing its token, and 200 `text/html` echoing it.
 
 **Inspection metadata is bounded.** Inspected queries keep response headers only for page 1 and the last
 page, at most 16 KiB of headers per page and 64 KiB per query (the rest replaced by a "headers
@@ -734,3 +735,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 57  | Copilot r2 (#2)                                                                                                 | Budgets count pages, not outbound attempts                                                                                                                                                                                                            | Already reserved per attempt since revision 11 (row 47); now stated for the per-request budget too, with a test exhausting budgets through redirects                                                                |
 | 58  | Copilot r2 (#3)                                                                                                 | Totals with a nonzero start                                                                                                                                                                                                                           | Already relative to `start` since revision 11 (row 46), including `start >= total` (expected 0)                                                                                                                     |
 | 59  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997930439))          | `totalPages` arithmetic wrong for zero-based page numbers                                                                                                                                                                                             | New `firstPage` (0 or 1) separate from `start`; expected pages = `max(0, totalPages - (start - firstPage))`; zero-based fixture (`firstPage: 0`, `totalPages: 3`, `maxPages: 3` completes untruncated)              |
+| 60  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997943207))          | Decoding-error snippets of a 200 non-JSON page can echo the token                                                                                                                                                                                     | Continuation-aware redaction covers every `errorSnippet` path, including `decodeJSON`; 200 HTML fixture (HTTP-PAG-18)                                                                                               |
