@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 3)                                                                                                                                                                          |
+| Status         | Draft (revision 4)                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -54,9 +54,9 @@ which applies (§8).
   verified Grafana ID token (`sub`), with its org namespace, as RFC 0004 §6.3 obtains it (phase 0 gate,
   §12). Never the login, email or display name.
 - **Actor hash** — `ah1:` + the first 32 hex characters of SHA-256 over
-  `"entire-actor:v1:" + namespace + ":" + actor`. Every stored record uses it; raw actor IDs are never
-  stored or returned. It is pseudonymous, not secret: it exists to compare identities without putting
-  user IDs into the org-readable registry.
+  `"entire-actor:v1:" + namespace + ":" + actor`. Stored only in confidential places: drafts'
+  contributors (inside RFC 0005's encrypted envelope once it lands) and the encrypted witness (§6.1a).
+  Raw actor IDs are never stored or returned, and no hash appears in `jsonData` or in any response.
 - **Contributor** — an actor who made a content-changing draft write (§6.2) to the current draft.
 - **Unknown contributors** — a draft whose full contributor set can't be established; represented by the
   sticky sentinel `"unknown"` in its contributor list.
@@ -156,8 +156,11 @@ which rule applies (it isn't confidential):
     "serviceAccountApprovers": false,
     "policyEtag": "p-6f1c…",
     "changedAt": "2026-12-21T10:00:00Z",
-    "changedBy": { "actorHash": "ah1:3c9e…", "login": "ana" },
-    "baseline": { "billing-api": 7, "orders": 3 }
+    "changedBy": { "login": "ana" },
+    "baseline": {
+      "billing-api": { "revision": 7, "sha256": "…", "entryGen": "g-91a2…" },
+      "orders": { "revision": 3, "sha256": "…", "entryGen": "g-04ce…" }
+    }
   }
 }
 ```
@@ -167,9 +170,14 @@ which rule applies (it isn't confidential):
 - `serviceAccountApprovers` (default `false`): when `true`, a service account that isn't a contributor
   may publish under the rule. Off by default because a service account's input is usually controlled by
   a person (T2).
-- `baseline`: the current revision of every manifest when the rule was turned on **for the first
-  time**. It is written once and never moved by later off/on toggles, so changes made while the rule
-  was off (or written directly) are never grandfathered (§6.7).
+- `baseline`: for every manifest that has a current revision when the rule is turned on **for the
+  first time**, its revision number, the SHA-256 of its stored bytes and the entry's **generation**
+  (`entryGen`, a random ID written when an entry is created and never changed, so a deleted and
+  recreated name starts a new generation). It is written once, copied into the witness (§6.1a) and the
+  activation audit line, and never moved by later off/on toggles. A revision is grandfathered only
+  while all three still match; a missing baseline grandfathers nothing (it is never recaptured from
+  current content). Changes made while the rule was off, or written directly, are therefore never
+  grandfathered (§6.7).
 - **Activation marker.** Turning the rule on also writes `ruleMarker: {since, policyEtag}` at the top
   of `jsonData.registry` and `approvalRule: true` on every entry and on every draft written while the
   rule is on. Only `POST policy` with `approval: "off"` removes them. They are the durable evidence
@@ -177,7 +185,7 @@ which rule applies (it isn't confidential):
 - **The rule can't silently turn itself off (G5).** A missing or unreadable `registryPolicy` is `off`
   **only** if no evidence says the rule was on. If the registry's `ruleMarker`, any entry's or draft's
   `approvalRule`, or any revision's `policy: "required"` evidence (§6.5) is present, the backend
-  enforces `required`, logs `error` "Approval policy
+  enforces `required` (the witness, §6.1a, is checked first), logs `error` "Approval policy
   missing; enforcing required" once per process per hour, and sets
   `entire_registry_approval_policy{state="required_inferred"}`. Losing the key to a provisioning reload
   or a stale whole-settings write (RFC 0004 §6.7) therefore fails closed. The only way to turn the rule
@@ -198,7 +206,8 @@ which rule applies (it isn't confidential):
   - **Phase 1 ships the refusal half of enforcement.** Every phase-1 build reads `registryPolicy`,
     `ruleMarker` and `approvalRule`; when any says the rule is (or may be) on, and the build can't
     enforce it, every publish, restore and Add samples publish is refused with `503`
-    `approval_rule_needs_upgrade` and nothing is written. Policy writes also carry
+    `approval_rule_needs_upgrade` and nothing is written. Phase-1 builds also read the witness
+    (§6.1a), so a stale or provisioned `jsonData` can't hide the rule from them. Policy writes also carry
     `requiresCapability: 2`; a build whose capability is lower refuses the same way.
   - **Pre-phase-1 builds can't be gated by data** (they don't read these fields). `POST policy` refuses
     `required` with `409` `writers_outdated` while `writerVersion` is absent or older than phase 1, and
@@ -206,6 +215,68 @@ which rule applies (it isn't confidential):
     version. Anything an old replica still publishes carries no evidence and is flagged **Not
     approved** (§6.7), so a mistaken rollout is detected, not silent.
   - Phase 1 must have shipped in a release before phase 2 (§12).
+  - A whole-registry save by a pre-phase-1 build strips contributors and evidence from **every**
+    entry, not only the one it edits. The result fails closed: drafts read as `"unknown"` (§6.2) and
+    current revisions as Not approved (§6.7), and the witness (§6.1a) still says the rule is on.
+- **One locked path for policy and registry writes.** `POST policy` runs inside the registry
+  service's process-shared load-modify-save (`Service.update`'s mutex, `pkg/registry/service.go`):
+  loading settings, checking `policyEtag`, computing `baseline`, writing `registryPolicy`, the markers
+  and the witness happen in one save, serialized with every draft, publish, restore and delete in the
+  process. Across replicas the remaining window is RFC 0004 §6.7's; the witness closes it for the
+  policy itself (§6.1a). A test interleaves a policy change with a draft save in one process and
+  asserts neither is lost.
+
+### 6.1a Witness (`secureJsonData.registryApprovalWitness`)
+
+`jsonData` is replaceable by any whole-settings write: a stale save from another replica (A reads
+`off`, B enables `required`, A writes its old settings back), an older build, or a provisioning reload.
+None of those carries `secureJsonData`, which Grafana keeps when a settings write omits it
+(`pkg/registry/grafana.go`'s `SaveSettings` sends only `enabled` and `jsonData`; phase 0 confirms the
+keep-on-omit behaviour on the Grafana matrix and on a provisioning reload). So the rule's
+authoritative state lives in an encrypted value the browser can't read and stale `jsonData` writes
+can't revert:
+
+```json
+{
+  "v": 1,
+  "approval": "required",
+  "policyEtag": "p-6f1c…",
+  "since": "…",
+  "baseline": { "billing-api": { "revision": 7, "sha256": "…", "entryGen": "g-91a2…" } },
+  "approved": {
+    "billing-api": [
+      {
+        "revision": 9,
+        "candidateSha256": "…",
+        "publisherHash": "ah1:b07c…",
+        "contributorHashes": ["ah1:3c9e…"],
+        "complete": true
+      }
+    ]
+  }
+}
+```
+
+- **Written** only by the app backend: by `POST policy` (state, `policyEtag`, `baseline`) and by every
+  publish or restore under the rule (`approved`: the last 11 approved revisions per manifest, with up to
+  5 contributor hashes each and `complete: false` when there were more). Phase 0 also confirms that a
+  `secureJsonData` write of one key keeps the other keys (RFC 0005's `registryDrafts`).
+- **Effective policy** is the witness's state. A `registryPolicy` whose `policyEtag` differs from the
+  witness's, or a missing one, is a stale or replaced copy: the backend enforces the witness, logs
+  `error` "Approval policy in settings doesn't match the stored rule; enforcing the stored rule", sets
+  the policy gauge to `required_inferred`, and rewrites `registryPolicy` on the next registry write. The
+  `jsonData` markers and revision evidence above remain as a second line when the witness itself is
+  missing (for example on an install where phase 0 finds provisioning drops it).
+- **Restore** is checked against `approved` (§6.4), not against the colocated `candidateSha256`, so
+  rewriting a history revision together with its evidence in `jsonData` doesn't make it restorable.
+- **Inheritance** of authorship (§6.2) reads publisher and contributor hashes from `approved`, so
+  published `jsonData` evidence needs no actor hashes (§6.5).
+- **Boundary.** A settings administrator can still overwrite the witness (Grafana lets them write,
+  though not read, secure fields); that stays inside the trust boundary (§1) and is visible as a
+  `policy-change`-free change of state in the reconciliation (§6.7). Turning the rule off through
+  `POST policy` is the only path the backend itself takes.
+- **Budget.** At most 11 entries per manifest of about 300 bytes; 200 manifests stay under 700 KiB
+  before encryption, a separate value from RFC 0005's envelope. APR-NFR-01's test measures it.
 
 ### 6.2 Contributors (draft-side data)
 
@@ -216,8 +287,8 @@ server-written field:
 "contributors": [{ "actorHash": "ah1:3c9e…", "login": "ana", "kind": "user", "at": "…" }]
 ```
 
-- **Content-changing draft writes** add the caller: `draft` (create and edit), "Load into editor" (a
-  `draft` write), each sample of Add samples, and RFC 0005's "Use this version" for a conflict. Nothing
+- **Content-changing draft writes** add the caller: `draft` (create and edit), `draft-from-revision`
+  (below), each sample of Add samples, and RFC 0005's "Use this version" for a conflict. Nothing
   else changes the set; `publish-preview` and `publish` don't. The set is cleared only by publish or
   discard. It is recorded whatever the policy, so turning the rule on mid-draft has full information.
 - **Unknown is sticky (G3).** A draft whose `contributors` is missing, `null`, empty or undecodable is
@@ -227,10 +298,18 @@ server-written field:
   `"unknown"` can't be published under `required` (`409` `contributors_unknown`: "Nobody can tell who
   wrote this draft. Discard it and recreate it to publish it."). Re-saving does **not** clear it: a
   re-save by Ben would otherwise make Ana, the real author, eligible.
-- **Inherited authorship.** "Load into editor" of a history revision adds that revision's publisher and
-  recorded contributors (§6.5); a revision without complete evidence (none, or more contributors than
-  were stored) adds `"unknown"`. RFC 0005's "Use this version" adds `"unknown"`, since a conflict copy
-  carries only an `updatedBy` login.
+- **Inherited authorship, decided on the server.** Provenance never comes from the client:
+  - **`POST manifests/{name}/draft-from-revision`** `{v: 1, etag, revision}` (`drafts:write`,
+    conflict-checked like `draft`) copies the stored revision into the draft on the server and adds
+    that revision's publisher and contributors from the witness's `approved` list (§6.1a), or
+    `"unknown"` when the revision isn't there or its entry is `complete: false`. The History tab's
+    "Load into editor" calls it before any local edit.
+  - **Byte matching on every draft write.** After normalisation (`validManifest`), if the saved
+    content's SHA-256 equals any revision in the entry's history or current (or any `approved` entry in
+    the witness), the draft inherits that revision's authorship the same way. Pasting an old
+    revision's text into an ordinary save therefore can't launder its author.
+  - RFC 0005's "Use this version" adds `"unknown"`, since a conflict copy carries only an `updatedBy`
+    login.
 - **Bounds.** At most **16** distinct contributors; logins are stored truncated to 64 characters. A
   write by a 17th distinct actor is refused `409` `too_many_contributors` ("Too many people have edited
   this draft. Publish or discard it first."); discarding is still allowed, and reaching the cap logs
@@ -239,9 +318,12 @@ server-written field:
   body, `X-Grafana-User` or the plugin-context login. `kind` is `user` or `service-account` from the
   token's subject type. `login` is display-only.
 - **Confidentiality.** Contributors reveal that a draft exists and who works on it, so they are draft
-  data: once RFC 0005 lands, only draft readers see them. Before RFC 0005 the whole draft is readable
-  in `jsonData` anyway; contributors there carry actor hashes and logins, never raw IDs (`updatedBy`
-  already exposes the last login today).
+  data: once RFC 0005 lands, only draft readers see them. Enforcement (phase 2) needs RFC 0005's
+  migration **completed for the org**: while an org is capacity-blocked or still has inline drafts in
+  `jsonData` (RFC 0005 §6.7), `POST policy` refuses `required` with `409` `drafts_not_private`, and an
+  already-enabled rule refuses draft publishes with the same code until migration completes. Phase 1
+  recording before RFC 0005 puts actor hashes and logins in the org-readable draft, which is readable
+  in full anyway (`updatedBy` already exposes the last login today); raw IDs are never stored.
 
 ### 6.3 Content digest
 
@@ -276,9 +358,13 @@ inside the same write, the backend refuses — nothing is written — if:
 2. the contributors include `"unknown"`: `409` `contributors_unknown`;
 3. the caller is a service account and `serviceAccountApprovers` is `false`: `403`
    `publisher_not_eligible`;
-4. any contributor is a service account and the body lacks `automationAck: true`: `409`
+4. any contributor is a service account and the caller is **not a user**: `403`
+   `automation_needs_user_publisher` — automation-written content always needs a person, whatever
+   `serviceAccountApprovers` says;
+5. any contributor is a service account and the body lacks `automationAck: true`: `409`
    `automation_ack_required` (the UI then shows the confirmation of §8);
-5. **defence in depth (deny-only):** the caller's current login or email equals the login recorded for
+6. the org's drafts aren't private yet (RFC 0005 migration incomplete): `409` `drafts_not_private`;
+7. **defence in depth (deny-only):** the caller's current login or email equals the login recorded for
    any contributor: `403` `publisher_is_contributor`. This can only refuse, never allow, so it can't
    weaken G2; it catches an author re-created under a new UID (T1b).
 
@@ -292,11 +378,15 @@ editor; another publisher must publish it."):
 
 - `revision` is `history[0]` — the revision the current one replaced;
 - it became non-current at most **30 days** ago (the current revision's `publishedAt`);
-- its evidence has `satisfied: true`, and SHA-256 of its stored bytes equals its recorded
-  `candidateSha256` (a directly rewritten history revision fails here, T7b).
+- the witness's `approved` list (§6.1a) holds that revision number for this manifest, and SHA-256 of
+  its stored bytes equals the witness's `candidateSha256`. The colocated `jsonData` evidence isn't
+  trusted for this, so rewriting a history revision together with its evidence fails here (T7b);
+- the caller passes the same eligibility gate as a publish except the contributor checks: a service
+  account restores only with `serviceAccountApprovers: true`, and never a revision whose recorded
+  contributors include a service account.
 
-Any publisher may do it, contributor or not, because rollback speed matters in an incident and the
-content was approved before. The new current revision records `{kind: "restore", restoredFrom: n,
+Any eligible publisher may do it, contributor or not, because rollback speed matters in an incident
+and the content was approved before. The new current revision records `{kind: "restore", restoredFrom: n,
 satisfied: true, candidateSha256, contentDigest, originalApprovedBy}` and is audited as
 `restore-approved`.
 
@@ -316,8 +406,8 @@ records `policy: "off"`.
   "kind": "publish",
   "policy": "required",
   "satisfied": true,
-  "approvedBy": { "actorHash": "ah1:b07c…", "login": "ben", "kind": "user" },
-  "contributors": [{ "actorHash": "ah1:3c9e…", "login": "ana", "kind": "user" }],
+  "approvedBy": { "login": "ben", "kind": "user" },
+  "contributors": [{ "login": "ana", "kind": "user" }],
   "contributorCount": 1,
   "automationAck": false,
   "candidateSha256": "…",
@@ -328,9 +418,16 @@ records `policy: "off"`.
 - Under `required`, the publisher is the approver, so `approvedBy` is the publisher. `satisfied` is
   `true` only when the rule was `required` (set or inferred) and every check of §6.4 passed. Under
   `off`, `satisfied` is `false` and `approvedBy` is absent.
-- `contributors` keeps at most the first 5; `contributorCount` is the full count. "Load into editor"
-  treats a revision with `contributorCount > 5` as incomplete and adds `"unknown"` (§6.2). The full set
-  goes to the audit line.
+- Published evidence carries **logins only**, no actor hashes: `jsonData` is returned verbatim by
+  Grafana's settings API, so nothing the app scrubs from its own responses can hide it. Identity
+  comparisons use the witness (§6.1a).
+- **Compact history.** The current revision keeps the full block (at most 5 contributors,
+  `contributorCount` for the full count; the full set goes to the audit line). When a revision moves
+  into `history`, its block shrinks to `{v, kind, policy, satisfied, approvedBy.login,
+contributorCount, candidateSha256}` (about 200 bytes), so evidence adds about 450 KiB for 200
+  manifests with full history rather than about 2.6 MiB. APR-NFR-01 measures this with the bundled
+  samples; if REG-NFR-01's budget still can't be met, the supported capacity under the rule is stated
+  lower in the README until REG-FR-10.
 - `PublishedBy` (login) stays for compatibility.
 
 ### 6.6 What the UI receives
@@ -353,13 +450,22 @@ records `policy: "off"`.
 
 `state` is `waiting`, `unknown_contributors` or `off`. `canPublish` and `reason` come from the same
 function the publish route uses; a test asserts both agree for every row of the §9 decision table. No
-actor IDs or hashes are returned; write responses go through one function that strips `actorHash`
-fields, with a test.
+actor IDs or hashes appear anywhere in `jsonData` or in any app resource response (`GET policy`
+included); drafts' contributor hashes leave the server only inside RFC 0005's encrypted envelope. A
+test scans every app route's response and the settings document for `ah1:`, `user:` and
+`service-account:` values.
 
 ### 6.7 Detecting changes outside the rule
 
 Settings administrators can still write `jsonData.registry` directly. The app makes that visible:
 
+- **Checked on a timer, not only on writes.** The registry service loads the registry only for writes
+  today, and the UI reads settings straight from Grafana. Each app backend process therefore re-reads
+  the registry with its service account every **60 s**, independent of request traffic, and on every
+  write. `entire_registry_evidence_check_last_success_timestamp_seconds` and
+  `entire_registry_evidence_check_failures_total` expose freshness; detection latency is at most two
+  minutes after a direct write. Alerts aggregate with `max by (namespace)` over the last 2 minutes and
+  require a fresh timestamp, so a replica that stopped refreshing can't hold a stale value.
 - **Evidence is checked against the bytes, not trusted.** On each registry load the backend
   recomputes, for every current revision, SHA-256 of its stored bytes and compares it with the
   evidence's `candidateSha256`, and recomputes `contentDigest` from the stored current bytes and
@@ -367,8 +473,9 @@ Settings administrators can still write `jsonData.registry` directly. The app ma
   Evidence that doesn't match is treated as absent (`reason="evidence_mismatch"`).
 - **Classification**, in this order, under `required` (set or inferred): evidence `policy: "off"` →
   **Published while the rule was off** (`rule_off`), whatever the baseline; matching `satisfied: true`
-  evidence → approved; no or mismatching evidence and revision at or below the first-enable
-  `baseline` → **Before approval rule** (`before_rule`); anything else → **Not approved**
+  evidence that the witness confirms (its `approved` list holds the revision with the same
+  `candidateSha256`) → approved; no evidence, and revision number, stored-byte SHA-256 and entry
+  generation all equal to the first-enable `baseline` → **Before approval rule** (`before_rule`); anything else → **Not approved**
   (`unapproved` or `evidence_mismatch`). Each registry load in each
   process recomputes
   `entire_registry_current_revisions_outside_rule{reason="unapproved"|"evidence_mismatch"|"before_rule"|"rule_off"}`
@@ -420,6 +527,10 @@ accounts and whoever controls their input, viewers.
 | T11 | Race between a draft save and a publish across replicas                                                                  | Publish checks `etag` and `summaryDigest` inside the write; the cross-replica window is RFC 0004 §6.7's (full-set rule until REG-FR-10); a lost contributor reads as `"unknown"` at worst.                                        | APR-SEC-02            |
 | T12 | Registry and envelope growth from evidence                                                                               | ≤ 16 contributors per draft, logins ≤ 64 characters, ≤ 5 contributors per history revision; budget tests against REG-NFR-01 and RFC 0005's envelope limits.                                                                       | APR-NFR-01            |
 | T13 | A contributor cap used to lock others out of a draft                                                                     | Discarding stays possible at the cap; reaching it logs `warn`; any non-contributing publisher can still publish the draft.                                                                                                        | APR-FR-02             |
+| T14 | A stale whole-settings save from another replica writes an old `registryPolicy: off` back after the rule was enabled     | Authoritative state in the `secureJsonData` witness, which `jsonData` writes don't carry; mismatching `policyEtag` → witness enforced, `error` logged; policy writes share the registry's locked save path.                       | APR-FR-01             |
+| T15 | An old revision's text is pasted into an ordinary draft save to drop its author                                          | Byte matching on every draft write inherits the matching revision's authorship; `draft-from-revision` does it server-side.                                                                                                        | APR-FR-02             |
+| T16 | A direct write rewrites a grandfathered pre-rule revision, or deletes and recreates the entry                            | Baseline binds revision, stored-byte SHA-256 and entry generation; any mismatch is `evidence_mismatch`.                                                                                                                           | APR-FR-06             |
+| T17 | Contributor data is published while an org's drafts are still in `jsonData` (RFC 0005 capacity-blocked)                  | `required` refused, and draft publishes refused, with `drafts_not_private` until the org's migration completes.                                                                                                                   | APR-SEC-03            |
 
 Nothing here weakens an existing control: the `off` path is RFC 0004's behaviour plus recording, and
 every new failure mode refuses the publish rather than allowing it.
@@ -485,8 +596,17 @@ names follow RFC 0005.
   a current revision whose bytes were swapped under intact evidence is `evidence_mismatch`; off → publish
   → on keeps that revision `rule_off` and the baseline unchanged; a provisioning
   reload without the key; a pre-phase-1 write (simulated) leaves contributors `"unknown"`; enabling
-  refused while `writerVersion` is old; responses contain no `actorHash`.
-- Fuzz: decoding `registryPolicy`, `contributors` and `approval` evidence from arbitrary JSON never
+  refused while `writerVersion` is old.
+- Go (revision 4): policy/draft interleaving in one process loses neither; a stale `jsonData` write
+  restoring `off` leaves the witness enforced; a history revision rewritten together with its
+  `jsonData` evidence can't be restored; a service account publishing an automation-written draft with
+  `automationAck` and `serviceAccountApprovers: true` is refused; a service-account restore with the
+  flag off is refused; pasting a history revision's text into a draft inherits its authorship;
+  `draft-from-revision` inherits or adds `"unknown"`; a baseline revision rewritten in place, or a
+  deleted and recreated entry, is `evidence_mismatch`; a capacity-blocked RFC 0005 org refuses
+  `required` and draft publishes; no `ah1:` value in `jsonData` or any response; the 60 s refresh
+  flags a direct write without any request traffic.
+- Fuzz: decoding `registryPolicy`, the witness, `contributors` and `approval` evidence from arbitrary JSON never
   panics and never yields an eligible publisher.
 - Budget: 200 manifests with full history and maximal evidence within REG-NFR-01; 100 drafts with 16
   contributors within RFC 0005's envelope limits.
@@ -534,9 +654,9 @@ teams pay friction when they turn it on.
 
 | Phase | Scope                                                                                                                                                                                                                                                                                                                                  | Definition of done                                                                                                                                      |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0     | Extend RFC 0004's spike: does the ID token's `sub` carry the immutable user and service-account UID (not the login), and does it survive a login rename?                                                                                                                                                                               | Result recorded here. **Gate:** if not, phases 1–2 don't start and the RFC is revised.                                                                  |
+| 0     | Extend RFC 0004's spike: does the ID token's `sub` carry the immutable user and service-account UID (not the login), and does it survive a login rename? Does Grafana keep `secureJsonData` keys a settings write omits, keep other secure keys when one is written, and keep them across a provisioning reload (§6.1a)?               | Results recorded here. **Gate:** if `sub` isn't an immutable UID, or omitted secure keys aren't kept, phases 1–2 don't start and the RFC is revised.    |
 | 1     | After RFC 0004 phase 1: record `contributors` (with `"unknown"` handling and inheritance), revision evidence under `off`, `writerVersion`, the fail-closed refusal (`approval_rule_needs_upgrade`) when the rule, its marker or `requiresCapability: 2` is seen, publish audit fields, History "Written by" and "Approved by" columns. | APR-FR-02, APR-FR-06 (recording), APR-SEC-01, APR-SEC-02 (recording), APR-NFR-01 done; decision-table and fuzz tests for recording green.               |
-| 2     | In a release after phase 1, after RFC 0005 phase 1 and once every writer runs phase 1: `registryPolicy` and `POST`/`GET policy`, inference, enforcement of publish, restore and Add samples, automation acknowledgement, UI, metrics, README.                                                                                          | APR-FR-01, -03, -04, -05, -07, APR-SEC-03, -04, APR-UI-01, APR-OBS-01 done; full decision table, budget tests and OSS e2e green on the Grafana matrix.  |
+| 2     | In a release after phase 1, after RFC 0005 phase 1 (and, per org, its migration completed: `drafts_not_private` otherwise) and once every writer runs phase 1: witness, `registryPolicy` and `POST`/`GET policy`, inference, enforcement of publish, restore and Add samples, automation acknowledgement, UI, metrics, README.         | APR-FR-01, -03, -04, -05, -07, APR-SEC-03, -04, APR-UI-01, APR-OBS-01 done; full decision table, budget tests and OSS e2e green on the Grafana matrix.  |
 | 3     | With RFC 0004 phase 4: boundary text in UI and README switches to "enforced for authors without settings access".                                                                                                                                                                                                                      | Enterprise e2e (RFC 0004 phase 3 workflow): an `Editor` with Manifest author can't publish own draft; an `Editor` with Manifest publisher publishes it. |
 
 **Feature flag:** none; the rule itself is the switch and defaults to `off`. **Version skew:** phase 1
@@ -571,33 +691,48 @@ stored; the README tells operators to turn the rule off first so the change is a
 
 ## 15. Review log
 
-| #   | Reviewer                       | Finding                                                                                                                                                                                      | Resolution                                                                                                                                                                                                                                                                                                                                                                              |
-| --- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | security-architect (H1)        | Re-saving a legacy draft records only the saver, making the real author eligible; same for "Load into editor" of an unapproved revision.                                                     | Sticky `"unknown"` sentinel cleared only by publish or discard; missing/empty/undecodable sets are unknown; "Load into editor" inherits authorship or `"unknown"` (§6.2, T4, T5).                                                                                                                                                                                                       |
-| 2   | system-design-architect (2)    | Same legacy-draft bypass, also via old-replica saves dropping `contributors` during a rolling upgrade.                                                                                       | As row 1; enabling refused until `writerVersion` shows all writers are phase-1+ (§6.1); tests for both sequences (§9).                                                                                                                                                                                                                                                                  |
-| 3   | security-architect (H2)        | A service account writes the draft, then the human who controls its input publishes as a "non-contributor".                                                                                  | Drafts with a service-account contributor need `automationAck` from the publishing user, recorded and audited; README: automation input owners are authors (§6.4, T2).                                                                                                                                                                                                                  |
-| 4   | security-architect (H3)        | Re-checking a third-party approver's `manifests:publish` has no mechanism in RFC 0004 and would need a new `iam` grant.                                                                      | Separate approve step removed: the non-contributor publishes, checked with their own token (§6.4, alternative 1).                                                                                                                                                                                                                                                                       |
-| 5   | system-design-architect (3)    | Same as row 4; deleted or disabled approvers undefined.                                                                                                                                      | As row 4: no stored approvals remain.                                                                                                                                                                                                                                                                                                                                                   |
-| 6   | security-architect (H4)        | A missing `policy` reads as `off`; provisioning, stale writes and old builds silently disable the rule.                                                                                      | Own `jsonData.registryPolicy` key; a missing policy with `required` evidence is enforced as `required`, `error` log, policy gauge; only `POST policy` turns it off (§6.1, T6).                                                                                                                                                                                                          |
-| 7   | system-design-architect (1)    | Policy inside `registry` is dropped by every old-build write; provisioning text contradictory.                                                                                               | As row 6; provisioning behaviour restated (§6.1).                                                                                                                                                                                                                                                                                                                                       |
-| 8   | security-architect (M1)        | One-step restore of any approved revision can revive old risky content (lapsed vendor domain).                                                                                               | Only `history[0]` within 30 days (§6.4, T7).                                                                                                                                                                                                                                                                                                                                            |
-| 9   | security-architect (M2)        | Restore records no evidence and trusts a stored `satisfied` flag over rewritten bytes; reconciliation fails for restores.                                                                    | `candidateSha256` stored and checked on restore; restore evidence `kind: "restore"`; `restore-approved` audit line joins the reconciliation (§6.3–6.5, §6.7, T7b).                                                                                                                                                                                                                      |
-| 10  | system-design-architect (5)    | Restore contradicts G1 and its evidence is undefined.                                                                                                                                        | G1 states the bounded rollback exception; evidence as row 9.                                                                                                                                                                                                                                                                                                                            |
-| 11  | security-architect (M3)        | `sub` may be a login or a reusable numeric ID; re-created users get a new ID.                                                                                                                | Phase 0 gate on an immutable UID; deny-only login/email match check (§6.4, T1b).                                                                                                                                                                                                                                                                                                        |
-| 12  | security-architect (M4)        | Contributor data and actor IDs exposed in `jsonData` and write responses before RFC 0005.                                                                                                    | Only actor hashes stored; responses strip them, with a test; enforcement (phase 2) requires RFC 0005 phase 1 (§6.2, §6.6, §12, T10).                                                                                                                                                                                                                                                    |
-| 13  | system-design-architect (7)    | Phase DoDs inconsistent (audit lines, contributors display, APR-SEC-03 before RFC 0005, RFC 0005 migration loses fields).                                                                    | Phases rewritten; "Written by" column added; APR-SEC-03 in phase 2 after RFC 0005; RFC 0005 must carry `contributors`, gaps read as unknown (§12, §13).                                                                                                                                                                                                                                 |
-| 14  | system-design-architect (6)    | Pre-rule and directly written revisions indistinguishable; success metric contradicts §6.7.                                                                                                  | `baseline` stored when the rule is turned on; gauge `reason` label; §3 target is `reason="unapproved"` = 0 (§6.1, §6.7).                                                                                                                                                                                                                                                                |
-| 15  | system-design-architect (4)    | Authors and the list can't see approval state; only `publish-preview` returns it.                                                                                                            | `approval` block also on the draft reads (registry today, RFC 0005 draft routes), same function as publish (§6.6).                                                                                                                                                                                                                                                                      |
-| 16  | system-design-architect (8)    | `etag` vs `policyEtag`; `POST policy` doesn't fit RFC 0004's one-action route table; which writes add contributors is unclear.                                                               | `policyEtag` throughout; new route class `FullSetAndAppSettings` pinned by the route-table test; content-changing writes defined (§6.1, §6.2, §6.4).                                                                                                                                                                                                                                    |
-| 17  | system-design-architect (9)    | Storage unbounded (approvals, login length); envelope budget not counted; the cap is a cheap lockout.                                                                                        | Approvals removed; ≤ 16 contributors, logins ≤ 64 characters; envelope budget test; discard allowed at the cap, `warn` logged (§6.2, T12, T13).                                                                                                                                                                                                                                         |
-| 18  | system-design-architect (10)   | Add samples could publish another user's matching draft as part of a bulk confirmation.                                                                                                      | Under `required`, Add samples never publishes; it only saves drafts it created (§6.4).                                                                                                                                                                                                                                                                                                  |
-| 19  | system-design-architect (11)   | `ConfirmModal` for a diff, unfocusable tooltip badges, long logins in badges, inconsistent copy, settings gating, checkbox state, `409`.                                                     | RFC 0004's review `Modal`; state-word badges with visible text and `Toggletip`; one copy string per state; gating on capabilities; checkbox disabled while Off; `409` copy (§8).                                                                                                                                                                                                        |
-| 20  | system-design-architect (12)   | Gauge evaluation and cross-replica aggregation undefined; no policy metric; log shipping assumed; missing tests.                                                                             | Recomputed on each load, `max by (namespace)`; policy gauge; README states log shipping; tests added (§6.7, §9).                                                                                                                                                                                                                                                                        |
-| 21  | security-architect (L1)        | Digest omits name and namespace; canonical encoding unnamed.                                                                                                                                 | Both added; RFC 8785 JCS (§6.3).                                                                                                                                                                                                                                                                                                                                                        |
-| 22  | security-architect (L2)        | Stored approvals never expire.                                                                                                                                                               | Moot: no stored approvals (row 4).                                                                                                                                                                                                                                                                                                                                                      |
-| 23  | security-architect (L3)        | Per-approver authorization calls would run under the global write lock.                                                                                                                      | Moot: no third-party checks; the rule uses data read inside the write (§6.4).                                                                                                                                                                                                                                                                                                           |
-| 24  | Claude (fresh-eyes check)      | Revision 1 let service accounts publish without an approval when they weren't contributors, contradicting `serviceAccountApprovers`.                                                         | Service-account publishers are eligible only with `serviceAccountApprovers: true` (§6.1, §6.4).                                                                                                                                                                                                                                                                                         |
-| 25  | Codex (4996127141, 4996128064) | Security: a registry-wide `writerVersion` doesn't prove every replica is upgraded, and phase-1 replicas record but don't enforce, so requests reaching them can self-publish after enabling. | Phase 1 ships the refusal half: any build that sees the rule (policy, marker or `requiresCapability`) but can't enforce it refuses publish/restore with `503 approval_rule_needs_upgrade`; pre-phase-1 builds can't read data, so enabling also needs `writerVersion` plus the administrator's fleet confirmation, and anything they publish is flagged Not approved (§6.1, §6.7, §12). |
-| 26  | Codex (4996127139, 4996128055) | Security: before the first approved publish (or after deleting every evidence-carrying entry) nothing records that the rule was on, so losing `registryPolicy` turns it off silently.        | Activation marker written when enabling: registry-level `ruleMarker`, `approvalRule` on every entry and draft; inference also reads them; only `POST policy` off removes them (§6.1).                                                                                                                                                                                                   |
-| 27  | Codex (4996127145, 4996128069) | Security: swapping a current revision's bytes under intact evidence passes the load check and reconciles against a legitimate audit line.                                                    | Load-time check recomputes `candidateSha256` and `contentDigest` from stored bytes (`evidence_mismatch`); reconciliation joins name, revision and the recomputed digest (§6.7).                                                                                                                                                                                                         |
-| 28  | Codex (4996128078)             | Re-enabling after break glass moves the baseline and grandfathers revisions published while off or written directly.                                                                         | Baseline written on first enable only; evidence `policy: "off"` takes precedence over the baseline (§6.1, §6.7).                                                                                                                                                                                                                                                                        |
+| #   | Reviewer                                  | Finding                                                                                                                                                                                      | Resolution                                                                                                                                                                                                                                                                                                                                                                              |
+| --- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | security-architect (H1)                   | Re-saving a legacy draft records only the saver, making the real author eligible; same for "Load into editor" of an unapproved revision.                                                     | Sticky `"unknown"` sentinel cleared only by publish or discard; missing/empty/undecodable sets are unknown; "Load into editor" inherits authorship or `"unknown"` (§6.2, T4, T5).                                                                                                                                                                                                       |
+| 2   | system-design-architect (2)               | Same legacy-draft bypass, also via old-replica saves dropping `contributors` during a rolling upgrade.                                                                                       | As row 1; enabling refused until `writerVersion` shows all writers are phase-1+ (§6.1); tests for both sequences (§9).                                                                                                                                                                                                                                                                  |
+| 3   | security-architect (H2)                   | A service account writes the draft, then the human who controls its input publishes as a "non-contributor".                                                                                  | Drafts with a service-account contributor need `automationAck` from the publishing user, recorded and audited; README: automation input owners are authors (§6.4, T2).                                                                                                                                                                                                                  |
+| 4   | security-architect (H3)                   | Re-checking a third-party approver's `manifests:publish` has no mechanism in RFC 0004 and would need a new `iam` grant.                                                                      | Separate approve step removed: the non-contributor publishes, checked with their own token (§6.4, alternative 1).                                                                                                                                                                                                                                                                       |
+| 5   | system-design-architect (3)               | Same as row 4; deleted or disabled approvers undefined.                                                                                                                                      | As row 4: no stored approvals remain.                                                                                                                                                                                                                                                                                                                                                   |
+| 6   | security-architect (H4)                   | A missing `policy` reads as `off`; provisioning, stale writes and old builds silently disable the rule.                                                                                      | Own `jsonData.registryPolicy` key; a missing policy with `required` evidence is enforced as `required`, `error` log, policy gauge; only `POST policy` turns it off (§6.1, T6).                                                                                                                                                                                                          |
+| 7   | system-design-architect (1)               | Policy inside `registry` is dropped by every old-build write; provisioning text contradictory.                                                                                               | As row 6; provisioning behaviour restated (§6.1).                                                                                                                                                                                                                                                                                                                                       |
+| 8   | security-architect (M1)                   | One-step restore of any approved revision can revive old risky content (lapsed vendor domain).                                                                                               | Only `history[0]` within 30 days (§6.4, T7).                                                                                                                                                                                                                                                                                                                                            |
+| 9   | security-architect (M2)                   | Restore records no evidence and trusts a stored `satisfied` flag over rewritten bytes; reconciliation fails for restores.                                                                    | `candidateSha256` stored and checked on restore; restore evidence `kind: "restore"`; `restore-approved` audit line joins the reconciliation (§6.3–6.5, §6.7, T7b).                                                                                                                                                                                                                      |
+| 10  | system-design-architect (5)               | Restore contradicts G1 and its evidence is undefined.                                                                                                                                        | G1 states the bounded rollback exception; evidence as row 9.                                                                                                                                                                                                                                                                                                                            |
+| 11  | security-architect (M3)                   | `sub` may be a login or a reusable numeric ID; re-created users get a new ID.                                                                                                                | Phase 0 gate on an immutable UID; deny-only login/email match check (§6.4, T1b).                                                                                                                                                                                                                                                                                                        |
+| 12  | security-architect (M4)                   | Contributor data and actor IDs exposed in `jsonData` and write responses before RFC 0005.                                                                                                    | Only actor hashes stored; responses strip them, with a test; enforcement (phase 2) requires RFC 0005 phase 1 (§6.2, §6.6, §12, T10).                                                                                                                                                                                                                                                    |
+| 13  | system-design-architect (7)               | Phase DoDs inconsistent (audit lines, contributors display, APR-SEC-03 before RFC 0005, RFC 0005 migration loses fields).                                                                    | Phases rewritten; "Written by" column added; APR-SEC-03 in phase 2 after RFC 0005; RFC 0005 must carry `contributors`, gaps read as unknown (§12, §13).                                                                                                                                                                                                                                 |
+| 14  | system-design-architect (6)               | Pre-rule and directly written revisions indistinguishable; success metric contradicts §6.7.                                                                                                  | `baseline` stored when the rule is turned on; gauge `reason` label; §3 target is `reason="unapproved"` = 0 (§6.1, §6.7).                                                                                                                                                                                                                                                                |
+| 15  | system-design-architect (4)               | Authors and the list can't see approval state; only `publish-preview` returns it.                                                                                                            | `approval` block also on the draft reads (registry today, RFC 0005 draft routes), same function as publish (§6.6).                                                                                                                                                                                                                                                                      |
+| 16  | system-design-architect (8)               | `etag` vs `policyEtag`; `POST policy` doesn't fit RFC 0004's one-action route table; which writes add contributors is unclear.                                                               | `policyEtag` throughout; new route class `FullSetAndAppSettings` pinned by the route-table test; content-changing writes defined (§6.1, §6.2, §6.4).                                                                                                                                                                                                                                    |
+| 17  | system-design-architect (9)               | Storage unbounded (approvals, login length); envelope budget not counted; the cap is a cheap lockout.                                                                                        | Approvals removed; ≤ 16 contributors, logins ≤ 64 characters; envelope budget test; discard allowed at the cap, `warn` logged (§6.2, T12, T13).                                                                                                                                                                                                                                         |
+| 18  | system-design-architect (10)              | Add samples could publish another user's matching draft as part of a bulk confirmation.                                                                                                      | Under `required`, Add samples never publishes; it only saves drafts it created (§6.4).                                                                                                                                                                                                                                                                                                  |
+| 19  | system-design-architect (11)              | `ConfirmModal` for a diff, unfocusable tooltip badges, long logins in badges, inconsistent copy, settings gating, checkbox state, `409`.                                                     | RFC 0004's review `Modal`; state-word badges with visible text and `Toggletip`; one copy string per state; gating on capabilities; checkbox disabled while Off; `409` copy (§8).                                                                                                                                                                                                        |
+| 20  | system-design-architect (12)              | Gauge evaluation and cross-replica aggregation undefined; no policy metric; log shipping assumed; missing tests.                                                                             | Recomputed on each load, `max by (namespace)`; policy gauge; README states log shipping; tests added (§6.7, §9).                                                                                                                                                                                                                                                                        |
+| 21  | security-architect (L1)                   | Digest omits name and namespace; canonical encoding unnamed.                                                                                                                                 | Both added; RFC 8785 JCS (§6.3).                                                                                                                                                                                                                                                                                                                                                        |
+| 22  | security-architect (L2)                   | Stored approvals never expire.                                                                                                                                                               | Moot: no stored approvals (row 4).                                                                                                                                                                                                                                                                                                                                                      |
+| 23  | security-architect (L3)                   | Per-approver authorization calls would run under the global write lock.                                                                                                                      | Moot: no third-party checks; the rule uses data read inside the write (§6.4).                                                                                                                                                                                                                                                                                                           |
+| 24  | Claude (fresh-eyes check)                 | Revision 1 let service accounts publish without an approval when they weren't contributors, contradicting `serviceAccountApprovers`.                                                         | Service-account publishers are eligible only with `serviceAccountApprovers: true` (§6.1, §6.4).                                                                                                                                                                                                                                                                                         |
+| 25  | Codex (4996127141, 4996128064)            | Security: a registry-wide `writerVersion` doesn't prove every replica is upgraded, and phase-1 replicas record but don't enforce, so requests reaching them can self-publish after enabling. | Phase 1 ships the refusal half: any build that sees the rule (policy, marker or `requiresCapability`) but can't enforce it refuses publish/restore with `503 approval_rule_needs_upgrade`; pre-phase-1 builds can't read data, so enabling also needs `writerVersion` plus the administrator's fleet confirmation, and anything they publish is flagged Not approved (§6.1, §6.7, §12). |
+| 26  | Codex (4996127139, 4996128055)            | Security: before the first approved publish (or after deleting every evidence-carrying entry) nothing records that the rule was on, so losing `registryPolicy` turns it off silently.        | Activation marker written when enabling: registry-level `ruleMarker`, `approvalRule` on every entry and draft; inference also reads them; only `POST policy` off removes them (§6.1).                                                                                                                                                                                                   |
+| 27  | Codex (4996127145, 4996128069)            | Security: swapping a current revision's bytes under intact evidence passes the load check and reconciles against a legitimate audit line.                                                    | Load-time check recomputes `candidateSha256` and `contentDigest` from stored bytes (`evidence_mismatch`); reconciliation joins name, revision and the recomputed digest (§6.7).                                                                                                                                                                                                         |
+| 28  | Codex (4996128078)                        | Re-enabling after break glass moves the baseline and grandfathers revisions published while off or written directly.                                                                         | Baseline written on first enable only; evidence `policy: "off"` takes precedence over the baseline (§6.1, §6.7).                                                                                                                                                                                                                                                                        |
+| 29  | Copilot (4996217082) + Codex (4996146170) | Security: revision-number baselines grandfather content rewritten in place or recreated after deletion.                                                                                      | Baseline binds revision, SHA-256 and entry generation, is copied to the witness and activation audit line, never recaptured (§6.1, §6.7, T16).                                                                                                                                                                                                                                          |
+| 30  | Copilot (4996217099)                      | Security: losing `registryPolicy` right after enabling (empty registry, provisioning) has no independent witness.                                                                            | Encrypted witness in `secureJsonData` holds the authoritative state; `jsonData` markers stay as second line; phase 0 checks provisioning keeps it (§6.1a).                                                                                                                                                                                                                              |
+| 31  | Copilot (4996217116)                      | Security: a stale whole-settings save from another replica reverts an enabled policy to `off` with no `policy-change`.                                                                       | Witness isn't carried by `jsonData` writes; mismatching `policyEtag` enforces the witness and logs `error` (§6.1a, T14).                                                                                                                                                                                                                                                                |
+| 32  | Copilot (4996217144)                      | Policy writes must share the registry's locked load-modify-save path.                                                                                                                        | Specified, with an interleaving test (§6.1).                                                                                                                                                                                                                                                                                                                                            |
+| 33  | Copilot (4996217154)                      | Security: mixed-version replicas can self-publish; legacy saves strip evidence from every entry.                                                                                             | Revision 3's refusal half and fleet confirmation (row 25), now also reading the witness; whole-registry evidence loss fails closed (§6.1).                                                                                                                                                                                                                                              |
+| 34  | Copilot (4996217177)                      | Security: "Load into editor" provenance comes from the client.                                                                                                                               | Server-side `draft-from-revision` plus byte matching on every draft write (§6.2, T15).                                                                                                                                                                                                                                                                                                  |
+| 35  | Copilot (4996217193)                      | Security: a service account can publish an automation-written draft with `automationAck` when `serviceAccountApprovers` is on.                                                               | Automation-written content always needs a user publisher (`automation_needs_user_publisher`) (§6.4).                                                                                                                                                                                                                                                                                    |
+| 36  | Copilot (4996217217)                      | Security: history bytes and their colocated `candidateSha256` can be rewritten together, then restored.                                                                                      | Restore verifies against the witness's `approved` list, not `jsonData` evidence (§6.1a, §6.4, T7b).                                                                                                                                                                                                                                                                                     |
+| 37  | Copilot (4996217238)                      | Security: restore skips the service-account eligibility gate.                                                                                                                                | Restore applies it; automation-written revisions need a user (§6.4).                                                                                                                                                                                                                                                                                                                    |
+| 38  | Copilot (4996217258)                      | Security: current-revision bytes swapped under intact evidence.                                                                                                                              | Already fixed in revision 3 (row 27); evidence must also be confirmed by the witness (§6.7).                                                                                                                                                                                                                                                                                            |
+| 39  | Copilot (4996217293)                      | Actor hashes in org-readable `jsonData` are returned by Grafana's settings API regardless of the app's scrubber.                                                                             | Published evidence and `changedBy` carry logins only; hashes live only in drafts (encrypted after RFC 0005) and the witness; test scans settings and every route (§6.5, §6.6).                                                                                                                                                                                                          |
+| 40  | Copilot (4996217304)                      | Re-enabling resets the baseline and hides break-glass publishes.                                                                                                                             | Already fixed in revision 3 (row 28).                                                                                                                                                                                                                                                                                                                                                   |
+| 41  | Copilot (4996217316)                      | Detection runs only on writes; replicas hold stale gauge values.                                                                                                                             | 60 s refresh per process independent of traffic, freshness and failure metrics, two-minute detection bound (§6.7).                                                                                                                                                                                                                                                                      |
+| 42  | Copilot (4996217331)                      | Security: RFC 0005 phase 1 can leave capacity-blocked orgs with drafts in `jsonData`.                                                                                                        | `required` and draft publishes refused with `drafts_not_private` until the org's migration completes (§6.2, §12, T17).                                                                                                                                                                                                                                                                  |
+| 43  | Copilot (4996217362)                      | Evidence would take about 2.6 MiB at 200 manifests with history, over budget.                                                                                                                | Compact history evidence (~200 bytes); measured budget test; capacity stated lower if still over (§6.5).                                                                                                                                                                                                                                                                                |
