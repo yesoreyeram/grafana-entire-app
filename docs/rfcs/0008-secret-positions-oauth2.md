@@ -2,11 +2,11 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 3)                                                                                                                                                                                                          |
+| Status         | Draft (revision 4)                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
-| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-FR-10`…`AUTH-FR-16`, `AUTH-SEC-01`…`AUTH-SEC-06`, `AUTH-OBS-01`, `AUTH-UI-01`, `AUTH-UI-02`, all `Proposed (RFC 0008)`                                     |
+| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-FR-10`…`AUTH-FR-16`, `AUTH-SEC-01`…`AUTH-SEC-07`, `AUTH-OBS-01`, `AUTH-UI-01`, `AUTH-UI-02`, all `Proposed (RFC 0008)`                                     |
 | Related        | AUTH-FR-05, AUTH-FR-06, AUTH-NFR-01, AUTH-NFR-02, AUTH-NFR-03, AUTH-NFR-06, AUTH-NFR-07, SEC-FR-01, SEC-FR-02, SEC-FR-03, SEC-FR-07, SEC-FR-10, MAN-FR-12, MAN-NFR-02, REL-FR-01, OBS-NFR-01; RFC 0001 (#61) T7 and phase 1 |
 | Decision owner | Repository owner                                                                                                                                                                                                            |
 
@@ -305,6 +305,15 @@ network call with `token_endpoint_changed`, `api_address_changed`, `client_id_ch
 `auth_changed`; all are plugin errors (the connection's configuration) with the same user-facing copy
 (§8).
 
+**Every hop is checked.** Rendering the configured URLs isn't enough: an API response can redirect.
+Today `redirectPolicy` (`pkg/plugin/redirect.go:33-34`) accepts any same-origin redirect with
+`Authorization` intact, so a redirect from `https://gw.example.com/tenant-a/…` to `/tenant-b/…` would
+carry the token to another tenant. For `oauth2` connections the API client's `CheckRedirect` checks each
+hop's canonical URL against `apiBase` (same origin **and** path prefix at a `/` boundary) and **refuses**
+a redirect outside it (`redirect_outside_api_base`, downstream error), instead of following it without
+the token. The same check runs on the first request, so a `path` template can't leave the prefix
+either.
+
 **Drafts** (SEC-FR-09). A registry editor can run an unpublished draft against a real connection
 (`pkg/plugin/drafts.go`). A draft whose auth digest differs from the envelope's is refused with
 `auth_changed`, so a draft can't mint tokens with other scopes, audience or token URL using a
@@ -370,7 +379,13 @@ every security-relevant default:
 Everything here is **per replica**: each Grafana server caches, single-flights and backs off on its own,
 so the IdP sees up to N replicas × the per-replica rates below.
 
-- **Scope.** One slot per datasource instance (`Datasource`). Grafana's instance manager disposes the
+- **Limiter outside the instance.** A settings update replaces the instance, so throttling state kept
+  in it could be reset by anyone who can change an unrelated setting (the timeout, say) and then call
+  Save & test. The fetch spacing, failure backoff, 401-invalidation and health-check timestamps
+  therefore live in a **per-replica limiter record** keyed by org ID and datasource UID, outside the
+  instance, in a bounded LRU (10 000 entries; an evicted record starts in a 5 s backoff, never with a
+  free fetch). `Dispose` drops the token, never the limiter record.
+- **Scope.** One token slot per datasource instance (`Datasource`). Grafana's instance manager disposes the
   instance when settings change (`Dispose`, `pkg/plugin/datasource.go:147`; phase 0 gate b), so a new
   secret, client ID or URL always starts empty. The slot records the auth digest it was minted for;
   since drafts with another digest are refused (§6.3), published and draft runs share it and can't
@@ -390,7 +405,8 @@ so the IdP sees up to N replicas × the per-replica rates below.
   missing API permission therefore can't turn every query into a token fetch. No automatic retry in v1:
   queries can be `POST` and RFC 0001 counts requests.
 - **Save & test** fetches a fresh token at most once per 30 s per instance; within that window it
-  reuses the cached token and says so. The first health check after a settings change always fetches.
+  reuses the cached token and says so. The first health check after a settings change fetches only if
+  the limiter record's spacing and backoff allow it.
   A health-fetched token replaces the cached one.
 - **Redaction of rotating values.** Each request captures the token it sent into its own redaction set,
   in addition to the connection's secrets, so a slow response that echoes a token rotated meanwhile is
@@ -446,6 +462,7 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
 | T14 | A token minted for an old manifest revision (other scopes) is reused after publish.                                                        | The slot records the auth digest; a digest change fails with `auth_changed` until re-entry, which disposes the instance.                                           | AUTH-FR-14              |
 | T15 | Secret query values follow a redirect to another host.                                                                                     | Existing: a redirect URL containing a secret is refused (`errSecretInRedirect`, `redirect.go:15`); header secrets are dropped cross-origin.                        | AUTH-NFR-02 (existing)  |
 | T16 | Old revisions, `Decode`-only paths, JSON bodies, SQL or presence checks bypass the publish-time rule.                                      | One accessor `vars.secret(key, position)` for every path; lint test; never a field default.                                                                        | AUTH-FR-11              |
+| T18 | An API redirect within the same origin sends the token to another tenant's path.                                                           | Every hop checked against the bound API base (origin and path prefix); redirects outside it refused.                                                               | AUTH-SEC-07             |
 | T17 | URL strings differ between browser and Go (default port, IDN, trailing dot), so checks pass or fail wrongly.                               | One canonical URL renderer in Go and TypeScript with shared fixtures and a fuzz target.                                                                            | AUTH-FR-13              |
 
 **Residual risks.**
@@ -577,7 +594,7 @@ the "Where secrets are redacted" section in `auth-and-secrets.md`, and the sampl
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | 0     | **Gate, with evidence in the epic:** (a) Grafana replaces a `secureJsonData` key whole on update and never returns it, through both the UI and `PUT /api/datasources/uid/:uid`; (b) the instance manager disposes and recreates the instance when only `secureJsonData` changes; (c) x/oauth2 v0.38.0 uses the context `HTTPClient` for every token request, falls back to `http.DefaultClient` without it, and honours explicit `AuthStyle`; (d) which permission Grafana requires to call a datasource's health check. Any gate failing returns the RFC for revision. | —                                                                                       |
 | 1     | Declared secret positions: schema, Go and TS validators, runtime check, `Compare` messages, httpbin sample, fixtures, docs. Ships unflagged (pre-release).                                                                                                                                                                                                                                                                                                                                                                                                              | AUTH-FR-10, AUTH-FR-11, AUTH-FR-16, AUTH-UI-02 (placement part)                         |
-| 2     | OAuth2: manifest block, canonical URL renderer, envelope, token client, cache, health check, metrics, config editor, mock token endpoint, e2e. No feature toggle: the plugin is pre-release and the app has no toggle mechanism; `oauth2` is simply not accepted by the validators until this phase merges with its e2e and negative tests passing on the minimum and latest Grafana.                                                                                                                                                                                   | AUTH-FR-12…15, AUTH-SEC-01…06, AUTH-OBS-01, AUTH-UI-01, AUTH-UI-02 (`auth.oauth2` part) |
+| 2     | OAuth2: manifest block, canonical URL renderer, envelope, token client, cache, health check, metrics, config editor, mock token endpoint, e2e. No feature toggle: the plugin is pre-release and the app has no toggle mechanism; `oauth2` is simply not accepted by the validators until this phase merges with its e2e and negative tests passing on the minimum and latest Grafana.                                                                                                                                                                                   | AUTH-FR-12…15, AUTH-SEC-01…07, AUTH-OBS-01, AUTH-UI-01, AUTH-UI-02 (`auth.oauth2` part) |
 | 3     | Mark AUTH-FR-05, AUTH-FR-06 and AUTH-NFR-03 `Done`; add the cross-reference in RFC 0001.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | —                                                                                       |
 
 **Definition of done:** every requirement's acceptance criterion passes in CI; `mise run security`
@@ -643,3 +660,6 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 27  | ux-ui                                                                                                      | Three messages for one event; "re-enter" needs a Reset step; port; empty template field                                                                                                                                                      | One title/body/inline copy; Reset button; port shown; "Fill in Tenant…" (§8)                                                                                                                                           |
 | 28  | rfc-consistency-reviewer                                                                                   | 11 inconsistencies: leftover `uses`/origin wording, T14 vs §6.5, digest-change fetch vs §6.3, T2 citation, which API-key header, path count, RFC 0001 phase, Q numbers, phase split of AUTH-FR-16/AUTH-UI-02, AUTH-FR-12 limits, `error_uri` | All fixed in revision 2 (RFC 0001 calls it a phase-1 prerequisite; this RFC now says so)                                                                                                                               |
 | 29  | Codex (P1, [4996698865](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996698865)) | `authDigest` hashed the manifest's `params` template, so a datasource writer could change `${config.audience}` and mint tokens for another audience with the retained secret                                                                 | Auth digest is computed over the **rendered** block (token URL, scopes, rendered `params`); the editor rebuilds the envelope when a `params` field changes (`bindingKeys`); negative test added (§2, §6.3, AUTH-FR-13) |
+| 30  | Codex (P1, [4996703479](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996703479)) | Same-origin redirects keep `Authorization`, so a redirect to another tenant's path on the same host carries the token                                                                                                                        | `oauth2` API client checks every hop (and the first request) against `apiBase` origin and path prefix and refuses redirects outside it (`redirect_outside_api_base`) (§6.3, T18, AUTH-SEC-07)                          |
+| 31  | Codex (P2, [4996703481](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996703481)) | Throttling state lives in the instance, so changing an unrelated setting resets it and lets a datasource writer hammer the IdP                                                                                                               | Per-replica limiter record keyed by org and datasource UID outside the instance, bounded LRU, evicted records start in backoff; first health check after a change no longer bypasses it (§6.5, AUTH-FR-14)             |
+| 32  | Codex (P1, [4996703475](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996703475)) | Rendered `audience`/`resource` not bound (duplicate of row 29)                                                                                                                                                                               | Already fixed in d93d36b (row 29)                                                                                                                                                                                      |
