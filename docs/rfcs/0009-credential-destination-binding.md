@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 8)                                                                                                                                                                                             |
+| Status         | Draft (revision 9)                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -343,12 +343,13 @@ the destination uses a connection whose secret was entered for that destination.
 ### 6.5 SQL check before dialing (AUTH-BIND-05)
 
 `sqlconn.FromSettings` is the only producer of `Endpoint.Password`. It compares the password's and every
-used `secret` field's `sqlTarget`, `tlsMode` and `caDigest` with the endpoint it is building and refuses
+used `secret` field's `sqlTarget`, `tlsMode`, `caDigest`, `proxy` and `configDigest` with the endpoint and settings it is building and refuses
 (`sql_target_changed`, `tls_changed`, `ca_changed`) before any driver is opened. That check alone doesn't
 cover pool reuse: `sqlDB` returns an open same-driver pool without calling `FromSettings` again
 (`sql.go:55-57`), and each query binds its own `secret` parameters (`compileSQL`), so a query could send
 a secret field that wasn't used, and so wasn't checked, when the pool was opened. Every SQL query
 therefore checks **its own used set** (the password and every `secret` parameter it binds) against the
+current `configDigest` (SQL templates read non-secret fields through `compileSQL` → `configValue`) and the
 instance's endpoint (computed once per settings version) **before execution**, whether the pool is new
 or reused; the pool-open check stays as the first layer. A warmed-pool negative test covers it (§9).
 
@@ -600,6 +601,8 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   health check with a moved URL.
 - SQL: a warmed pool (a query without secret parameters opens it after the password was re-entered for a
   new host) followed by a query binding an old `secret` field is refused before execution.
+- SQL: a non-secret connection field changed with the endpoint unchanged is refused (`config_changed`),
+  on a new and on a reused pool.
 - Rollback: an old key re-added by provisioning after an earlier purge is caught by the final dry run.
 - Rollback: previous build plus retained old keys and a moved URL (also after a URL-only API edit of an
   unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
@@ -781,3 +784,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 47  | Copilot (PR summary of round 1, item 7, security)                                                                  | An old key can be re-added by provisioning or the API after a one-time purge                                                                                                               | The purge runs as the last step immediately before rollback with datasource writes frozen, then a dry run must report zero old keys; test for a re-added key (§6.7)                           |
 | 48  | Copilot (PR summary of round 1, item 10)                                                                           | R3 needs an explicit owner decision, as in RFC 0008                                                                                                                                        | Recorded as §14 Q12 with the draft's position; items 1–9 of the summary are rows 29–46                                                                                                        |
 | 49  | Codex (P2)                                                                                                         | A static base-URL query change (`?tenant=a` → `?tenant=b`) stops connections but wasn't breaking                                                                                           | `Compare` and `compareManifests` compare the canonical base-URL query too; shared fixture (§6.8)                                                                                              |
+| 50  | Codex (P2)                                                                                                         | SQL checks compared only target and transport, not `configDigest`, though SQL templates read non-secret fields                                                                             | Every used SQL credential's `configDigest` (and `proxy`) checked before execution, reused pools included; negative test (§6.5, §9)                                                            |
