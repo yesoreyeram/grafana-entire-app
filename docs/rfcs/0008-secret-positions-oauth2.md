@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 21)                                                                                                                                                                                                         |
+| Status         | Draft (revision 22)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -231,7 +231,13 @@ A `307`/`308` would replay the request body: when the body rendered a secret (`b
 cross-origin `307`/`308` is refused before the body is resent. The set of values looked for in every layer is the
 connection's secrets **plus** `sentCredentials()` (the Basic forms, both OAuth2 client forms and the
 captured token), because decoding can't turn an echoed Basic credential back into the password. The
-`Referer` header, which Go's client fills with the previous URL on every redirect, is **removed on
+**Errors are value-free:** a refused hop returns the fixed classification only; the `*url.Error` Go
+wraps around a `CheckRedirect` refusal carries the target URL (with any encoded credential), so it is
+never formatted into query or health errors, logs or spans. **Short secrets:** a secret shorter than
+8 bytes can't be searched for in URLs without false hits on ordinary hosts and paths, so it isn't;
+instead a connection holding one refuses **every cross-origin redirect** (`short_secret_redirect`,
+with a value-free message telling the admin to use a longer secret), and same-origin hops are allowed.
+The `Referer` header, which Go's client fills with the previous URL on every redirect, is **removed on
 every hop**, so a key left in an earlier same-origin URL can't follow a later cross-origin redirect. Negative tests cover `?key=%73ecret`, a
 same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), a secret containing
 a literal escape (`ab%63def` reached through `/%61b%2563def`), a 4 000-level nested encoding (refused
@@ -339,7 +345,14 @@ sends the secret to another tenant's backend on the same origin. The envelope th
   base URL is refused with `oauth2_base_query`). Query- or path-routed tenants (`?tenant=${config.tenant}`
   in `request.query`, `/${config.org}/…` in `request.path`) are thereby bound: a datasource writer who
   changes any field must re-enter the secret (`config_changed`). This is deliberately stricter than
-  binding only the fields that look routing-relevant;
+  binding only the fields that look routing-relevant. The **preimage** is exactly the JCS form of
+  `{"baseQuery": "", "fields": {<key>: <string>}}` with one entry per non-secret field the manifest
+  declares (sorted by key), each value the string the runtime renders (`stringify`, `runtime.go`),
+  the field default when unset, and `""` when neither exists; numbers and booleans are rendered as
+  their template strings. Shared Go/TS vectors cover defaults, missing values, numbers, booleans and
+  non-ASCII. **Secret connection fields** can't be bound this way (they are write-only and separately
+  writable), so an `oauth2` manifest may not declare `secret` connection fields at all
+  (`oauth2_secret_field`): the token is the connection's only credential;
 - `caDigest`: SHA-256 of the connection's custom CA PEM (`tlsCACert`), or `none`. The CA is a separate
   `secureJsonData` key that a datasource writer can replace without the secret; with an on-path or DNS
   position they could then impersonate the unchanged token host and API host. A different CA refuses
@@ -475,7 +488,8 @@ every security-relevant default:
   - **Size:** the middleware chain includes `ResponseLimitMiddleware(64 << 10)`; the SDK default
     (`0`) is unlimited, and x/oauth2's own cap is 1 MiB.
 - **Response.** The token type must be `Bearer` (case-insensitive; empty is accepted as Bearer, as
-  x/oauth2 does) and `access_token` non-empty and ≤ 16 KiB; otherwise `unsupported_token_type` or
+  x/oauth2 does) and `access_token` at least 16 and at most 16 KiB bytes long (a shorter token can't
+  be redacted reliably, AUTH-NFR-06); otherwise `unsupported_token_type` or
   `too_large`.
 - **Auth style.** `AuthStyleInHeader` or `AuthStyleInParams` from `clientAuth`, never
   `AuthStyleAutoDetect`.
@@ -531,13 +545,19 @@ so the IdP sees up to N replicas × the per-replica rates below.
   token is refreshed at 5 s only if 10 s have passed since the last fetch, otherwise used to 10 s, and a
   query between expiry and the next allowed fetch fails fast.
 - **Failure backoff.** After a failed fetch, callers get the same classified error without a network
-  call for 5 s, doubling to 60 s on consecutive failures, reset by a success.
+  call for 5 s, doubling to 60 s on consecutive failures, reset by a success. **Precedence:** an
+  unexpired token is always used, whatever the backoff or spacing state (a failed proactive refresh
+  never interrupts queries); with no usable token, a running backoff returns the last classified fetch
+  error, otherwise a running spacing window returns `token_rate_limited`. Tests cover a failed
+  proactive refresh and an initial failure.
 - **401.** A `401` from the API drops the cached token only if it is **the token that request sent**
-  (compare-and-delete) and that token is older than 30 s, and at most once per 30 s per instance. A
+  (compare-and-delete) and that token is older than 30 s, and at most once per 30 s per limiter record
+  (so a settings update doesn't reset it). A
   missing API permission therefore can't turn every query into a token fetch. No automatic retry in v1:
   queries can be `POST` and RFC 0001 counts requests.
-- **Save & test** fetches a fresh token at most once per 30 s per instance; within that window it
-  reuses the cached token and says so. The first health check after a settings change fetches only if
+- **Save & test** fetches a fresh token at most once per 30 s per limiter record; within that window it
+  reuses a cached token and says so, or, when there is none (for example right after a settings
+  update), reports `token_rate_limited` with the time to wait rather than an older credential's error. The first health check after a settings change fetches only if
   the limiter record's spacing and backoff allow it.
   A health-fetched token replaces the cached one.
 - **Redaction of rotating values.** Each request captures the token it sent and keeps it in its own
@@ -569,7 +589,9 @@ result appears in Grafana's own test-status box under the form, which the config
 the backend message is the approved copy. The short-secret warning (AUTH-NFR-06) applies to the client
 secret. **Authorization:** Save & test grants nothing a query doesn't: whoever may query this
 datasource can already make it use the token, and a health check runs no request a query couldn't. The
-rule is therefore that the health check requires at least the permission to query this datasource;
+rule is therefore that the health check requires at least the permission to query this datasource,
+and, so that it can't do more than a query, an `oauth2` manifest's `health` request must be a `GET`
+without a body (validation error `oauth2_health_method`);
 phase 0 gate d records which Grafana permission guards the health endpoint, with evidence, and a CI
 test asserts that a user without query access on the datasource gets Grafana's refusal and causes no
 token request. If the gate finds a weaker guard than query access, the RFC returns for revision. The
@@ -632,10 +654,11 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
 - R4: A secret typed into a non-secret field is not protected. The docs and the httpbin sample say so;
   nothing can detect it.
 - R5: Within the bound API base, the **manifest** decides which paths and query parameters a request
-  uses. A registry editor who changes `request.path` or `request.query` of an `oauth2` manifest can send
-  the token to another path under the same base. Registry editors are trusted with the API surface;
-  the publish review lists every change of an `oauth2` manifest's request paths or queries as
-  **security-relevant** (AUTH-FR-16), and RFC 0006's two-person rule applies where enabled. Admins
+  uses. A registry editor who changes a request template (method, path, query, headers, body, of a
+  query or of `health`) or a param default of an `oauth2` manifest can send the token elsewhere under
+  the same base, including to another tenant selected by a header or body value. Registry editors are
+  trusted with the API surface; the publish review lists **every** such change of an `oauth2` manifest
+  as **security-relevant** (AUTH-FR-16), and RFC 0006's two-person rule applies where enabled. Admins
   should bind the narrowest base URL that isolates their tenant.
 
 ## 8. UX
@@ -645,6 +668,9 @@ All controls are `@grafana/ui`, in the existing config editor (`ConfigEditor.tsx
 - **Auth type picker:** the existing `RadioButtonGroup` (`ConfigEditor.tsx:201`) gets
   `oauth2: 'OAuth2 client credentials'` in `AUTH_LABELS` and shows it when the manifest offers it.
 - **OAuth2 section** (AUTH-UI-01): `Field` + `Input` for Client ID (`id="entire-config-oauth2-client-id"`);
+  a **Custom CA** control (`Field` + `TextArea` for the PEM, configured/Reset like other secure values,
+  `id="entire-config-oauth2-ca"`), which the HTTP editor lacks today (only `SqlConnection` has one) and
+  §6.3's CA re-entry needs;
   `Field` + `SecretInput` for Client secret (`id="entire-config-oauth2-client-secret"`, configured/Reset
   as other secrets, AUTH-FR-04, showing only the envelope's `secret`); the rendered token URL and the
   scopes as read-only text in the existing `styles.resolved` style (like "Calls", line 192), scopes
@@ -702,7 +728,9 @@ values.
   TypeScript sharing fixtures (MAN-NFR-02); runtime cases for path, base URL, header value, body and SQL
   through the accessor; the `SecretConfig` lint test; fuzz the position check and the canonical URL
   renderer alongside the template fuzzers (SEC-NFR-05).
-- Mock API (`pkg/mockapi`) gains a TLS token endpoint with modes: ok, slow, 64 KiB+1 body, `307` to
+- Mock API (`pkg/mockapi`) serves TLS from a **fixed test CA** checked into `pkg/mockapi/testdata`; the
+  e2e connection sets that PEM as its custom CA (bound in `caDigest`), since `oauth2` connections refuse
+  `tlsSkipVerify`. It gains a token endpoint with modes: ok, slow, 64 KiB+1 body, `307` to
   another host, `error_description` containing the secret, non-JSON 500 echoing the form, wrong token
   type, missing `expires_in`, self-signed certificate (refused even with the connection's skip-verify
   on), and a counter of hits. A trap `http.DefaultTransport` fails any test that reaches it.
@@ -749,12 +777,12 @@ the "Where secrets are redacted" section in `auth-and-secrets.md`, and the sampl
 
 ## 11. Pros and cons
 
-| Pros                                                                                  | Cons                                                                                                   |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Closes a real leak path (secrets in paths/hostnames) present in a bundled sample.     | Manifest authors must add `placement`; existing manifests with secrets in templates need republishing. |
-| Unlocks token-based APIs, the largest class of APIs users can't connect today.        | The envelope makes provisioning slightly more complex (documented JSON shape).                         |
-| A registry or datasource edit can't redirect an OAuth2 secret or token.               | Changing the token endpoint or API URL needs the client secret again (intended, but extra work).       |
-| Same rule in validator and runtime; small, testable additions to existing code paths. | One new direct dependency (`golang.org/x/oauth2`), wrapped so its unsafe defaults are unreachable.     |
+| Pros                                                                                  | Cons                                                                                                                           |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Closes a real leak path (secrets in paths/hostnames) present in a bundled sample.     | Manifest authors must add `placement`; existing manifests with secrets in templates need republishing.                         |
+| Unlocks token-based APIs, the largest class of APIs users can't connect today.        | The envelope makes provisioning slightly more complex (documented JSON shape).                                                 |
+| A registry or datasource edit can't redirect an OAuth2 secret or token.               | Changing the token endpoint or API URL needs the client secret again (intended, but extra work).                               |
+| Same rule in validator and runtime; small, testable additions to existing code paths. | Two new dependencies (`golang.org/x/oauth2`, wrapped so its unsafe defaults are unreachable; `@noble/hashes` in the frontend). |
 
 ## 12. Rollout
 
@@ -774,6 +802,8 @@ recorded in the epic.
 - None blocking. Phase 1 should land before RFC 0001's phase 1 (it's its prerequisite).
 - `golang.org/x/oauth2` (BSD-3) is a wholly new module (in neither `go.mod` nor `go.sum`) and must pass
   `govulncheck` and the dependency review; `golang.org/x/sync` is already a direct dependency.
+- `@noble/hashes` (MIT, audited) is a new frontend dependency for SHA-256 (§6.3) and must pass
+  `pnpm audit` and the same dependency review.
 
 ## 14. Open questions and decisions
 
@@ -890,3 +920,16 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 89  | Copilot (security, 4997116833)                                                                                                                                                                                     | `exchange.go` preview window can cut an escaped 16 KiB token                                                                                                                                                                                 | Window at least 3× the longest secret beyond the preview length (§6.5, AUTH-SEC-03)                                                                                                                                                                   |
 | 90  | Copilot (security, 4997116648)                                                                                                                                                                                     | All-digit tokens echoed as numbers aren't redacted                                                                                                                                                                                           | Numeric values equal to the current or captured token nulled with a notice for `oauth2` connections (§6.5, AUTH-SEC-03)                                                                                                                               |
 | 91  | Copilot (PR comment on 1c9d6c7)                                                                                                                                                                                    | T21 still named a hostname allow rule as the proxy mitigation                                                                                                                                                                                | T21 aligned with §6.4 and AUTH-SEC-01: fail closed through a name-resolving proxy unless `proxyEnforcesHostPolicy` is set; hostname rules still apply in addition                                                                                     |
+| 92  | Copilot (security, 4997238788)                                                                                                                                                                                     | The `*url.Error` around a redirect refusal carries the encoded credential                                                                                                                                                                    | Refusals are value-free; the wrapped error is never formatted into errors, logs or spans (§6.1, AUTH-SEC-08)                                                                                                                                          |
+| 93  | Copilot (security, 4997238848)                                                                                                                                                                                     | A separately writable secret field placed in the query can reroute the token                                                                                                                                                                 | `oauth2` manifests may not declare secret connection fields (`oauth2_secret_field`) (§6.3, AUTH-FR-12)                                                                                                                                                |
+| 94  | Copilot (security, 4997238988)                                                                                                                                                                                     | A `health` POST could do more than queries                                                                                                                                                                                                   | `oauth2` health requests must be body-less `GET` (`oauth2_health_method`) (§6.6, AUTH-FR-15)                                                                                                                                                          |
+| 95  | Copilot (security, 4997238897)                                                                                                                                                                                     | Short captured tokens escape the short-secret check                                                                                                                                                                                          | Tokens shorter than 16 bytes are refused (`invalid_token_response`) (§6.4, AUTH-SEC-01)                                                                                                                                                               |
+| 96  | Copilot (security, 4997239042)                                                                                                                                                                                     | Short secrets cause false redirect refusals or misses                                                                                                                                                                                        | Secrets under 8 bytes aren't URL-searched; such connections refuse every cross-origin redirect (`short_secret_redirect`); same-origin allowed (§6.1, AUTH-SEC-08)                                                                                     |
+| 97  | Copilot (4997238927)                                                                                                                                                                                               | 401 and health windows said per instance; Save & test result undefined without a cached token                                                                                                                                                | Windows per limiter record; Save & test reports `token_rate_limited` with wait time (§6.5)                                                                                                                                                            |
+| 98  | Copilot (4997239108)                                                                                                                                                                                               | Backoff contradicted using an unexpired token; error precedence undefined                                                                                                                                                                    | Unexpired token always used; backoff error, then spacing `token_rate_limited`; tests (§6.5, AUTH-FR-14)                                                                                                                                               |
+| 99  | Copilot (4997239013)                                                                                                                                                                                               | Header/body/health/default changes can reroute without a warning                                                                                                                                                                             | Every request-template or param-default change of an `oauth2` manifest is security-relevant; R5 updated (§7, AUTH-FR-16)                                                                                                                              |
+| 100 | Copilot (4997239078)                                                                                                                                                                                               | `configDigest` preimage undefined                                                                                                                                                                                                            | Exact preimage and value rendering defined; shared vectors (§6.3)                                                                                                                                                                                     |
+| 101 | Copilot (4997239182)                                                                                                                                                                                               | e2e can't trust the mock's self-signed certificate                                                                                                                                                                                           | Fixed test CA in `pkg/mockapi/testdata`, bound as the connection's custom CA (§9)                                                                                                                                                                     |
+| 102 | Copilot (4997239151)                                                                                                                                                                                               | HTTP editor has no CA input for the re-entry rule                                                                                                                                                                                            | Custom CA control in the OAuth2 section (§8, AUTH-UI-01)                                                                                                                                                                                              |
+| 103 | Copilot (4997239201)                                                                                                                                                                                               | `@noble/hashes` missing from the dependency inventory                                                                                                                                                                                        | Added to §11 and §13 with `pnpm audit`                                                                                                                                                                                                                |
+| 104 | Copilot (4997238820, 4997238877, 4997238963)                                                                                                                                                                       | Referer, semicolons, numeric tokens                                                                                                                                                                                                          | Already fixed in revision 20 (rows 81, 84, 90); review was of 99e2400                                                                                                                                                                                 |
