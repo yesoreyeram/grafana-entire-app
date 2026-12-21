@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 5)                                                                                                                                                                                                                                        |
+| Status         | Draft (revision 6)                                                                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -190,14 +190,14 @@ The key is HMAC-SHA256, under the same never-persisted per-process key as the se
 
 **Floor** (always present):
 
-| #   | Input                                                  | Why                                                                                |
-| --- | ------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| 1   | Key format version (`v1`) and the plugin build version | Format or runtime changes never reuse old entries.                                 |
-| 2   | Org ID and datasource UID                              | No sharing between orgs or connections.                                            |
-| 3   | Settings digest (§6.3.1)                               | Any change to the connection's settings or secrets invalidates.                    |
-| 4   | Manifest name, published revision, query id, kind      | A publish invalidates (revisions are immutable, `pkg/plugin/datasource.go:28-29`). |
-| 5   | Digest of the query's `frame` mapping and `format`     | Belt and braces with #4.                                                           |
-| 6   | Effective `cache.align`                                | Two alignments never share an entry.                                               |
+| #   | Input                                                                                      | Why                                                                                                                                                                                               |
+| --- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Key format version (`v1`) and the plugin build version                                     | Format or runtime changes never reuse old entries.                                                                                                                                                |
+| 2   | Org ID and datasource UID                                                                  | No sharing between orgs or connections.                                                                                                                                                           |
+| 3   | Settings digest (§6.3.1)                                                                   | Any change to the connection's settings or secrets invalidates.                                                                                                                                   |
+| 4   | Manifest name, published revision, SHA-256 of the published manifest bytes, query id, kind | A publish invalidates. Revision numbers alone are reused: a deleted manifest republished under the same name starts again at 1 (`pkg/registry/service.go:95-104`), so the content digest decides. |
+| 5   | Digest of the query's `frame` mapping and `format`                                         | Belt and braces with #4.                                                                                                                                                                          |
+| 6   | Effective `cache.align`                                                                    | Two alignments never share an entry.                                                                                                                                                              |
 
 **Rendered request** (what is actually sent):
 
@@ -237,8 +237,13 @@ value, sorted. Parsing into `models.PluginSettings` first would drop fields the 
 (`tlsSkipVerify`, `serverName`, the secure socks proxy via `s.HTTPClientOptions`,
 `pkg/plugin/httpclient.go:44`) and the top-level `URL` (`pkg/models/settings.go:63`), so the digest never
 uses the parsed form. A test reflects over the SDK struct and fails when it gains a field the encoder
-doesn't handle. The digest is computed once in `configure` and kept on the `Datasource`
-(`cacheConn ConnID`), with the org ID and UID.
+doesn't handle. The digest is computed once in `configure` and kept on the `Datasource` with the UID.
+
+**Org.** `configure` gets instance settings, not an org (`pkg/plugin/deps.go:55-68`). The org comes from
+each query's `PluginContext.OrgID`, which Grafana sets server-side; a query with org `0` or no plugin
+context bypasses the cache (`no_org`). So `ConnID = (org from the query, UID, settings digest)` is built
+per query. `Dispose` purges by `(UID, settings digest)` across orgs (the store keeps that index), which
+can only remove more than needed, never less.
 
 ### 6.4 Eligibility (fail closed, server side)
 
@@ -250,7 +255,12 @@ A query is **eligible** only if all hold; otherwise it is a bypass with one reas
    any query (`datasource.go:166-169`), so for users who can't use drafts (`drafts.allowed` false) it is
    **not** a bypass; they get the normal (possibly cached) answer without the inspect details. Otherwise
    it would be the viewer bypass control D4 rejects.
-3. No `FromAlert` header (`alert`), read as `pkg/plugin/drafts.go:28` reads it. The header only denies
+3. No `FromAlert` header (`alert`). Today `queryDraftAccess` reads it and keeps only `allowed`
+   (`pkg/plugin/drafts.go:27-29`); this RFC widens that struct to a per-request `requestOrigin`
+   (`drafts bool`, `fromAlert bool`) passed into `cached`, so every lookup, coalescing and store decision
+   sees it. Caching can't be enabled (the admin switch is ignored with a `warn`) in a build whose phase 0
+   gate G2 has no evidence: if alert or recording-rule evaluations can't be told apart, no query is
+   cached. The header only denies
    here. Its bound: without RFC 0011, a forged `FromAlert` costs the upstream exactly what a viewer
    already causes with a fresh string param value (no cache can stop that); with RFC 0011, `FromAlert`
    also earns breaker exemption and reserved slots there, which RFC 0011's GATE-1 (Grafana strips a
@@ -295,10 +305,13 @@ purged (§6.5).
 - An entry-count cap (`max_bytes / 1 KiB`) bounds the map overhead of tiny entries.
 - `Store.Sweep(now)` drops expired entries; production calls it from a 30 s ticker, tests call it
   directly. Expired entries are also dropped on read.
-- `Dispose` (`pkg/plugin/datasource.go:144-158`) calls `PurgeConnection(d.cacheConn)`, which removes the
-  entries **and leaves a purge marker** for that `ConnID` until the longest TTL has passed, so an
-  in-flight miss that finishes after the purge is refused instead of storing an orphan. `Shutdown` purges
-  all. Correctness doesn't depend on the purge: a recreated instance has a different settings digest
+- **Generations, not timed markers.** Every miss registers with its connection's in-flight set before
+  it calls the upstream and carries a generation token. `Dispose` (`pkg/plugin/datasource.go:144-158`)
+  calls `PurgeConnection(uid, digest)`, which removes the entries and marks that connection's
+  generation dead; a `Put` from a dead generation is refused (`purged`), however long the call took
+  (HTTP timeouts reach 120 s, longer than a short TTL). The dead record is dropped when its last in-flight
+  call finishes, so records are bounded by in-flight calls, which RFC 0011 and the connection timeout
+  already bound, and count towards the entry cap. `Shutdown` purges all. Correctness doesn't depend on the purge: a recreated instance has a different settings digest
   (at least `Updated` changes) and so a different `ConnID`.
 - `Stats()` and any status resource expose counts and bytes only, never a `ConnID` or digest.
 
@@ -307,8 +320,10 @@ purged (§6.5).
 - Concurrent misses on one key share a single-flight group. The leader runs the closure with **its own**
   context; followers wait for the result or their own context, whichever comes first.
 - **Followers share the leader's result**, success or upstream error (already redacted, for the same
-  connection and the same request), as Arrow-decoded copies; a non-storable success is shared the same
-  way and not stored. Only when the leader's failure was **local to the leader** (its context cancelled
+  connection and the same request), as Arrow-decoded copies; a success that isn't storable only because
+  of its size or a notice is shared the same way and not stored. A response marked
+  `Cache-Control: no-store` or `private` goes to **its leader only**: the upstream said it may not be
+  shared, so the waiting followers each run their own call (no coalescing for them). Only when the leader's failure was **local to the leader** (its context cancelled
   or its deadline passed) does one follower re-enter the group as the new leader; the others keep
   waiting. So an upstream `503` costs one call, not one per viewer.
 - Followers take no RFC 0011 slot or token; only the leader's attempts do. Hits take nothing.
@@ -384,9 +399,13 @@ the same bytes from the upstream; the threats are about serving something **othe
 | T14 | An input that changes the upstream request is missing from the key.                                                                                                          | The key is the rendered request; property test: equal keys ⇒ byte-identical rendered requests.                                                                                                                                                                      | SCL-CACHE-03               |
 | T15 | A datasource writer raises TTL beyond what the publisher or admin allowed.                                                                                                   | Connection can only lower (`min`); compiled hard caps.                                                                                                                                                                                                              | SCL-CACHE-02               |
 | T16 | Access revoked or narrowed **at the upstream** (Grafana settings unchanged) keeps serving for up to the TTL.                                                                 | Accepted within the TTL (≤ admin cap, default 5 min); documented in the README and the editor copy.                                                                                                                                                                 | SCL-CACHE-13               |
-| T17 | A disposed instance's in-flight miss stores after its purge.                                                                                                                 | Purge marker refuses later `Put`s for that `ConnID`.                                                                                                                                                                                                                | SCL-CACHE-11               |
+| T17 | A disposed instance's in-flight miss stores after its purge.                                                                                                                 | Generation tokens: a `Put` from a purged generation is refused however long the call ran; dead records are dropped with their last in-flight call and count towards the entry cap.                                                                                  | SCL-CACHE-11               |
 | T18 | A credential rendered from a query param (`Authorization: Bearer ${token}` with `authType: none`) is masked out of the key, so callers with different tokens share an entry. | Key includes every rendered byte unmasked (HMAC, in memory only); queries whose credential positions reference a param aren't cached.                                                                                                                               | SCL-CACHE-03, SCL-CACHE-04 |
 | T19 | A pipeline or paginated query keyed on its first request only: a later step or page uses a caller input the first doesn't, so callers share a wrong answer.                  | Multi-request keys include every external input (all params, time range, interval, alignment); bypassed until RFC 0001/0010 name their key inputs.                                                                                                                  | SCL-CACHE-03               |
+| T20 | An upstream answer marked `no-store`/`private` is shared with coalesced followers.                                                                                           | Leader only; followers run their own calls.                                                                                                                                                                                                                         | SCL-CACHE-08               |
+| T21 | A deleted and recreated manifest restarts at revision 1, so an old incarnation's entry matches.                                                                              | Digest of the published manifest bytes in the floor.                                                                                                                                                                                                                | SCL-CACHE-03               |
+| T22 | Org unknown at `configure`, so entries of identical UIDs and settings in different orgs could share.                                                                         | Org from each query's server-set `PluginContext.OrgID`; org `0` bypasses.                                                                                                                                                                                           | SCL-CACHE-03               |
+| T23 | The alert signal is lost before the cache decision, so alert evaluations read stale entries.                                                                                 | `requestOrigin` carries `fromAlert` into `cached`; caching refuses to enable without G2 evidence.                                                                                                                                                                   | SCL-CACHE-05               |
 
 Nothing here weakens an existing control: every request that reaches the upstream goes through the same
 path as today (validation, host policy at dial time, redaction, governor).
@@ -425,7 +444,7 @@ path as today (validation, host policy at dial time, redaction, governor).
   thing, as are `entire_registry_cache_*_total`):
   - `entire_query_cache_lookups_total{result}`: `hit`, `miss`, `coalesced`, `bypass`;
   - `entire_query_cache_bypass_total{reason}`: `draft`, `inspect`, `alert`, `user_scoped`,
-    `not_allowlisted_auth`, `caller_credential`, `multi_request`, `no_ttl`, `connection_off`; `sum(bypass_total) == lookups_total{result="bypass"}`;
+    `not_allowlisted_auth`, `caller_credential`, `multi_request`, `no_org`, `no_ttl`, `connection_off`; `sum(bypass_total) == lookups_total{result="bypass"}`;
   - `entire_query_cache_stores_total{outcome}`: `stored`, `too_large`, `not_cacheable`, `no_store`,
     `share`, `purged`;
   - `entire_query_cache_evictions_total{cause}`: `lru`, `org_share`, `connection_share`, `fair_share`, `expired`,
@@ -566,3 +585,9 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 35  | Codex ([#84 r4999239297](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999239297)), P1 security | Masking credential slots in the key lets callers with different param-rendered `Authorization` tokens share an entry (`request_rules.go` allows `Authorization`; `credentialsOf` always masks it)                                                                                                                     | Confirmed. Key is now an HMAC over the unmasked rendered request (§6.3); new eligibility rule 6 bypasses queries whose credential positions reference a caller param (`caller_credential`); T18; SCL-CACHE-03/04 and the bypass metric updated (revision 4) |
 | 36  | Codex ([#84 r4999244271](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999244271)), P1 security | Same as row 35 (masked credential slots; also the API-key slot masked whatever the auth type)                                                                                                                                                                                                                         | Already fixed in 6c85f76: nothing is masked, caller-credentialed queries bypass                                                                                                                                                                             |
 | 37  | Codex ([#84 r4999244276](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999244276)), P1 security | A pipeline keyed on its first step's request returns one caller's result to another whose later steps differ                                                                                                                                                                                                          | Confirmed. Multi-request queries key on every external input; bypass (`multi_request`) until RFC 0001/0010 are accepted and state their key inputs; T19; §6.8 (revision 5)                                                                                  |
+| 38  | Copilot ([#84 issue comment](https://github.com/yesoreyeram/grafana-entire-app/pull/84#issuecomment-7907781887)) 1, 2    | Same as rows 35 and 37                                                                                                                                                                                                                                                                                                | Already fixed in 6c85f76 and 5e00e91                                                                                                                                                                                                                        |
+| 39  | Copilot 3, HIGH security                                                                                                 | `no-store`/`private` answers shared with followers                                                                                                                                                                                                                                                                    | Leader only; followers run their own calls (§6.6, T20, SCL-CACHE-08)                                                                                                                                                                                        |
+| 40  | Copilot 4, MEDIUM security                                                                                               | Revision numbers restart at 1 after delete and recreate (`pkg/registry/service.go:95-104`)                                                                                                                                                                                                                            | Confirmed; manifest-bytes digest in the floor (§6.3 #4, T21)                                                                                                                                                                                                |
+| 41  | Copilot 5, MEDIUM security                                                                                               | Purge markers expire with the TTL, not with in-flight calls, and aren't bounded                                                                                                                                                                                                                                       | Generation tokens bounded by in-flight calls (§6.5, T17)                                                                                                                                                                                                    |
+| 42  | Copilot 6, MEDIUM security                                                                                               | `configure` has no org; `ConnID` org unspecified                                                                                                                                                                                                                                                                      | Org from each query's `PluginContext.OrgID`, `no_org` bypass, dispose purges by UID and digest (§6.3.1, T22)                                                                                                                                                |
+| 43  | Copilot 7, MEDIUM security                                                                                               | `FromAlert` reduced to `allowed` and never reaches the cache decision                                                                                                                                                                                                                                                 | `requestOrigin` carries it; caching refuses to enable without G2 evidence (§6.4 item 3, T23)                                                                                                                                                                |
