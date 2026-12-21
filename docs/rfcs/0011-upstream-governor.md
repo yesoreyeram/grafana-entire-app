@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 4)                                                                                                                                                                                                                            |
+| Status         | Draft (revision 5)                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -140,8 +140,11 @@ setup it runs inside; revision 4).
   (revision 4).
 - **OAuth2 token requests** (RFC 0008) are a **separate governed operation** that completes **before**
   the API attempt takes any permit: `d.send` first obtains a token (cached, or fetched through its own
-  `Gov.Do` call against the token endpoint's destination, under the same call deadline), then admits the
-  API attempt. Nothing holds an API slot while waiting for a token, so `concurrency: 1` can't deadlock.
+  `Gov.Do` call against the token endpoint's destination), then admits the API attempt. The shared fetch
+  keeps RFC 0008's own bounded deadline (§6.4–§6.5 there), independent of any caller: each waiter waits
+  under its **own** call deadline and stops waiting when that expires or it is cancelled, while the
+  fetch continues for the remaining waiters until its own deadline (revision 5). An alert that joins just
+  before the initiating dashboard times out keeps waiting and gets the token. Nothing holds an API slot while waiting for a token, so `concurrency: 1` can't deadlock.
   The shared refresh (RFC 0008's single flight) runs with the **highest class among its waiters**: when a
   verified alert joins a refresh that is still waiting for admission, its queue entry is promoted to the
   alert queue (§6.3), so an alert never waits behind dashboards for a shared token.
@@ -200,16 +203,19 @@ fresh budget; retries also need the destination's retry budget, which connection
 (§6.4). The per-connection breaker **resets** when the upstream-affecting hash changes, so an admin who
 fixes a URL or credential isn't locked out (U9); the destination breaker doesn't.
 
-**Registry bounds** (revision 4). At most 10 000 connection and 10 000 destination entries per process,
-and at most 2 000 of each **per org** (`GF_PLUGIN_MAX_GOVERNORS_PER_ORG`), so one organisation can't fill
-the table for the others. An entry is evictable when it has no holders or waiters and was idle for 15
-minutes; an entry whose breaker is open or half-open becomes evictable only once its cool-down has
-ended and it was then idle for 15 minutes, and evicting it leaves a **tombstone** (key hash and
-cool-down level, 64 bytes) in a per-org bounded LRU for one hour: a re-created entry for that key starts
-half-open at the remembered level, so eviction never resets churn protection. When an org's share or the
-process table is full and nothing is evictable, creating a new entry **fails closed** for that org only:
-the query fails with 503 (plugin) "too many active connections on this server" and a metric, instead of
-evicting live state.
+**Registry bounds** (revision 5). At most 10 000 connection and 10 000 destination entries per process.
+Only entries that are **in use** (with holders or waiters) are pinned, and those are bounded by the
+process caps (256 in flight plus 1 024 waiters, far below the table size), so the table can never fill
+with entries that can't be evicted. Every other entry is evictable, least recently used first, from the
+org that holds the most entries; an org may always admit a new entry while it holds fewer than its fair
+share, `max(64, capacity / number of orgs holding entries)`. An entry with an open or half-open breaker
+that has been idle for one minute is **compacted** to a **tombstone** (key hash, breaker state, cool-down
+level and its end, 64 bytes) kept in a per-org LRU of at most 2 000 tombstones for one hour; a
+re-created entry for that key resumes the remembered state, so neither eviction nor compaction resets
+churn protection. One org filling the table therefore only evicts its own least recently used state;
+another org below its fair share always gets an entry. Only when the in-use entries alone exceed the
+table (impossible at the default caps) does creating an entry fail closed with 503 (plugin) "too many
+active connections on this server" and a metric.
 
 ### 6.2 Limits and who sets them
 
@@ -388,10 +394,22 @@ It is a small own implementation with an injected clock (~80 lines), because it 
 
 **Every retry is a full send.** It goes through the same `d.send`: RFC 0009's `checkBinding` (when it
 lands), the host-policy dialer (dial-time SSRF check), the redirect policy and the response limit.
-Nothing from the failed response (no `Location`, no header) changes the retried request. Go's transport
-may still re-send a request that is replayable by its own rules (`GET`/`HEAD`, or carrying an
-`Idempotency-Key` header) on a broken **reused** connection before any byte was written (R4); the
-governor doesn't see those, and they are only ever requests the manifest declared idempotent.
+Nothing from the failed response (no `Location`, no header) changes the retried request.
+
+**Every actual send is governed, transport replays included** (revision 5). Go's `http.Transport` may
+re-send a request inside one `RoundTrip`: any request whose body can be rewound when nothing was written
+to a reused connection, and a request it considers replayable (`GET`/`HEAD`, or carrying an
+`Idempotency-Key` header) when a reused connection closes before the first response byte, **after** the
+request was written. The governor sees each of these through `httptrace`: every `GotConn` after the
+first within one attempt is a **transport replay**. Each one is charged like a governed retry: one
+token from the connection and destination buckets and one from both retry budgets, taken without
+waiting; when any is missing the attempt's context is cancelled so the transport stops, and the attempt
+fails with the original error, not counted as a fault. Replays are counted in
+`entire_upstream_attempts_total{kind="transport_replay"}` and in `meta.custom.attempts`. A request the
+manifest hasn't declared idempotent (a `POST` without the opt-in, health requests included) is only ever
+replayed by the transport when nothing was written, which the trace confirms (no `WroteHeaders`). Tests
+cover a reused connection that fails after a complete write (a `GET` is replayed and charged; a `POST`
+health request is not replayed) and one that fails before any write.
 
 ### 6.5 Circuit breaker (REL-FR-04)
 
@@ -405,9 +423,11 @@ States per connection and per destination: `closed` → `open` → `half-open` �
   One connection's bad credentials or exhausted quota therefore can't pause another connection to the
   same destination.
 - **Not counted anywhere:** 4xx other than 429, every refusal that didn't reach the upstream (host
-  policy, binding, budget, breaker), cancellations, `budget=time` expirations, every draft run, and a
-  timeout of an attempt that started with less than its full per-attempt timeout (revision 4: local
-  queueing must not look like upstream failure).
+  policy, binding, budget, breaker), cancellations, `budget=time` expirations and every draft run.
+- **Timeouts** (revision 5) count as faults whenever the attempt actually ran on the upstream for at
+  least the minimum execution budget, `min(5 s, half the connection timeout)`, the same threshold §6.3
+  uses to start an attempt; only an attempt cut off before that point is excluded. A stalled upstream that
+  accepts connections and never answers therefore still opens the breaker, while local queueing can't.
 - **Opening.** A rolling 30 s window (10 buckets) with at least 20 attempts and ≥ 50 % faults, or 10
   consecutive faults.
 - **Open.** Interactive attempts fail at once with 503, `downstream`, and the static message
@@ -605,7 +625,7 @@ protection" row, including alert-class refusals, which operators should alert on
   pass the host-policy dialer (trap) and, with RFC 0009, the binding check; interactive-only faults
   never stop an alert query; drafts don't count and don't close the breaker; deleting and recreating a
   connection doesn't restore a full bucket; two connections to one destination share its limit; interactive traffic that saturates destination and process capacity doesn't stop an alert query; connections starting at different origins and redirecting to one capped destination are refused past its limits; a
-  pipeline fan-out and a paginated query on one connection don't deadlock (`-race`). Revision 4: permits are held until a slow body is read (in-flight never exceeds the cap with slow bodies); an OAuth2 refresh at `concurrency: 1` and under saturation doesn't deadlock, and an alert joining an interactive refresh is promoted; interactive traffic across two connections and four interactive paginated queries don't keep an alert out; an interactive `Reserve` never leaves less than 25 % (capacity 6 and 100); `Reserve(1)` succeeds at 6 calls per minute; a connection set to 1 200 calls per minute with no manifest limit gets 1 200; an invalid env cap uses the floor; a partial-write reset isn't retried; a `POST` health request isn't retried; a mixed published and draft request leaves the breaker to the published ref; one connection's 429s and SQL auth failures don't pause another connection to the same destination; queue-induced deadline expirations don't trip a breaker; recreating connections never refills the destination retry budget; an abandoned open breaker is evicted after its cool-down and its tombstone restores the level; one org filling its share doesn't block another; retries-exhausted errors carry no host or body text; the lint catches `client.Get` and `http.PostForm` and allows the decorators.
+  pipeline fan-out and a paginated query on one connection don't deadlock (`-race`). Revision 4: permits are held until a slow body is read (in-flight never exceeds the cap with slow bodies); an OAuth2 refresh at `concurrency: 1` and under saturation doesn't deadlock, and an alert joining an interactive refresh is promoted; interactive traffic across two connections and four interactive paginated queries don't keep an alert out; an interactive `Reserve` never leaves less than 25 % (capacity 6 and 100); `Reserve(1)` succeeds at 6 calls per minute; a connection set to 1 200 calls per minute with no manifest limit gets 1 200; an invalid env cap uses the floor; a partial-write reset isn't retried; a `POST` health request isn't retried; a mixed published and draft request leaves the breaker to the published ref; one connection's 429s and SQL auth failures don't pause another connection to the same destination; queue-induced deadline expirations don't trip a breaker; recreating connections never refills the destination retry budget; an abandoned open breaker is evicted after its cool-down and its tombstone restores the level; five orgs filling the table don't block a sixth below its fair share; an idle open breaker compacts to a tombstone that restores it; a stalled upstream (connections accepted, no response) opens the breaker; a late alert joiner of a shared token refresh gets the token after the initiator times out; retries-exhausted errors carry no host or body text; the lint catches `client.Get` and `http.PostForm` and allows the decorators.
 - **SQL:** slots cap waiting on a pool of 10; statement errors don't open the breaker, dial errors do;
   statement not retried; integration tests behind the existing tags.
 - **Bypass lint test** (REL-GOV-12) with planted violations for HTTP and SQL.
@@ -651,7 +671,7 @@ reach a dead upstream (bounded by their share).
 | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | 0     | **Gates** (evidence on the minimum and latest supported Grafana, recorded here): GATE-1 `FromAlert` is set on alert **and** recording-rule queries (shared with RFC 0010's gate) **and** a client-sent `FromAlert` on `/api/ds/query` is stripped or overridden (else §6.3's fallback); GATE-2 whether the pinned SDK ships an `experimental/concurrent` helper with per-query panic isolation; GATE-3 an alert rule whose query returns 429/503 `downstream` goes to the rule's configured error state, not `NoData`. | none                                                         |
 | 1     | `pkg/governor` (slots, queues, alert class, buckets, `Reserve`, call deadline), state registry with destination entries and process caps, governed send helpers and bypass lint, per-request pool, env caps, `jsonData.limits`, errors, metrics, logs. The buckets and destination limits ship in **observe mode** (`GF_PLUGIN_UPSTREAM_LIMITS=observe`, the default for this release): refusals are counted with `mode="observe"` and logged, not enforced; slots and queues are enforced from the start.             | REL-GOV-01…04, 09, 11, 12, 15 (breaker parts in phase 3), 16 |
-| 2     | Retries (`Retry-After`, budget, idempotency, `Idempotency-Key` refusal); manifest `upstream` and `retry` in schema, validators and `Compare`, behind the admin switch `features.upstreamManifest` (as RFC 0010's `features.paginationLink`); manifest limits join the minimum; Test-tab attempts list. Default switches to `enforce`.                                                                                                                                                                                  | REL-GOV-02 (manifest part), 05, 06, 08, 13                   |
+| 2     | Retries (`Retry-After`, budgets, idempotency opt-in and `Idempotency-Key` declarations, transport-replay accounting); manifest `upstream` and `retry` in schema, validators and `Compare`, behind the admin switch `features.upstreamManifest` (as RFC 0010's `features.paginationLink`); manifest limits join the minimum; Test-tab attempts list. Default switches to `enforce`.                                                                                                                                     | REL-GOV-02 (manifest part), 05, 06, 08, 13                   |
 | 3     | Breaker (connection and destination), `limits-status`, `check-now`, Paused badge, bundled dashboard row, e2e, docs.                                                                                                                                                                                                                                                                                                                                                                                                    | REL-GOV-07, 09/11/15 (breaker parts), 10, 14                 |
 
 **Upgrades.** Observe mode means no connection starts failing on upgrade **because of a bucket or a
@@ -746,3 +766,9 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 52  | Copilot, §6.7                                   | Shared token refresh inherits the initiator's class (priority inversion)                                                                                                                                                                                        | Refresh runs with the waiters' highest class; promotion on join (revision 4)                                                                                                                                                                    |
 | 53  | Copilot, §6.4                                   | No opt-in place for `POST` health retries                                                                                                                                                                                                                       | `POST` health requests are never retried (revision 4)                                                                                                                                                                                           |
 | 54  | Copilot (security), §6.6                        | Retries-exhausted message embeds host and body excerpt                                                                                                                                                                                                          | Governor-owned static message; details only in `debug` logs and the editors' Test tab (revision 4)                                                                                                                                              |
+| 55  | Copilot re-review of b184ee5, item 1 (security) | Go's transport replays sends invisibly, after a write for replayable requests                                                                                                                                                                                   | Each `GotConn` after the first is a transport replay, charged to buckets and both retry budgets without waiting, cancelled when unaffordable, counted in metrics; tests after a complete write (§6.4) (revision 5)                              |
+| 56  | Copilot re-review of b184ee5, item 2 (security) | Five orgs at their 2 000 share fill the process table for a sixth                                                                                                                                                                                               | Only in-use entries are pinned (bounded by process caps); idle open breakers compact to tombstones; eviction from the org holding most; fair share `max(64, capacity/orgs)` always admitted (§6.1, REL-GOV-09) (revision 5)                     |
+| 57  | Copilot re-review of b184ee5, item 3            | Phase 2 still prescribes the `Idempotency-Key` refusal                                                                                                                                                                                                          | Removed from §13 (revision 5)                                                                                                                                                                                                                   |
+| 58  | Copilot re-review of b184ee5, P2                | REL-GOV-06 uses a 500 ms reserve, §6.3/§6.4 the minimum execution budget                                                                                                                                                                                        | REL-GOV-06 aligned on the minimum execution budget (revision 5)                                                                                                                                                                                 |
+| 59  | Copilot re-review of b184ee5, P2                | Shared refresh deadline differs from RFC 0008                                                                                                                                                                                                                   | Shared fetch keeps RFC 0008's own bounded deadline; each waiter its own; late alert joiner test (§6.1) (revision 5)                                                                                                                             |
+| 60  | Codex (P2), §6.5                                | Requiring the full timeout to remain hides stalled upstreams                                                                                                                                                                                                    | Timeouts count when the attempt ran at least the minimum execution budget; stalled-response test (§6.5) (revision 5)                                                                                                                            |
