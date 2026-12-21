@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 16)                                                                                                                                                                                            |
+| Status         | Draft (revision 17)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -186,7 +186,8 @@ OAuth2-only fields:
   "tlsSkipVerify": false,
   "serverName": "",
   "positions": ["authorization"],
-  "proxy": false
+  "proxy": false,
+  "setId": "b64url:…"
 }
 ```
 
@@ -204,8 +205,8 @@ reverted needs no settings reload:
 
 | Envelope                                    | Keys                                                                                                                                                      |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`                                                 |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`                                                                   |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                        |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                          |
 | OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy`** (the amendment of §6.9) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
@@ -218,6 +219,18 @@ reverted needs no settings reload:
   non-secret connection field value, defaults included. It binds tenants routed through **request**
   templates (`request.query`, headers, bodies built from `${config.tenant}`), which `apiBase` can't see;
   changing any non-secret connection field therefore needs the credentials re-entered (§14 Q10).
+- `setId`: a 128-bit random value (base64url) the editor generates for **one credential set** and writes
+  into every `bound.*` envelope of the connection in the same save. `configDigest` can't cover `secret`
+  fields (it would need their values), so a secret can itself route: a gateway that picks the tenant from
+  `X-Tenant-Key: ${config.tenantKey}` would let a datasource writer replace only that one envelope and
+  send the retained bearer token to their own tenant. The runtime therefore requires **every credential
+  a request uses** (its used set, §6.3) to carry the same `setId`, else `credential_set_mismatch` before
+  any network call or dial. A writer can't read the existing `setId` (it lives only inside write-only
+  envelopes) or guess it, so replacing one secret means re-entering all of the connection's credentials
+  together, which the editor enforces: entering any secret on a connection with other stored
+  credentials asks for all of them in the same save and gives every envelope a new `setId`. RFC 0008's
+  `oauth2Client` joins the same set when both exist. A regression test replaces only the tenant secret
+  and asserts the token is refused.
 - `sqlTarget`: the driver, the lower-case IDNA host and the port with the driver's default filled in
   (`defaultPorts`, `endpoint.go:38`). For a connection string (RFC 0002) it's the string's effective
   target (§6.9).
@@ -415,7 +428,7 @@ resource `GET credential-status` renders the current destination with the **stor
 returns, per key, `{key, states, boundAddress, boundTransport, currentTransport}`. `states` is the list of
 **every** mismatch found, or `["ok"]`, from the full reason set: `credential_unbound`,
 `legacy_credentials_present`, `api_address_changed`, `config_changed`, `tls_changed`, `ca_changed`,
-`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`.
+`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`, `credential_set_mismatch`.
 `boundTransport` and
 `currentTransport` are the non-secret transport values (`scheme`, `tlsSkipVerify`, `serverName`,
 `caDigest`, `proxy`, or `tlsMode` for SQL), so the editor can show and confirm a downgrade from the
@@ -496,7 +509,8 @@ host and path changes for non-OAuth2 credentials (§6.9).
   canonical renderer, `bindingKeys`, the reason vocabulary (`api_address_changed`, `ca_changed`,
   `redirect_outside_api_base`, plus this RFC's `credential_unbound`, `tls_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
-  `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`; RFC 0008's `client_secret_unbound` stays for
+  `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
+  `credential_set_mismatch`; RFC 0008's `client_secret_unbound` stays for
   OAuth2) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
   are deliberate: OAuth2 refuses `serverName`, `http` and skip-verify outright, other credentials bind
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
@@ -615,7 +629,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   first) with reasons `credential_unbound`, `api_address_changed`, `tls_changed`, `ca_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
   `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `redirect_outside_api_base`. Draft runs aren't
+  `credential_set_mismatch`, `redirect_outside_api_base`. Draft runs aren't
   counted (`observeQuery` already skips them).
 - One `warn` log line per connection instance and reason, with `datasourceUid`, manifest, key name and
   reason; never the secret, envelope, URL path or host. The query span gets a `credential_refused`
@@ -846,3 +860,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 64  | Copilot re-review of revision 13, items 2–3                                                                                                                                                                                                                                                                      | AUTH-BIND-02 and AUTH-BIND-11 acceptance criteria miss exact repeated query values, `Referer` removal and connection-string password redaction                                             | Added to both rows with their regression tests                                                                                                                                                |
 | 65  | Copilot round 4 ([4997224425](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997224425))                                                                                                                                                                                                 | `LoadPluginSettings` has no manifest, so the parser can't pick a schema from the manifest kind                                                                                             | Schema chosen from the envelope (`apiBase` xor `sqlTarget`); kind compatibility checked against the manifest run, in the preflight and at the send site (`credential_kind_changed`) (§6.1)    |
 | 66  | Copilot re-review of revision 15                                                                                                                                                                                                                                                                                 | No regression test for the no-reload kind revert; `credential_kind_changed` missing from the reason list and the metric                                                                    | Test added (§9); reason added to §6.9's vocabulary and `entire_secret_refused_total`                                                                                                          |
+| 67  | Copilot round 5 ([4997269826](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997269826), security)                                                                                                                                                                                       | A secret field can route (tenant key in a header); replacing only it redirects a retained token, since `configDigest` excludes secrets                                                     | `setId` shared by every envelope of one credential set; every credential a request uses must match; replacing one means re-entering all; regression test (§6.1)                               |
