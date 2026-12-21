@@ -1,9 +1,14 @@
 import { of, throwError } from 'rxjs';
 import { getBackendSrv } from '@grafana/runtime';
 import {
+  connectionSettingsUrl,
+  createConnection,
   deleteManifest,
   discardDraft,
+  exploreUrl,
+  listConnections,
   loadRegistry,
+  manifestNameOf,
   ManifestInUseError,
   publish,
   RegistryConflictError,
@@ -35,6 +40,119 @@ describe('loadRegistry', () => {
   it('gives entries saved before etags existed an empty tag', async () => {
     fakeFetch({ data: { jsonData: { registry: { manifests: { demo: published() } } } } });
     expect((await loadRegistry()).manifests.demo.etag).toBe('');
+  });
+
+  it('reads an empty registry when the app has none yet', async () => {
+    fakeFetch({ data: { jsonData: {} } });
+    expect(await loadRegistry()).toEqual({ manifests: {} });
+  });
+
+  it('upgrades entries saved by the earlier versioned format: newest live, the rest history newest first', async () => {
+    const v = (version: number) => ({ version, manifest, publishedAt: `2025-0${version}-01`, publishedBy: 'ann' });
+    fakeFetch({ data: { jsonData: { registry: { manifests: { demo: { versions: [v(1), v(2), v(3)] } } } } } });
+    const entry = (await loadRegistry()).manifests.demo;
+    expect(entry.etag).toBe('');
+    expect(entry.current).toEqual({ revision: 3, manifest, publishedAt: '2025-03-01', publishedBy: 'ann' });
+    expect(entry.history.map((r) => r.revision)).toEqual([2, 1]);
+  });
+
+  it('defaults a missing history to empty', async () => {
+    const { history, ...withoutHistory } = published('t1');
+    fakeFetch({ data: { jsonData: { registry: { manifests: { demo: withoutHistory } } } } });
+    expect((await loadRegistry()).manifests.demo.history).toEqual([]);
+  });
+
+  it('does not show a loading error alert of its own', async () => {
+    const fetch = fakeFetch({ data: { jsonData: {} } });
+    await loadRegistry();
+    expect(fetch).toHaveBeenCalledWith({ url: '/api/plugins/yesoreyeram-entire-app/settings', showErrorAlert: false });
+  });
+});
+
+describe('manifestNameOf', () => {
+  it.each([
+    [undefined, undefined],
+    [{}, undefined],
+    [{ manifest: 'demo' }, 'demo'],
+    [{ manifestRef: 'demo@3' }, 'demo'],
+    [{ manifest: 'demo', manifestRef: 'old@1' }, 'demo'],
+    [{ manifest: 'v2@beta' }, 'v2@beta'],
+  ])('%p → %p', (jsonData, want) => {
+    expect(manifestNameOf(jsonData)).toBe(want);
+  });
+});
+
+describe('connections', () => {
+  const fakeBackend = (api: { get?: jest.Mock; post?: jest.Mock }) =>
+    jest.mocked(getBackendSrv).mockReturnValue(api as any);
+
+  it('lists only Entire datasources, with their manifest, auth and sql target', async () => {
+    fakeBackend({
+      get: jest.fn().mockResolvedValue([
+        { uid: 'p', name: 'Prometheus', type: 'prometheus', jsonData: { manifest: 'demo' } },
+        {
+          uid: 'h',
+          name: 'API',
+          type: 'yesoreyeram-entire-datasource',
+          url: 'https://x.test',
+          jsonData: { manifestRef: 'demo@2', authType: 'bearer', config: { tenant: 'a' } },
+        },
+        {
+          uid: 's',
+          name: 'Shop',
+          type: 'yesoreyeram-entire-datasource',
+          jsonData: { manifest: 'shop', host: 'db', port: 5433, database: 'shop', username: 'ro' },
+        },
+        { uid: 'n', name: 'New', type: 'yesoreyeram-entire-datasource' },
+      ]),
+    });
+    expect(await listConnections()).toEqual([
+      {
+        uid: 'h',
+        name: 'API',
+        url: 'https://x.test',
+        manifest: 'demo',
+        authType: 'bearer',
+        config: { tenant: 'a' },
+        sql: undefined,
+      },
+      {
+        uid: 's',
+        name: 'Shop',
+        url: undefined,
+        manifest: 'shop',
+        authType: undefined,
+        config: undefined,
+        sql: { host: 'db', port: 5433, database: 'shop', username: 'ro' },
+      },
+      {
+        uid: 'n',
+        name: 'New',
+        url: undefined,
+        manifest: undefined,
+        authType: undefined,
+        config: undefined,
+        sql: undefined,
+      },
+    ]);
+  });
+
+  it('creates a proxy-access connection that follows the manifest with no auth', async () => {
+    const post = jest.fn().mockResolvedValue({ datasource: { uid: 'new-uid' } });
+    fakeBackend({ post });
+    expect(await createConnection('Prod API', 'demo')).toBe('new-uid');
+    expect(post).toHaveBeenCalledWith('/api/datasources', {
+      name: 'Prod API',
+      type: 'yesoreyeram-entire-datasource',
+      access: 'proxy',
+      jsonData: { manifest: 'demo', authType: 'none' },
+    });
+  });
+
+  it('links to a connection’s settings and to Explore with it selected', () => {
+    expect(connectionSettingsUrl('abc')).toBe('/connections/datasources/edit/abc');
+    const left = new URL(exploreUrl('a b'), 'http://grafana.test').searchParams.get('left');
+    expect(JSON.parse(left!)).toEqual({ datasource: 'a b', queries: [{ refId: 'A', datasource: { uid: 'a b' } }] });
   });
 });
 
