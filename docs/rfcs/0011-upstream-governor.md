@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 10)                                                                                                                                                                                                                           |
+| Status         | Draft (revision 11)                                                                                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -204,39 +204,31 @@ fresh budget; retries also need the destination's retry budget, which connection
 (§6.4). The per-connection breaker **resets** when the upstream-affecting hash changes, so an admin who
 fixes a URL or credential isn't locked out (U9); the destination breaker doesn't.
 
-**Registry bounds** (revision 9). At most 10 000 connection and 10 000 destination entries per process.
-Only entries that are **in use** (with holders or waiters) are pinned, and those are bounded by the
-process caps (256 in flight plus 1 024 waiters, far below the table size). Every other entry leaves the
-table in one of three ways, none of which can make a key's state more permissive:
+**Registry bounds** (revision 11, replacing revisions 6–10's tombstones and markers: each round of review
+found another way for bounded storage and lossless eviction to contradict each other, so the design
+now states exactly what can be lost, by whom, and accepts it).
 
-- **Deleted** when its state is no more permissive than a new entry's: breaker closed with no fault in
-  the window (the consecutive count lives in the window, §6.5), bucket at or above a new entry's start
-  level, retry budgets at or above zero.
-- **Compacted** to a **tombstone** with its full accounting (breaker state, cool-down level and end,
-  window counts, bucket level and timestamp, both retry budgets; 64 bytes). A re-created entry resumes
-  from it, refilled for the elapsed time. Every part of that state recovers to a new entry's with time:
-  the window within 30 s and the bucket from its floor within 85 s (at 6 calls per minute, from −6 to
-  the new-entry level of 2.5); retry budgets are never negative (below); a breaker recovers only by a
-  probe. A tombstone is deleted once its state has recovered.
-- **Decayed** to a **conservative marker**: 16 bytes (org ID and key hash) in a fixed ring of 65 536
-  markers (1 MiB), partitioned per org (below). A re-created entry whose key is marked starts in the
-  **most restrictive state any entry can be in** (revision 10): breaker **open** with the maximum
-  cool-down (5 min) counted from re-creation, then half-open as usual; bucket at its floor
-  (`−capacity`); retry budgets at zero. No tombstone can hold a cool-down ending later than 5 min from
-  now, a lower bucket or a negative retry budget, so that state is never more permissive than whatever
-  the tombstone held, so decay is lossless in the only sense that matters: it
-  never grants anything. Tombstones decay after one hour without traffic for their key, or earlier
-  under storage pressure, **whatever they hold** (revision 9: closed breakers with debt included).
-
-**Bounds and fairness.** Tombstones are bounded process-wide (20 000); an org may hold at most half of
-them and otherwise its fair share `max(64, capacity / number of orgs holding entries or tombstones)`.
-When storage is full, the oldest tombstone of the org holding the most decays to a marker, which always
-frees space, so an org below its fair share is always admitted, live entries included (eviction takes
-the least recently used entry from the org holding the most). Markers carry their org ID and the ring
-keeps a count per org (revision 10), so the same caps hold there: an org may hold at most half of the
-ring, and a full ring overwrites the oldest marker of the org holding the most markers, never another
-org's while it is below its fair share. Residual R6: a key idle for longer than the ring's turnover may restart in
-a new entry's state.
+- **Capacity.** At most 10 000 connection and 10 000 destination entries per process. Only entries that
+  are **in use** (with holders or waiters) are pinned, and those are bounded by the process caps (256
+  in flight plus 1 024 waiters, far below the table size).
+- **State recovers with time.** Buckets refill from their floor (`−capacity`) to a new entry's level
+  within 85 s; the fault window (consecutive faults included, §6.5) empties within 30 s of the last
+  fault; retry budgets are never negative, so never below a new entry's zero; an open breaker passes to
+  half-open after its cool-down (at most 5 min) and needs a probe to close.
+- **Fair share.** Each org's fair share is `max(64, capacity / number of orgs holding entries)`, and no
+  org may hold more than half of the table. An org below its fair share is **always** admitted.
+- **Eviction, cheapest first.** When the table is full, the governor evicts an idle entry (no holders
+  or waiters) from the **org holding the most entries above its fair share**, preferring, in order: an
+  entry whose state equals a new entry's (nothing is lost); then the least recently used entry whose
+  bucket, window or breaker hasn't recovered yet. Evicting the latter re-creates the key, when next used,
+  as a **new** entry: closed breaker, a new entry's bucket and no retry tokens. Entries of an org at or
+  below its fair share are never evicted, so one org's churn never touches another org's state.
+- **Accepted loss** (R6). An org that holds more than its fair share can lose the unrecovered state of
+  its own idle entries under pressure: a key can come back with a closed breaker before its cool-down
+  ended (it reopens after at most 10 faulted attempts), or with a new entry's bucket (a quarter plus one
+  chunk, never a full one). The destination entries, the destination's limits and breaker, and the
+  process caps still apply to it, and new entries start with no retry tokens, so the gain is bounded and
+  falls only on the org causing the pressure.
 
 ### 6.2 Limits and who sets them
 
@@ -296,9 +288,12 @@ declared)` (revision 4). An absent manifest limit adds no constraint, so a conne
 
 ### 6.3 Admission, queueing and the alert class
 
-- **One deadline per logical call.** `Gov.Do` derives `context.WithTimeout(ctx, connection timeout)`
-  (HTTP-NFR-01, the same value `newHTTPClient` uses; for SQL the statement timeout) for the whole call:
-  every wait, attempt, body read and backoff sleep. Each attempt uses what remains.
+- **One deadline per query** (revision 11). `QueryData` derives `context.WithTimeout(ctx, connection
+timeout)` (HTTP-NFR-01, the same value `newHTTPClient` uses; for SQL the statement timeout) once per
+  query, **before** `Gov.Admit` and before any token acquisition, and passes it to `Gov.Do`, which uses
+  it and creates none of its own. Admission and token waits, slot and bucket waits, every attempt, body
+  read and backoff sleep fit inside it; each attempt uses what remains. Tests cover saturated query
+  admission and a pending token refresh against that deadline.
 - **Minimum execution budget** (revision 4). An attempt is started only when at least
   `min(5 s, half the connection timeout)` of the deadline remains; otherwise the call fails with
   `budget=time` (504, downstream) without sending, which is not a fault. So a long local queue or backoff
@@ -424,7 +419,8 @@ redirects with a body and didn't cover bodiless requests). Go's transports may r
 one `RoundTrip`: HTTP/1 only on a **reused** connection (when nothing was written, or, for requests it
 considers replayable, `GET`/`HEAD`/`OPTIONS`/`TRACE` or carrying `Idempotency-Key`/`X-Idempotency-Key`,
 when the server closed it before the first response byte), and HTTP/2 on `REFUSED_STREAM` or an
-uncovering `GOAWAY` (up to six times). The governor therefore uses **two transports** per connection,
+uncovering `GOAWAY` (up to seven times after the original send: Go's HTTP/2 transport retries while
+`retry <= 6`). The governor therefore uses **two transports** per connection,
 both built from the same SDK options, dialer, host policy and middlewares:
 
 - the **pooled** transport (keep-alives, HTTP/2 when negotiated) for a send whose request policy allows
@@ -462,7 +458,7 @@ the retry budgets, before it can write. The only replays not admitted beforehand
 upstream provably never processed (nothing written, HTTP/2 `REFUSED_STREAM` or uncovering `GOAWAY`).
 These are charged **after the fact to the buckets only**, which may go down to their floor (`−capacity`,
 one minute of budget). Debits past the floor are dropped: this is a bounded, accepted overage (R4) of at
-most six HTTP/2 retries per stream (Go's limit), on requests that put no processing load on the
+most seven HTTP/2 re-sends per stream after the original (Go's limit), with a boundary test, on requests that put no processing load on the
 upstream, and every later attempt already waits a full minute. These replays still count in metrics. A replay after the request was written (an HTTP/1 idle close) counts against
 `maxRetries` and as a retry in metrics; a replay of a request the upstream provably never processed
 (nothing written, `REFUSED_STREAM`, uncovering `GOAWAY`) counts as `kind="transport_replay"` but not
@@ -629,7 +625,7 @@ server admins, a hostile or broken upstream, a network attacker.
 | T8  | A datasource writer or publisher raises limits above what the server admin allows.                                                                            | Effective limit is the minimum of admin cap, connection and manifest; caps only from the server environment; over-cap values refused on save and clamped at load.                                                                                                                                 | REL-GOV-02         |
 | T9  | A publisher sets tiny limits (or `maxRetries: 0`) to degrade every connection of a manifest.                                                                  | Floors (1 slot, 6 calls/min); changes listed in `Compare` and audited; the publisher can already break queries outright.                                                                                                                                                                          | REL-GOV-02, 13     |
 | T10 | A writer resets protection by saving settings or deleting and recreating a connection, or multiplies limits or retries with many connections to one upstream. | State outside the instance; new connection entries start with a quarter bucket and no retry tokens; destination limits, retry budget and breaker shared across connections; process caps.                                                                                                         | REL-GOV-09, 15     |
-| T11 | Filling the state registry (or pinning it with abandoned open breakers) evicts others' state or denies other orgs.                                            | Only in-use entries pinned; eviction only of entries no more permissive than new ones, others compacted to tombstones with full accounting until recovered; tombstones bounded process-wide and per org; the org over its fair share is refused, nobody's state is reset.                         | REL-GOV-09         |
+| T11 | Filling the state registry (or pinning it with abandoned open breakers) evicts others' state or denies other orgs.                                            | Only in-use entries pinned; an org below its fair share is always admitted; eviction only from the org holding the most above its fair share, whose own idle entries come back as new entries (R6); no other org's state is ever touched.                                                         | REL-GOV-09         |
 | T12 | A viewer drives the upstream into errors to open the breaker and deny service, or one connection's bad credentials or quota pause other connections.          | `FromAlert` attempts never refused by breakers; SQL auth and statement errors don't count; destination breaker counts only destination-health faults (no 429, no 500); local deadline expirations and attempts started short of their timeout don't count (residual R2).                          | REL-GOV-07         |
 | T13 | A draft (other URL) succeeds as a probe and closes the published connection's breaker.                                                                        | Drafts never change breaker state; Check now probes with the published health request.                                                                                                                                                                                                            | REL-GOV-07         |
 | T14 | Errors or `limits-status` reveal hosts, paths, upstream header or body text, or other users' activity.                                                        | Static governor-owned messages (retries exhausted included); detailed errors only in `debug` logs and the editors' Test tab; `Retry-After` reduced to a number; status requires `datasources:read`, activity counts `datasources:write`, fail closed.                                             | REL-GOV-10         |
@@ -642,10 +638,11 @@ server admins, a hostile or broken upstream, a network attacker.
 **Residual risks.** R1: limits are per replica; N replicas allow N × the limit (documented, shown on the
 bundled dashboard). R2: a viewer who can make the upstream fail can pause interactive queries on that
 connection for a cool-down; alerts keep running. R3: an upstream that answers 200 with an error body is
-invisible to the breaker. R4: on pooled HTTP/2 connections Go may still re-send, up to six times, a stream the upstream provably
+invisible to the breaker. R4: on pooled HTTP/2 connections Go may still re-send, up to seven times, a stream the upstream provably
 never processed; these are charged to the buckets after the fact down to their floor, not admitted
 beforehand, and debits past the floor are dropped. HTTP/1 post-write replays need a
-send permit (§6.4). R6: a key idle beyond the marker ring's turnover may restart in a new entry's state (§6.1). R5: slots and queues are enforced from the first release, so a
+send permit (§6.4). R6: under table pressure, an org above its fair share may lose the unrecovered state of its own idle
+entries, which come back as new entries (§6.1). R5: slots and queues are enforced from the first release, so a
 connection that today runs more than 8 attempts at once (or queues more than 64) is limited on upgrade.
 
 ## 8. UX
@@ -702,7 +699,7 @@ protection" row, including alert-class refusals, which operators should alert on
   pass the host-policy dialer (trap) and, with RFC 0009, the binding check; interactive-only faults
   never stop an alert query; drafts don't count and don't close the breaker; deleting and recreating a
   connection doesn't restore a full bucket; two connections to one destination share its limit; interactive traffic that saturates destination and process capacity doesn't stop an alert query; connections starting at different origins and redirecting to one capped destination are refused past its limits; a
-  pipeline fan-out and a paginated query on one connection don't deadlock (`-race`). Revision 4: permits are held until a slow body is read (in-flight never exceeds the cap with slow bodies); an OAuth2 refresh at `concurrency: 1` and under saturation doesn't deadlock, and an alert joining an interactive refresh is promoted; interactive traffic across two connections and four interactive paginated queries don't keep an alert out; an interactive `Reserve` never leaves less than 25 % (capacity 6 and 100); `Reserve(1)` succeeds at 6 calls per minute; a connection set to 1 200 calls per minute with no manifest limit gets 1 200; an invalid env cap uses the floor; a partial-write reset isn't retried; a `POST` health request isn't retried; a mixed published and draft request leaves the breaker to the published ref; one connection's 429s and SQL auth failures don't pause another connection to the same destination; queue-induced deadline expirations don't trip a breaker; recreating connections never refills the destination retry budget; an abandoned open breaker is evicted after its cool-down and its tombstone restores the level; five orgs filling the table don't block a sixth below its fair share; an idle open breaker compacts to a tombstone that restores it; a stalled upstream (connections accepted, no response) opens the breaker; a late alert joiner of a shared token refresh gets the token after the initiator times out; retries-exhausted errors carry no host or body text; the lint catches `client.Get` and `http.PostForm` and allows the decorators.
+  pipeline fan-out and a paginated query on one connection don't deadlock (`-race`). Revision 4: permits are held until a slow body is read (in-flight never exceeds the cap with slow bodies); an OAuth2 refresh at `concurrency: 1` and under saturation doesn't deadlock, and an alert joining an interactive refresh is promoted; interactive traffic across two connections and four interactive paginated queries don't keep an alert out; an interactive `Reserve` never leaves less than 25 % (capacity 6 and 100); `Reserve(1)` succeeds at 6 calls per minute; a connection set to 1 200 calls per minute with no manifest limit gets 1 200; an invalid env cap uses the floor; a partial-write reset isn't retried; a `POST` health request isn't retried; a mixed published and draft request leaves the breaker to the published ref; one connection's 429s and SQL auth failures don't pause another connection to the same destination; queue-induced deadline expirations don't trip a breaker; recreating connections never refills the destination retry budget; a stalled upstream (connections accepted, no response) opens the breaker; a late alert joiner of a shared token refresh gets the token after the initiator times out; retries-exhausted errors carry no host or body text; the lint catches `client.Get` and `http.PostForm` and allows the decorators.
 - **SQL:** slots cap waiting on a pool of 10; statement errors don't open the breaker, dial errors do;
   statement not retried; integration tests behind the existing tags.
 - **Bypass lint test** (REL-GOV-12) with planted violations for HTTP and SQL.
@@ -775,15 +772,16 @@ stays within HTTP-NFR-05; gate evidence recorded.
 
 ## 15. Decisions on the open questions
 
-| #   | Question                                                        | Decision and reasons                                                                                                                                                           |
-| --- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Q1  | Retry `POST` by default?                                        | **No** (stricter). A duplicated write is worse than a failed panel; authors opt in per query, and the opt-in is reviewed and audited.                                          |
-| Q2  | Should draft runs bypass an open breaker?                       | **No.** Drafts are refused while it is open and never change its state; repair goes through Check now or Save & test with the published health request.                        |
-| Q3  | Breaker per connection, per destination, per path or per query? | **Per connection and per destination.** Per destination stops connection churn from bypassing it; per path is a later option.                                                  |
-| Q4  | May a datasource writer raise limits above the default?         | **Yes, up to the admin cap.** The cap is the server admin's statement of Grafana's capacity; destination limits stop many connections from multiplying it.                     |
-| Q5  | Where does state live, and when does it reset?                  | **Process-wide registry**, not the instance. The connection breaker resets on upstream-affecting settings changes (repair); buckets, retry budget and destination state don't. |
-| Q6  | Alert share size and signal?                                    | **25 %** of slots and tokens, at least one slot when concurrency ≥ 2, granted only on the gate-verified signal (§6.3); disabled if none is reliable.                           |
-| Q7  | Enforce the bucket on upgrade?                                  | **Observe for one release**, then enforce: a 600/min default would otherwise turn working high-volume connections into 429s without warning.                                   |
+| #   | Question                                                        | Decision and reasons                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| --- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1  | Retry `POST` by default?                                        | **No** (stricter). A duplicated write is worse than a failed panel; authors opt in per query, and the opt-in is reviewed and audited.                                                                                                                                                                                                                                                                                                   |
+| Q2  | Should draft runs bypass an open breaker?                       | **No.** Drafts are refused while it is open and never change its state; repair goes through Check now or Save & test with the published health request.                                                                                                                                                                                                                                                                                 |
+| Q3  | Breaker per connection, per destination, per path or per query? | **Per connection and per destination.** Per destination stops connection churn from bypassing it; per path is a later option.                                                                                                                                                                                                                                                                                                           |
+| Q4  | May a datasource writer raise limits above the default?         | **Yes, up to the admin cap.** The cap is the server admin's statement of Grafana's capacity; destination limits stop many connections from multiplying it.                                                                                                                                                                                                                                                                              |
+| Q5  | Where does state live, and when does it reset?                  | **Process-wide registry**, not the instance. The connection breaker resets on upstream-affecting settings changes (repair); buckets, retry budget and destination state don't.                                                                                                                                                                                                                                                          |
+| Q6  | Alert share size and signal?                                    | **25 %** of slots and tokens, at least one slot when concurrency ≥ 2, granted only on the gate-verified signal (§6.3); disabled if none is reliable.                                                                                                                                                                                                                                                                                    |
+| Q7  | Enforce the bucket on upgrade?                                  | **Observe for one release**, then enforce: a 600/min default would otherwise turn working high-volume connections into 429s without warning.                                                                                                                                                                                                                                                                                            |
+| Q8  | Keep evicted state losslessly, or accept a bounded loss?        | **Accept a bounded loss, confined to the org causing it** (revision 11). Five review rounds showed that bounded storage, lossless eviction and guaranteed admission can't all hold. Admission of orgs below their fair share and isolation between orgs are kept; the loss falls only on an over-share org's own idle entries, which come back as new entries, still under destination limits, process caps and zero retry tokens (R6). |
 
 ## 16. Review log
 
@@ -873,3 +871,7 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 82  | Copilot re-review of 83fe747, item 3                            | An 8-byte key hash can't enforce the per-org ring cap                                                                                                                                                                                                           | 16-byte markers carry the org ID; per-org counts; overwrite only from the org holding the most (§6.1) (revision 10)                                                                                                                                                                  |
 | 83  | Copilot re-review of 83fe747, note                              | Bucket recovery takes 85 s, not 75 s, with the reservation chunk                                                                                                                                                                                                | Corrected (§6.1) (revision 10)                                                                                                                                                                                                                                                       |
 | 84  | Codex (P2), §6.4                                                | The dialer-level write barrier blocks TLS handshakes and proxy `CONNECT`                                                                                                                                                                                        | The barrier starts unarmed and gates only the first write after each `GotConn`; HTTPS and `CONNECT` tests (§6.4) (revision 10)                                                                                                                                                       |
+| 85  | Copilot re-review of 7df778d, item 1 (security)                 | A full marker ring with every org below its fair share can't free space                                                                                                                                                                                         | Tombstones and markers removed; eviction only from the org holding the most above its fair share, so an org below its share is always admitted (§6.1) (revision 11)                                                                                                                  |
+| 86  | Copilot re-review of 7df778d, item 2 (security)                 | Marker decay can pause healthy connections of another org                                                                                                                                                                                                       | No markers; another org's state is never evicted; an over-share org's own idle entries come back as new entries (closed, never paused); accepted loss R6 (§6.1) (revision 11)                                                                                                        |
+| 87  | Copilot re-review of 7df778d, item 3                            | Go's HTTP/2 transport allows seven re-sends, not six                                                                                                                                                                                                            | R4 and §6.4 corrected; boundary test (revision 11)                                                                                                                                                                                                                                   |
+| 88  | Codex (P2), §6.3                                                | The deadline starts inside `Gov.Do`, after admission and token waits                                                                                                                                                                                            | One deadline per query created before `Gov.Admit` and token acquisition, passed into `Gov.Do`; tests (§6.3) (revision 11)                                                                                                                                                            |
