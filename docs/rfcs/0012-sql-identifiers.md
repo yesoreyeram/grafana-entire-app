@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 4)                                                                                                                                                                                                                                                                             |
+| Status         | Draft (revision 5)                                                                                                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                                     |
 | Area           | sql, manifest, security, ui                                                                                                                                                                                                                                                                    |
@@ -225,19 +225,25 @@ errors at run time) any part containing one, as a second layer.
 **Position rule** (revision 3; SQL-IDN-03). The compiler already lexes literals, quoted identifiers
 and comments; it gains a shallow clause tracker per parenthesis depth that records the last clause
 keyword (`SELECT`, `FROM`, `JOIN` in any form, `WHERE`, `ON`, `USING`, `GROUP BY`, `ORDER BY`,
-`HAVING`, `LIMIT`, `UNION`, `INTO`, `UPDATE`, `TABLE`) and the previous significant token. Then:
+`HAVING`, `LIMIT`, `UNION`, `INTO`, `UPDATE`, `TABLE`) and the previous significant token. It also keeps
+a **`FROM` region** flag per depth, separate from the last clause keyword (revision 5): set at `FROM`,
+kept through `JOIN`, `ON`, `USING` and commas, and cleared only by `WHERE`, `GROUP BY`, `HAVING`,
+`WINDOW`, `QUALIFY`, `ORDER BY`, `LIMIT`, `UNION`/`INTERSECT`/`EXCEPT` or the closing parenthesis of
+its depth. Then:
 
-- a **table** reference is accepted only when the previous significant token is `FROM`, `JOIN` or a `,`
-  whose clause is `FROM`, and the next significant token is not `(` or `.`;
-- a **column** reference is refused when its clause is `FROM`, `JOIN`, `USING`, `INTO`, `UPDATE` or
-  `TABLE`, when the next significant token is `(` or `.`, and when it is preceded by `.` unless the
+- a **table** reference is accepted only inside a `FROM` region when the previous significant token is
+  `FROM`, `JOIN` or `,`, and the next significant token is not `(` or `.`;
+- a **column** reference is refused anywhere inside a `FROM` region, join conditions included (a comma
+  after `ON …` starts a new table item, so `ON` can't be trusted as a column position; authors put
+  column predicates in `WHERE`), when its clause is `INTO`, `UPDATE` or `TABLE`, when the next significant token is `(` or `.`, and when it is preceded by `.` unless the
   token before that is a plain or quoted identifier the template itself wrote (an author's `t.${col}`);
 - anything else is refused with `identifier_position` naming the reference.
 
 The rule runs at publish (SQL-FR-11's compile step, built here for identifier references if SQL-FR-11
 hasn't landed) and again at every run, from the same code. Regression fixtures include
 `FROM ${col}`, `${col}(1)`, `${table}.x`, `x.${table}`, `JOIN ${col}`, a column in a `FROM` comma
-list, and a quoted function name (`"pg_read_file"(…)`).
+list, `FROM a JOIN b ON true, ${col} p`, `JOIN b ON a.x = ${col}`, and a quoted function name
+(`"pg_read_file"(…)`).
 
 `sqltemplate.Input.Lookup` keeps its signature; a new `Input.Identifier func(name string)
 (IdentValue, bool)` returns the canonical, validated parts for identifier params. In `reference()`:
@@ -321,7 +327,10 @@ only people who can run drafts (SEC-FR-09), can already run any template there.
   bound as a parameter, `LIMIT 5001` (`TOP 5001` on SQL Server; 5 000 tables per schema; 2 001 for 2 000 columns per table).
   Only eligible tables:
   - PostgreSQL: `information_schema.tables` with `table_type IN ('BASE TABLE', 'VIEW')` (excludes
-    foreign tables); columns from `information_schema.columns`.
+    foreign tables), **and no foreign descendant** (revision 5): a parent whose inheritance or
+    partition tree contains a foreign table at any depth (a recursive walk of `pg_inherits` for
+    relkind `f`) is ineligible, because a scan of the parent includes its descendants and would contact
+    the foreign server; columns from `information_schema.columns`.
   - MySQL and MariaDB: `INFORMATION_SCHEMA.TABLES` with `TABLE_TYPE = 'VIEW'` or a **local-engine
     allow-list** (`InnoDB`, `MyISAM`, `Aria`, `MEMORY`, `ROCKSDB`), so `FEDERATED`, `FEDERATEDX`,
     `SPIDER`, `CONNECT` and any engine added later are excluded (revision 3).
@@ -476,6 +485,8 @@ schemas or values as labels or log fields (OBS-NFR-01).
 - Revision 4: on SQL Server, `events.##shared` is refused at publish and run time and a real `##shared`
   table isn't reachable; on an accent-insensitive SQL Server database, `sýs.objects` is refused by the
   resolved-schema check; MariaDB `SPIDER` and `S3` tables are neither listed nor accepted.
+- Revision 5: a PostgreSQL parent table with a foreign-table partition (and one nested two levels down)
+  is neither listed nor accepted, and querying it reaches no foreign server.
 - Lexer tests: MySQL `"a\"${x}"` refused as a reference inside a string; ClickHouse backtick identifiers
   with backslashes.
 - Runtime tests: out-of-scope value refused with zero statements executed (counting `CatalogReader`
@@ -602,3 +613,5 @@ Decided in this draft, stricter option on security (the owner may revisit):
 | 29  | Codex (P1, [4998669253](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669253), security)      | Allow-scoped tables skip eligibility                                                                                                                                                                                                                                 | Already fixed in e1f4f25 (row 23): per-query eligibility check for both scopes                                                                                                                  |
 | 30  | Codex (P2, [4998669279](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669279), security)      | SQL Server `#`/`##` temporary tables ignore the schema qualifier                                                                                                                                                                                                     | Parts starting with `#` or `@` refused on SQL Server; real-database test that `events.##shared` can't escape (§6.2, §9)                                                                         |
 | 31  | Codex (P2, [4998669274](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998669274), security)      | Accent- or width-insensitive SQL Server collations make `sýs` resolve to `sys` past the case-folded deny list                                                                                                                                                        | `tableInfo` resolves the object through the database and checks the **resolved** schema and `is_ms_shipped`; accent-insensitive integration test (§6.4 step 5, §9)                              |
+| 32  | Codex (P1, [4998710717](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998710717), security)      | `FROM a JOIN b ON true, ${col} p` leaves the last clause at `ON`, so a column reference takes a table position                                                                                                                                                       | A `FROM` region flag kept through `JOIN`/`ON`/commas; column references refused anywhere in it; fixtures added (§6.3)                                                                           |
+| 33  | Codex (P1, [4998710728](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4998710728), security)      | A local PostgreSQL parent with a foreign partition or inheritance child still contacts the foreign server                                                                                                                                                            | Parents with a foreign descendant at any depth are ineligible in the snapshot and the per-query check; integration test (§6.5, §9)                                                              |
