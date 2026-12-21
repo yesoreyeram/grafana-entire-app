@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 11)                                                                                                                                                                                                                                       |
+| Status         | Draft (revision 12)                                                                                                                                                                                                                                       |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -150,8 +150,9 @@ both kind branches call, at the point where the request exists and before anythi
 
 ```go
 // in each branch, once the request is rendered:
-return d.cached(ctx, q, rec, cacheInputs{r, qt, qm, origin, rendered}, func() (backend.DataResponse, runInfo) {
-    // today's code from doJSON / sqlDB onwards: send, build frames,
+return d.cached(ctx, q, rec, cacheInputs{r, qt, qm, origin, rendered}, func(qm queryModel) (backend.DataResponse, runInfo) {
+    // today's code from doJSON / sqlDB onwards, reading the qm parameter (never the caller's
+    // captured model): send, build frames,
     // redact (frameRedactor().apply), set meta; plus the runInfo below
 })
 ```
@@ -279,8 +280,10 @@ A query is **eligible** only if all hold; otherwise it is a bypass with one reas
 2. Not a draft (`draft`). Not an inspect run by a registry editor (`inspect`): `inspect` is settable by
    any query (`datasource.go:166-169`), so for users who can't use drafts (`drafts.allowed` false) it is
    **not** a bypass; they get the normal (possibly cached) answer without the inspect details. Otherwise
-   it would be the viewer bypass control D4 rejects. Concretely, `cached` clears `qm.Inspect` before the
-   closure runs for every eligible request, so `responseSummary.inspect`
+   it would be the viewer bypass control D4 rejects. Concretely, `cached` passes the closure a **sanitised copy** of the query model with `Inspect` false
+   for every eligible request, and the closure reads only that parameter (a closure that captured the
+   caller's model would still see `Inspect: true`; the regression test below
+   enforce it), so `responseSummary.inspect`
    (`pkg/plugin/datasource.go:245-246`) never runs on a path that can store or share: inspect details
    never enter a cached or coalesced frame.
 3. No `FromAlert` header (`alert`). Today `queryDraftAccess` reads it and keeps only `allowed`
@@ -405,7 +408,7 @@ func Load(getenv func(string) string) Config // clamps to hard caps, reports wha
 
 // pkg/plugin
 type queryCacheObserver interface{ /* lookups, bypasses, stores, evictions */ } // not the registry's cacheObserver
-func (d *Datasource) cached(ctx context.Context, q backend.DataQuery, rec *queryRecord, in cacheInputs, run func() (backend.DataResponse, runInfo)) backend.DataResponse
+func (d *Datasource) cached(ctx context.Context, q backend.DataQuery, rec *queryRecord, in cacheInputs, run func(qm queryModel) (backend.DataResponse, runInfo)) backend.DataResponse
 
 type runInfo struct{ Share shareMode; LeaderLocal bool } // zero Share = leaderOnly
 func renderedKey(floor keyFloor, rendered any) Key // *http.Request or sqltemplate.Statement
@@ -528,7 +531,8 @@ path as today (validation, host policy at dial time, redaction, governor).
 - **Store** (`pkg/querycache`): per-connection, per-org and global eviction including "one org floods,
   another org's entry survives"; entry and count caps; `Sweep(now)` with an injected clock; a closed
   generation refusing a new miss and a late `Put` (barrier before registration and before store); flight-quota
-  and entry-count-quota exhaustion bypassing without eviction; delete and identical republish missing;
+  exhaustion bypassing without eviction; entry-count-quota exhaustion evicting only the over-quota
+  connection's or org's own LRU entries; delete and identical republish missing;
   a viewer's inspect request never storing inspect details; concurrent `Get`/`Put` under `-race`; Arrow round trip of every field type Entire
   emits, a zero-field frame (an empty success), and `custom` holding the request/response summaries
   (`pkg/plugin/exchange.go:210-217`) and notices.
@@ -673,3 +677,5 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 59  | Copilot re-review of 0c96ed9 ([comment](https://github.com/yesoreyeram/grafana-entire-app/pull/84#issuecomment-7908192516)) 2, MEDIUM security                    | A `Put` that checks `closed`, releases the lock and inserts later can land after the purge                                                                                                                                                                                                                            | `Put` holds the generation lock through the insertion; lock order generation → store; interleaving test (§6.5)                                                                                                                                                                                                                                                                   |
 | 60  | Copilot re-review 1, MEDIUM security                                                                                                                              | Non-editor `inspect` still works on bypass paths                                                                                                                                                                                                                                                                      | Not changed by this RFC: any query may set `inspect` today by design (`pkg/plugin/datasource.go:166-169`, OBS-FR-05, redacted), and a bypass returns that caller's own response exactly as today. The cache only has to keep inspect output out of stored and shared results, which §6.4 item 2 does. Restricting inspect itself is a separate decision; left open for the owner |
 | 61  | Codex ([#84 r4999459265](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999459265)), P2                                                   | The `Expires` branch ignored the response's age, so an aged, already-stale answer could be stored                                                                                                                                                                                                                     | `maxFresh` is the freshness lifetime minus the current age in every branch; stale answers aren't stored, with a test (§6.1, SCL-CACHE-07; revision 11)                                                                                                                                                                                                                           |
+| 62  | Copilot ([#84 r4999489695](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999489695)), P2 security                                        | Clearing `Inspect` on the copy in `cacheInputs` doesn't reach the closure, which reads the caller's captured model (`datasource.go:245`)                                                                                                                                                                              | The closure takes the sanitised `queryModel` as its parameter and reads only that (§6.1, §6.4 item 2, §6.7); regression: an inspect miss followed by a normal hit carries no inspect details                                                                                                                                                                                     |
+| 63  | Copilot ([#84 r4999489774](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999489774)), P2                                                 | Tests require entry-count exhaustion to bypass without eviction, contradicting §6.5                                                                                                                                                                                                                                   | Only flight-quota exhaustion bypasses; entry-count quotas evict the over-quota connection's or org's own entries (§10, SCL-CACHE-06)                                                                                                                                                                                                                                             |
