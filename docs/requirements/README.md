@@ -8,21 +8,22 @@ pull requests reference the IDs they implement.
 Grafana, on a governed backend runtime that gives them alerting, recorded queries, RBAC and
 auditing like any built-in datasource.
 
-| Area                        | Document                                   | Epic label           |
-| --------------------------- | ------------------------------------------ | -------------------- |
-| Manifest format             | [manifest.md](manifest.md)                 | `area/manifest`      |
-| Registry and storage        | [registry.md](registry.md)                 | `area/registry`      |
-| HTTP connector runtime      | [http-connector.md](http-connector.md)     | `area/http`          |
-| Authentication and secrets  | [auth-and-secrets.md](auth-and-secrets.md) | `area/auth`          |
-| SQL connector               | [sql-connector.md](sql-connector.md)       | `area/sql`           |
-| App UI and UX               | [ui-ux.md](ui-ux.md)                       | `area/ui`            |
-| Security                    | [security.md](security.md)                 | `area/security`      |
-| Observability               | [observability.md](observability.md)       | `area/observability` |
-| Auditability                | [auditability.md](auditability.md)         | `area/audit`         |
-| Reliability                 | [reliability.md](reliability.md)           | `area/reliability`   |
-| Scalability and performance | [scalability.md](scalability.md)           | `area/scalability`   |
-| Testability and quality     | [testability.md](testability.md)           | `area/testing`       |
-| Build, CI and release       | [ci-release.md](ci-release.md)             | `area/ci`            |
+| Area                         | Document                                   | Epic label           |
+| ---------------------------- | ------------------------------------------ | -------------------- |
+| Manifest format              | [manifest.md](manifest.md)                 | `area/manifest`      |
+| Registry and storage         | [registry.md](registry.md)                 | `area/registry`      |
+| HTTP connector runtime       | [http-connector.md](http-connector.md)     | `area/http`          |
+| Authentication and secrets   | [auth-and-secrets.md](auth-and-secrets.md) | `area/auth`          |
+| SQL connector                | [sql-connector.md](sql-connector.md)       | `area/sql`           |
+| App UI and UX                | [ui-ux.md](ui-ux.md)                       | `area/ui`            |
+| Security                     | [security.md](security.md)                 | `area/security`      |
+| Observability                | [observability.md](observability.md)       | `area/observability` |
+| Auditability                 | [auditability.md](auditability.md)         | `area/audit`         |
+| Publish approvals (RFC 0006) | [approvals.md](approvals.md)               | `area/audit`         |
+| Reliability                  | [reliability.md](reliability.md)           | `area/reliability`   |
+| Scalability and performance  | [scalability.md](scalability.md)           | `area/scalability`   |
+| Testability and quality      | [testability.md](testability.md)           | `area/testing`       |
+| Build, CI and release        | [ci-release.md](ci-release.md)             | `area/ci`            |
 
 ## Conventions
 
