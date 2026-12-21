@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                            |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Status         | Draft (revision 1)                                                                                                                                                                               |
+| Status         | Draft (revision 2, after architect review)                                                                                                                                                       |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                |
 | Created        | 2026-12-21                                                                                                                                                                                       |
 | Area           | registry, scalability, reliability, security                                                                                                                                                     |
@@ -55,6 +55,7 @@ manifest instead of the whole settings document on a cache miss.
 | **Namespace**          | The App Platform's tenant boundary; one per Grafana org (or stack). All objects of one registry live in its org's namespace.                     |
 | **`resourceVersion`**  | The opaque version the API server gives every object on every write. An update or delete that names it succeeds only if the object is unchanged. |
 | **CAS**                | Compare-and-swap: a write conditional on the version the writer read.                                                                            |
+| **Registry admin**     | A user holding every registry write action (RFC 0004's SEC-FR-18 class; today an org `Admin`).                                                   |
 | **Platform gate**      | Phase 0: the checks in §6.1 that must all pass, with evidence, before any App Platform code is written.                                          |
 
 ## 3. Motivation
@@ -120,7 +121,8 @@ the audit log showing overwritten ones, and RFC 0004 phase 4 shipping.
 
 1. **HA install, two editors.** Ana publishes `billing-api` on server A while Ben, on server B, saves a
    draft of `billing-api` that he loaded before her publish. Today Ben's save can write Ana's old state
-   back. After this RFC, Ben gets "This manifest changed since you opened it" and reloads.
+   back. After this RFC, Ben gets today's conflict message ("was changed by someone else after you
+   opened it. Nothing was saved.") and loads the latest version.
 2. **Two editors, two manifests.** Ana publishes `billing-api` and Ben deletes `old-api` at the same
    moment on different servers. Today one change can vanish; after this RFC both succeed, because they
    touch different objects.
@@ -136,335 +138,397 @@ the audit log showing overwritten ones, and RFC 0004 phase 4 shipping.
 
 ### 6.1 Platform gate (phase 0)
 
-The design depends on platform behaviour that this RFC can't assume. Phase 0 is a spike against Grafana
-13.2 (the minimum) and the latest release, with and without Grafana's unified storage, recorded in this
-RFC with commands, versions and outputs. **Every check must pass**; any failure stops the App Platform
-work and the RFC is revised or dismissed before phase 2.
+The design depends on platform behaviour that this RFC can't assume: the Grafana plugin documentation
+could not be read during drafting, so no platform fact below is taken as given. Phase 0 is a spike
+against Grafana 13.2 (the minimum) and the latest release, with and without Grafana's unified storage,
+recorded in this RFC with commands, versions and outputs. **Every check must pass**; any failure stops
+the App Platform work and the RFC is revised or dismissed before phase 2. There is no "accept the risk"
+outcome, and phase 2 starts only after a **security-architect sign-off row** in §15 confirms P4, P5,
+P6, P8 and P16.
 
-| #   | Check                                                                                                                                                                                                          | Why it matters                                     |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| P1  | An **app plugin** can declare its own kinds (schema, group, versions) and have **Grafana's own API server** serve them, with no external API server, operator or extra deployment.                             | Non-goal: no extra infrastructure.                 |
-| P2  | Update and delete with a `resourceVersion` precondition are refused (`409 Conflict`) when the object changed, on every supported storage mode, **across two Grafana replicas sharing one database**.           | G1 is the whole point.                             |
-| P3  | Create of an existing name is refused (`409 AlreadyExists`) across replicas.                                                                                                                                   | Create-must-not-exist (`Expected` nil) and §6.5.   |
-| P4  | Who can create, update and delete the kinds can be limited to **the app's managed service account**; org `Admin`, Grafana server admins and `plugins:write` holders get **no** write verb unless we grant one. | G4: otherwise validation and audit are bypassable. |
-| P5  | Who can **read** `ManifestDraft` can be limited the same way (no basic role reads it).                                                                                                                         | G5.                                                |
-| P6  | The namespace for an org is derivable in the backend from the plugin context, and objects in one namespace are invisible to a token of another org.                                                            | Tenant isolation.                                  |
-| P7  | The per-object size limit, list pagination and any per-namespace quota are documented or measured.                                                                                                             | G3, §6.7.                                          |
-| P8  | The app's managed service account (`plugin.json` `iam`) can be granted exactly the verbs on exactly these kinds, and the datasource's account read-only access to `Manifest` and `ManifestRevision`.           | Least privilege.                                   |
-| P9  | Kinds declared by the plugin survive plugin upgrade, downgrade and uninstall without deleting data, and the behaviour on uninstall is documented.                                                              | Data safety; §6.8 rollback.                        |
-| P10 | The platform's own audit or history for these objects does not copy draft content to a place readable by users who can't read drafts.                                                                          | G5.                                                |
+| #   | Check                                                                                                                                                                                                                                                                                                                                                                                                                                | Why it matters                                      |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| P1  | An **app plugin** can declare its own kinds (schema, group, versions) and have **Grafana's own API server** serve them, with no external API server, operator or extra deployment.                                                                                                                                                                                                                                                   | Non-goal: no extra infrastructure.                  |
+| P2  | Update and delete with a `resourceVersion` precondition are refused (`409 Conflict`) when the object changed, on every supported storage mode, **across two Grafana replicas sharing one database**.                                                                                                                                                                                                                                 | G1 is the whole point.                              |
+| P3  | Create of an existing name is refused (`409 AlreadyExists`) across replicas.                                                                                                                                                                                                                                                                                                                                                         | Create-must-not-exist; §6.8 claim.                  |
+| P4  | The verbs `create`, `update`, `patch`, `delete`, `deletecollection` and every subresource on the kinds can be limited to **the app's managed service account**. Evidence that **no other identity** gets them: org `Admin`, Grafana server admins, `plugins:write` holders, other plugins' service accounts, the datasource's account, provisioning and import pipelines, server-internal identities and Cloud access-policy tokens. | G4: otherwise validation and audit are bypassable.  |
+| P5  | `get`, `list`, `watch` and any search on `ManifestDraft` can be limited the same way (no basic role, no other service account).                                                                                                                                                                                                                                                                                                      | G5.                                                 |
+| P6  | The namespace for an org is derivable in the backend from the plugin context, and objects in one namespace are invisible to a token of another org.                                                                                                                                                                                                                                                                                  | Tenant isolation.                                   |
+| P7  | The per-object size limit, list pagination and any per-namespace quota are documented or measured.                                                                                                                                                                                                                                                                                                                                   | G3, §6.7.                                           |
+| P8  | The app's managed service account (`plugin.json` `iam`) can be granted exactly the verbs on exactly these kinds, and the datasource's account read-only access to `Manifest`, `ManifestRevision` and `RegistryState`.                                                                                                                                                                                                                | Least privilege.                                    |
+| P9  | Kinds declared by the plugin survive plugin upgrade, downgrade and uninstall without deleting data, and the behaviour on uninstall is documented.                                                                                                                                                                                                                                                                                    | Data safety; §6.8 rollback.                         |
+| P10 | The platform's own audit or history for these objects does not copy draft content to a place readable by users who can't read drafts.                                                                                                                                                                                                                                                                                                | G5.                                                 |
+| P11 | A `get` right after a write on another replica returns that write (linearizable read, not a lagging watch cache), or a read option that guarantees it exists.                                                                                                                                                                                                                                                                        | §6.5 checks and outcome re-reads.                   |
+| P12 | A write whose client timed out can't commit later than a known bound (measured).                                                                                                                                                                                                                                                                                                                                                     | §6.5 unknown outcomes, orphan sweep age.            |
+| P13 | Label selectors and `deletecollection` work; whether owner references are garbage-collected is recorded.                                                                                                                                                                                                                                                                                                                             | §6.5 delete and sweeper.                            |
+| P14 | The nested datasource keeps its own managed service account, distinct from the app's.                                                                                                                                                                                                                                                                                                                                                | T9.                                                 |
+| P15 | API rate limits per namespace or per client are documented or measured.                                                                                                                                                                                                                                                                                                                                                              | Sweeper, migration and list budgets.                |
+| P16 | Who may `get` and `list` `Manifest` and `ManifestRevision` can be set to **exactly today's audience** for published manifests: users who can open the app or query an Entire connection (REG-NFR-04).                                                                                                                                                                                                                                | Published read audience neither widens nor narrows. |
 
-If P4 fails but the platform can call the plugin backend for **validating admission** on every write,
-the stricter rule applies: admission must refuse every write whose user identity is not the app's
-service account. If neither is possible, the gate fails. There is no "accept the risk" outcome.
+If P4 or P5 fails but the platform can call the plugin backend for **validating admission** on every
+request, the stricter rule applies: admission refuses every request whose identity is not the app's
+service account, matched by its **immutable UID** (never its name or login), and **fails closed** when
+the plugin backend is unreachable. If neither is possible, the gate fails.
 
-The spike also records whether the platform offers a **watch**, server-side `fieldSelector`/label
-selectors and a dry-run write, which §6.6 and §9 would use if present.
+The spike is not a one-off: the authorization checks (P4, P5, P6, P16) become tests (RST-SEC-01…03)
+that run in the two-replica CI matrix (RST-NFR-01) on the minimum and latest Grafana, and the backend
+**refuses to activate** the App Platform store on a Grafana version outside the tested range
+(RST-SEC-05).
+
+The spike also records whether the platform offers a **watch** and a dry-run write, which §6.6 and §9
+would use if present.
 
 ### 6.2 `Store` interface (`pkg/registry`, REG-FR-10)
 
 Today `Service` holds a `SettingsStore` (whole-document `LoadSettings`/`SaveSettings`). It moves behind
-an **entry-scoped** interface whose contract is conditional writes:
+a `Store` interface whose **reads** are entry-scoped and whose **writes** are whole registry operations,
+each with its preconditions, so that every implementation decides its own steps (the settings store
+keeps publishing atomic, as today):
 
 ```go
 // Version is an opaque precondition: an App Platform resourceVersion, or
 // the settings store's per-entry etag. Empty means "must not exist".
 type Version string
 
-// Stored is an object with the version a later write must name.
-type Stored[T any] struct {
-	Value   T
-	Version Version
+// Expected is what a writer read: the published half and the draft half
+// (RFC 0005's combined etag). Every write checks both.
+type Expected struct{ Published, Draft Version }
+
+type Capabilities struct {
+	CrossReplicaCAS bool // false for the settings store, and on any error reading the store state
 }
 
 type Store interface {
-	// Published side.
-	GetManifest(ctx context.Context, name string) (*Stored[ManifestObject], error) // ErrNotFound
-	ListManifests(ctx context.Context, cont string, limit int) ([]Stored[ManifestObject], string, error)
-	PutManifest(ctx context.Context, m ManifestObject, expected Version) (Version, error) // ErrConflict
-	DeleteManifest(ctx context.Context, name string, expected Version) error            // ErrConflict
+	Capabilities(ctx context.Context) Capabilities
 
-	// Immutable revisions (history).
-	CreateRevision(ctx context.Context, r RevisionObject) error // ErrExists if a different body has the name
-	GetRevision(ctx context.Context, objectName string) (*RevisionObject, error)
-	DeleteRevision(ctx context.Context, objectName string) error
+	// Reads.
+	Get(ctx context.Context, name string) (*EntryView, error) // published half and versions; ErrNotFound
+	List(ctx context.Context, cont string, limit int) ([]EntryView, string, error)
+	Draft(ctx context.Context, name string) (*DraftView, error) // decrypted; app backend only
+	Revision(ctx context.Context, name string, revision int) (*Revision, error)
 
-	// Drafts: one per manifest.
-	GetDraft(ctx context.Context, name string) (*Stored[DraftObject], error)
-	PutDraft(ctx context.Context, d DraftObject, expected Version) (Version, error)
-	DeleteDraft(ctx context.Context, name string, expected Version) error
-
-	// Store-wide state (§6.5).
-	State(ctx context.Context) (*Stored[RegistryState], error)
+	// Writes. Each returns ErrConflict when any precondition fails, and
+	// ErrOutcomeUnknown when the commit's result can't be established (§6.5).
+	SaveDraft(ctx context.Context, name string, d Draft, exp Expected) (Expected, error)
+	DiscardDraft(ctx context.Context, name string, exp Expected) (Expected, error)
+	Publish(ctx context.Context, name string, p PublishRequest, exp Expected) (Expected, error)
+	Restore(ctx context.Context, name string, revision int, exp Expected) (Expected, error)
+	Delete(ctx context.Context, name string, exp Expected) error
 }
 ```
 
 - **Contract tests** (`pkg/registry/storetest`) run the same suite against every implementation and a
-  fake: conflict on stale version, not-found vs conflict, create-must-not-exist, list pagination,
-  idempotent revision create.
-- **Settings implementation** keeps today's behaviour exactly: it maps the interface onto
-  read-modify-write of `jsonData.registry` under the process mutex, with the entry `etag` as `Version`.
-  It is **honest about its limits**: it reports `Capabilities{CrossReplicaCAS: false}`, which RFC 0004
-  §6.7 reads to keep its full-set rule. Only the App Platform store reports `true`.
-- **RFC 0005 alignment.** RFC 0005 §6.2 proposes a snapshot interface (`Load`/`Save` of both halves).
-  That interface becomes the settings implementation's internal layer, not the public `Store`; RFC 0005
-  needs an amendment row saying so (§6.9). If RFC 0005 ships first, its `Snapshot` is wrapped, not
-  rewritten.
-- `Service` keeps its public methods (`SaveDraft`, `DiscardDraft`, `Publish`, `Delete`, `Load`), so
-  `pkg/app` and the UI don't change (REG-FR-10's acceptance criterion).
+  fake: conflict on either stale half, not-found vs conflict, create-must-not-exist, list pagination,
+  outcome-unknown handling with an injected transport fault.
+- **Settings implementation** keeps today's behaviour exactly: each write is one read-modify-write of
+  `jsonData.registry` under the process mutex, with the entry `etag` as both halves until RFC 0005 splits
+  them. It reports `CrossReplicaCAS: false`, which RFC 0004 §6.7 reads to keep its full-set rule.
+- **RFC 0005 alignment.** RFC 0005 §6.2's snapshot interface (`Load`/`Save` of both halves) becomes the
+  settings implementation's inner layer, not the public `Store`. If RFC 0005 ships first, its
+  `Snapshot` is wrapped, not rewritten. Amendment needed (§6.9).
+- **What changes outside `pkg/registry`.** `Service` keeps its methods, so the write routes in
+  `pkg/app/app.go` don't change their requests. Two things do change, in phase 2: the write response
+  returns **one entry** instead of the whole `Registry` (`pkg/app/app.go` returns `result.Registry`
+  today), and the browser stops reading the registry from `GET /api/plugins/…/settings`
+  (`src/shared/registry.ts`) in favour of app read routes (`GET manifests`, `GET manifests/{name}`),
+  which RFC 0005 also introduces. The UI's components don't change.
 
 ### 6.3 Data model (App Platform store)
 
 The API group is derived from the plugin ID as the platform requires (recorded in phase 0; written
-`<group>` below), version `v0alpha1` until the RFC's phase 4, then `v1`. Four kinds, all namespaced:
+`<group>` below), version `v0alpha1` until phase 4, then `v1`. The backlog and REG-FR-10 call the
+kind `DatasourceDefinition`; this RFC splits it into the kinds below and names the main one `Manifest`,
+the product's own word. REG-FR-10's text is updated in phase 1. All kinds are namespaced:
 
-| Kind               | Resource            | `metadata.name`                    | Mutable | Holds                                                                                                                                                                                                                                        |
-| ------------------ | ------------------- | ---------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Manifest`         | `manifests`         | object name of the manifest (§6.4) | yes     | `spec.name` (the registry name), `spec.current` (revision number, object name of its `ManifestRevision`, content, `publishedAt`, `publishedBy`, `summary`, RFC 0006 evidence), `spec.history` (object names, newest first, ≤ `HistoryLimit`) |
-| `ManifestRevision` | `manifestrevisions` | `<object>-r<N>-<digest8>`          | no      | One published revision: content, number, `publishedAt`, `publishedBy`, `summary`, `sha256` of the content. Labelled with the manifest's object name.                                                                                         |
-| `ManifestDraft`    | `manifestdrafts`    | object name of the manifest        | yes     | The draft, **encrypted** (§6.5a): `keyId`, `nonce`, `ciphertext`; plaintext only `baseRevision` and `updatedAt`. `updatedBy` and RFC 0006 contributors live inside the ciphertext.                                                           |
-| `RegistryState`    | `registrystates`    | `registry` (singleton)             | yes     | Migration phase, source digest, store schema version (§6.8).                                                                                                                                                                                 |
+| Kind               | Resource            | `metadata.name`                                           | Mutable | Holds                                                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ------------------- | --------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Manifest`         | `manifests`         | object name of the manifest (§6.4)                        | yes     | `spec.name`, `spec.incarnation` (random 128-bit ID given when the entry is first created), `spec.deleted` (tombstone), `spec.current` (revision number, its `ManifestRevision` name, content, `publishedAt`, `publishedBy`, `summary`), `spec.history` (revision object names, newest first, ≤ `HistoryLimit`), `spec.sealed` (§6.5a) |
+| `ManifestRevision` | `manifestrevisions` | `r-<incarnation>-<N>-<digest8>`                           | no      | One published revision: content, number, `publishedAt`, `publishedBy`, `summary`, `sha256` of the content, `spec.sealed`. Label `entire.manifest/incarnation=<incarnation>`.                                                                                                                                                          |
+| `ManifestDraft`    | `manifestdrafts`    | `d-<base32(HMAC-SHA256(nameKey, namespace ‖ name))[:40]>` | yes     | Plaintext: `updatedAt` only. Everything else, **including the registry name**, the incarnation, `baseRevision`, `baseDigest`, `updatedBy` and RFC 0006 contributors, is AES-256-GCM ciphertext (§6.5a).                                                                                                                               |
+| `RegistryState`    | `registrystates`    | `registry` (singleton)                                    | yes     | Store phase, migration run (§6.8), key-check values (§6.5a), RFC 0006's policy and witness (sealed), store schema version.                                                                                                                                                                                                            |
 
-- **Why the current content is also in `Manifest`.** The datasource resolves a query with **one** read
-  (`GetManifest`), as it does from the cache today; it never needs the revision object. The
-  `ManifestRevision` for the current revision exists too, so history and restore read one kind.
-- **Why history is separate objects.** An entry with 10 revisions no longer has to fit one object's
-  size limit, revisions are immutable (so they can't be edited after publish, which RFC 0006's evidence
-  relies on), and the history limit can later grow without touching the hot object.
+- **One read per query.** `Manifest` carries the current content, so the datasource resolves a query
+  with one `get`, as it does from its cache today. A `Manifest` with `spec.deleted` or without
+  `spec.current` is "not found" to the datasource.
+- **History as separate, immutable objects.** An entry with 10 revisions doesn't have to fit one
+  object, revisions can't be edited after publish (RFC 0006's evidence relies on that), and raising the
+  history limit later doesn't touch the hot object.
+- **Never-published names stay hidden.** No `Manifest` exists until the first publish, and a draft's
+  object name is a keyed hash, so users and service accounts that can read published manifests learn
+  nothing about drafts (RFC 0005 keeps never-published names confidential).
+- **Identities.** `publishedBy` keeps today's value and audience (it is in org-readable `jsonData`
+  today). RFC 0006's actor hashes and approval evidence go only into `spec.sealed`, never plaintext.
 - **`etag` stays opaque to the UI.** The browser keeps sending `etag` (REG-FR-07); with this store it is
-  the `Manifest`'s `resourceVersion`, and RFC 0005's `draftEtag` is the `ManifestDraft`'s. The UI
-  doesn't parse either.
-- **Status.** None of the kinds uses a status subresource; there is no controller.
+  the `Manifest`'s `resourceVersion` (or empty), and RFC 0005's `draftEtag` is the `ManifestDraft`'s.
+- **No status subresource, no controller.**
 
 ### 6.4 Names
 
 Kubernetes-style object names are DNS subdomains (lowercase alphanumerics, `-`, `.`, ≤ 253 characters).
 New manifest names already match `^[a-z0-9][a-z0-9-]*$`, ≤ 100 characters
-(`pkg/registry/service.go`, `newNamePattern`, `maxNameLength`), and are used unchanged. **Legacy
-names** stored by earlier builds may contain anything (RFC 0001 notes names with `/`), so:
+(`pkg/registry/service.go`, `newNamePattern`, `maxNameLength`), and are used unchanged for `Manifest`.
+**Legacy names** stored by earlier builds may contain anything (RFC 0001 notes names with `/`), so:
 
 - a name that is a valid object name maps to itself;
-- any other name maps to `x-<base32(sha256(name))[:40]>`, and `spec.name` keeps the real name; the
-  `x-` prefix can't collide with a valid new name because new names may not start with `x-` followed by
-  exactly 40 base32 characters (the new-name rule gains that exclusion, RST-FR-04);
-- lookups by registry name go through the same function, so callers never see object names;
-- a label `entire.manifest/object=<object name>` on revisions and drafts lets one list call find them.
+- any other name maps to `x-` followed by the first 40 characters of the **lowercase, unpadded RFC 4648
+  base32** encoding of `sha256(name)`; `spec.name` keeps the real name. New names may not match
+  `^x-[a-z2-7]{40}$` (RST-FR-04), so a new name can't take a legacy name's slot;
+- every read compares `spec.name` with the requested name and refuses a mismatch;
+- callers never see object names; lookups go through the mapping function;
+- labels carry only the incarnation (32 hex characters), never a name, so the 63-character label limit
+  and name confidentiality both hold.
 
 ### 6.5 Writes
 
 Every write is one `Service` method, run in the app backend after authorization (today
 `access.CanEditRegistry`, RFC 0004's actions once accepted), validated with `manifest.Parse`, attributed
-to the signed-in user and audited (`pkg/app/app.go`, `auditArgs`), exactly as today. Only the storage
-calls change. The **linearization point** of every write is a single conditional write to `Manifest`
-or `ManifestDraft`.
+to the signed-in user and audited (`pkg/app/app.go`, `auditArgs`), exactly as today. The **commit** of
+every write is a single conditional write to one object; everything before it is invisible, everything
+after it is clean-up that a later write or the sweeper finishes.
 
-| Operation          | Steps (App Platform store)                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Save draft         | `PutDraft(expected = draftEtag the writer read)`. On a manifest that doesn't exist yet, also `PutManifest(expected = "")` with no `current`, **first**, so the name is reserved; a second creator gets `conflict`.                                                                                                                                                              |
-| Discard draft      | `DeleteDraft(expected)`.                                                                                                                                                                                                                                                                                                                                                        |
-| Publish            | 1. `CreateRevision` for the new revision `N+1` (name includes the content digest, so two racing publishers create two different objects and neither fails). 2. `PutManifest(expected = etag the writer read)` pointing `current` at it and pushing the old current onto `history` — **the commit**. 3. `DeleteDraft(expected = draft version read in step 0)`. 4. Trim history. |
-| Restore a revision | Same as publish, with the restored revision's content.                                                                                                                                                                                                                                                                                                                          |
-| Delete             | `DeleteManifest(expected)` — **the commit**; then delete the draft and revisions by label. Connections are looked up first, as today (REG-FR-06).                                                                                                                                                                                                                               |
+| Operation          | Steps (App Platform store)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Save draft         | 1. Read `Manifest`; refuse with `conflict` unless its version equals `Expected.Published` (empty = must not exist; a tombstone counts as existing until cleaned). 2. **Commit:** `PutDraft` conditional on `Expected.Draft` (create-must-not-exist when empty). The draft records `baseRevision` and `baseDigest`. A publish landing between 1 and 2 leaves a draft based on an older revision, shown as stale (RST-FR-09), never published as is.                                                                                                                                                                                                                                     |
+| Discard draft      | **Commit:** delete `ManifestDraft` conditional on `Expected.Draft`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Publish            | 0. Read `ManifestDraft`; refuse with `conflict` unless its version equals `Expected.Draft` and its decrypted content digest equals the candidate the publisher reviewed. 1. `CreateRevision` `r-<incarnation>-<N+1>-<digest8>` (two racing publishers create two different objects). 2. **Commit:** `PutManifest` conditional on `Expected.Published`, pointing `current` at the new revision and pushing the old one onto `history`; RFC 0006's witness head is part of this same write (`spec.sealed`). 3. Delete the draft conditional on the version read in step 0; if it changed meanwhile, keep it (it is now stale) and audit "draft changed during publish". 4. Trim history. |
+| Restore a revision | Same as publish, with the restored revision's content and no draft step.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Delete             | Connections are looked up first, as today (REG-FR-06). **Commit:** `PutManifest` conditional on `Expected.Published` with `spec.deleted = true` (a tombstone; connections see "not found" from here). Then delete the draft and the revisions with this incarnation's label, then the `Manifest` object conditional on the tombstone's version. A create on a tombstoned name finishes this clean-up first.                                                                                                                                                                                                                                                                            |
 
-Failure handling, because there is no multi-object transaction:
+**Unknown outcomes.** When the commit times out or the connection drops, the service re-reads the
+object (P11). A publish is known to have landed if its revision name is in `current` **or** `history`;
+a delete if the object is tombstoned or gone with the same incarnation; a draft write if the draft's
+version moved and its decrypted digest matches. Otherwise the result is `503`
+`outcome_unknown` ("We couldn't confirm the change was saved. Reload to check before trying again."),
+audited with `outcome=unknown`, never retried by the server, so nothing lands twice.
 
-- **Before the commit fails** (conflict, timeout): nothing is visible. A `ManifestRevision` created in
-  step 1 and never referenced is an **orphan**; it is never shown (history lists only names that
-  `Manifest.spec` references) and is deleted by the next publish of that manifest when older than 1 h.
-- **Commit timed out, outcome unknown:** the service re-reads `Manifest`; if `current` names the
-  revision it created, the publish succeeded; otherwise it reports `conflict` (never a silent retry, so
-  a publish can't land twice).
-- **After the commit fails** (draft delete or trim): the publish **has** happened and is reported as
-  such. A leftover draft whose `baseRevision` is older than `current` is shown with the existing
-  "based on an older revision" state, never published automatically; leftover history is trimmed by the
-  next publish. Connections only ever read `Manifest`, so they see the old or the new revision, never a
-  mix.
-- Every step's outcome is logged with the request's trace ID (§9).
+**Sweeper.** An idempotent clean-up runs in the app backend every 10 minutes (jittered) on every
+replica, with conditional writes only: it finishes tombstones, deletes `ManifestRevision`s not
+referenced by their incarnation's `Manifest` and older than **10× the bound measured in P12**, deletes
+drafts whose incarnation has no `Manifest` and isn't a never-published draft (decrypted check), and
+re-encrypts drafts during key rotation. It logs counts, not names.
+
+**Draft–manifest binding.** The draft ciphertext's AAD includes the incarnation, so a draft left behind
+by a deleted manifest can't decrypt as a draft of a new manifest with the same name.
 
 #### 6.5a Draft confidentiality at rest
 
 RFC 0005 keeps drafts in `secureJsonData`, which Grafana encrypts at rest. App Platform objects are
-stored as plain JSON in Grafana's database, so moving drafts there would weaken that control. To keep
-it (G5, "nothing weakens an existing control"):
+stored as plain JSON in Grafana's database, so moving drafts there unencrypted would weaken that
+control. To keep it (G5):
 
-- The app backend generates a 256-bit **draft key** once, stored in the app's `secureJsonData`
-  (`registryDraftKeys`, a key ring `{active, keys{id: key}}`), readable only from
-  `DecryptedSecureJSONData` in the backend.
-- `ManifestDraft` stores AES-256-GCM ciphertext with a random 96-bit nonce; the **additional
-  authenticated data** is `namespace | object name | baseRevision | keyId`, so a ciphertext copied to
-  another manifest, org or base revision fails to decrypt and is reported as a corrupt draft (`500`
-  `draft_unreadable`, logged without content), never shown.
-- Rotation: a new active key; old keys stay until a background re-encrypt pass (one conditional
-  `PutDraft` per draft) finishes, recorded in `RegistryState`.
-- A lost key ring makes drafts unreadable, not published manifests. The UI offers "Discard unreadable
-  draft"; the audit log records it. Backups must include plugin settings (documented).
-- Published manifests are **not** encrypted: they are readable by every user who can query a
-  connection today (REG-NFR-04) and, by design, hold no secrets (secret values live in connections'
+- The app backend holds a **key ring** in the app's `secureJsonData` (`registryKeys`):
+  `{active, keys: {id: {draftKey, nameKey}}}`, 256-bit keys, **random key IDs** (they are visible in
+  `secureJsonFields`, so they never encode names), readable only from `DecryptedSecureJSONData` in the
+  backend.
+- `ManifestDraft` stores AES-256-GCM ciphertext with a random 96-bit nonce; the AAD is
+  `namespace ‖ object name ‖ incarnation ‖ keyId`. A ciphertext moved to another object, org or
+  incarnation fails to decrypt and is reported as `500` `draft_unreadable` (logged without content),
+  never shown. `spec.sealed` on `Manifest`, `ManifestRevision` and `RegistryState` uses the same
+  scheme.
+- `RegistryState` records a **key-check value** per key (HMAC of a fixed label). The ring is generated
+  **only** when the store is first activated. Afterwards, if the ring is missing or doesn't match the
+  check values (a whole-settings write, a restore, tampering), the backend **never regenerates it**: it
+  refuses draft writes with `503` `keyring_mismatch`, logs an error, audits it and shows registry
+  admins an `Alert`. Published manifests keep working.
+- Rotation adds a new active key; the sweeper re-encrypts every draft with one conditional write each;
+  old keys are dropped when `RegistryState` records the pass complete.
+- A lost key ring makes drafts unreadable, not published manifests. The UI offers **Discard unreadable
+  draft**; the audit log records it. Backups must include plugin settings (documented, RST-FR-08).
+- Published content is **not** encrypted: it is readable by every user who can query a connection
+  today (REG-NFR-04, P16) and, by design, holds no secrets (secret values live in connections'
   `secureJsonData`, MAN-FR-03).
 
 ### 6.6 Reads
 
-- **Datasource.** `grafanaRegistry.fetch` (`pkg/plugin/registry.go`) reads one `Manifest` object with
-  the datasource's service account instead of the whole settings document. The 30 s TTL, the 10 min
-  stale copy with 10 s retry back-off and single flight are unchanged (G7). The request is bounded by
-  the per-object limit (§6.7), not 8 MiB.
-- **Draft runs** (SEC-FR-09) read `ManifestDraft` through the app (RFC 0005 §6.3's route), because only
-  the app's account can read and decrypt it (P5, §6.5a).
-- **App UI.** The registry page lists manifests through an app route that pages `ListManifests`
-  (100 per page) and returns the same shape as today; drafts are added only for callers who may read
-  them (RFC 0005).
-- **Watch.** Not in this RFC. If phase 0 shows the platform offers one, a follow-up can replace the TTL
-  for faster propagation; REG-NFR-02 holds either way.
+- **Which store.** Readers decide from `RegistryState` **and** a marker, and fail closed (§6.8 table):
+  the datasource and the app both read `RegistryState` (the datasource's account gets `get` on
+  `registrystates`, P8). "Kind not served" (API discovery) is told apart from "object absent".
+- **Datasource.** `grafanaRegistry.fetch` (`pkg/plugin/registry.go`) reads one `Manifest` object instead
+  of the whole settings document. The 30 s TTL, the 10 min stale copy with 10 s retry back-off and
+  single flight are unchanged (G7). The response is bounded by the per-object limit (§6.7), not 8 MiB.
+- **Draft runs** (SEC-FR-09) read the draft through the app (RFC 0005 §6.3's route), because only the
+  app's account can read and decrypt it (P5, §6.5a).
+- **App UI.** The registry page lists manifests through app routes that page `List` (100 per page) and
+  return the same entry shape as today; drafts are added only for callers who may read them (RFC 0005).
+- **Watch.** Not in this RFC; REG-NFR-02 holds with the TTL.
 
 ### 6.7 Limits
 
-| Limit                  | Value                                                                                   | Enforced                                                          |
-| ---------------------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Manifest content       | 256 KiB (`manifest.MaxBytes`, unchanged)                                                | `manifest.Parse`, before any write                                |
-| `Manifest` object      | content + metadata ≤ 512 KiB, and ≤ half the platform's per-object limit measured in P7 | Service, before `PutManifest`; `413` `manifest_too_large`         |
-| `ManifestDraft` object | ciphertext of ≤ 256 KiB content                                                         | Service                                                           |
-| Manifests per org      | 1 000 (`maxManifests`, a constant; raised by a later change if needed)                  | Service on create; `409` `registry_full`, message names the limit |
-| History per manifest   | 10 (`HistoryLimit`, unchanged)                                                          | Trim after publish                                                |
-| List page              | 100                                                                                     | App route                                                         |
-
-The 1 000-manifest bound is a safety bound on list cost and storage growth per org, five times
-REG-NFR-01's 200; RST-NFR-02 measures that a 1 000-manifest registry lists within budget.
+| Limit                  | Value                                                                      | Enforced                                                                                                                                                                                                                                                              |
+| ---------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Manifest content       | 256 KiB (`manifest.MaxBytes`, unchanged)                                   | `manifest.Parse`, before any write                                                                                                                                                                                                                                    |
+| `Manifest` object      | ≤ 512 KiB, and ≤ half the platform's per-object limit measured in P7       | Service, before the commit; `413` `manifest_too_large`                                                                                                                                                                                                                |
+| `ManifestDraft` object | ciphertext of ≤ 256 KiB content                                            | Service                                                                                                                                                                                                                                                               |
+| Entries per org        | 1 000 published **or draft-only** entries (`maxEntries`), a **soft** bound | Service on create, from a count of `Manifest` and `ManifestDraft` objects cached for 30 s; `409` `registry_full`. Racing creates on several replicas can exceed it by at most the number of replicas, which is accepted: it is a cost bound, not a security boundary. |
+| History per manifest   | 10 (`HistoryLimit`, unchanged)                                             | Trim after publish; sweeper                                                                                                                                                                                                                                           |
+| List page              | 100                                                                        | App route                                                                                                                                                                                                                                                             |
 
 ### 6.8 Migration from the settings store
 
-The store in use is decided by `RegistryState` in the org's namespace, never by a setting a user can
-write:
+**Which store is in use** is decided by `RegistryState`, writable only by the app's account, plus a
+marker that old builds and readers that can't reach the state can see. Every case fails closed:
 
-| `RegistryState` | Readers use        | Writers                                                      |
-| --------------- | ------------------ | ------------------------------------------------------------ |
-| absent          | settings store     | settings store (today's behaviour)                           |
-| `migrating`     | settings store     | **refused**: `503` `registry_migrating`, "retry in a minute" |
-| `active`        | App Platform store | App Platform store; settings writes refused                  |
+| `RegistryState`                                                | `jsonData.registryStore` marker | Readers                                              | Writers                                                            |
+| -------------------------------------------------------------- | ------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------ |
+| kind not served, no marker                                     | absent                          | settings store (today)                               | settings store (today)                                             |
+| absent, no `Manifest`/`ManifestDraft` objects                  | absent                          | settings store                                       | settings store; each save re-reads the state, uncached, first      |
+| `migrating`                                                    | any                             | settings store                                       | **refused**: `503` `registry_migrating`                            |
+| `active`                                                       | any                             | App Platform store                                   | App Platform store; settings writes refused                        |
+| absent or unreadable, but the marker or any kind object exists | any                             | **fail closed**: cached copy up to 10 min, then fail | **refused**: `503` `registry_unavailable`; error log, audit, alert |
 
-Migration steps, run by the app backend as its service account:
+Migration of an **existing** registry starts **only** from the admin action (**Move registry
+storage**, §8), never automatically, because older builds don't read `RegistryState`: the admin
+confirms that every Grafana server runs this plugin version or later, and the backend also refuses to
+start while any replica reports an older build in its last 10 minutes of registry reads (as RFC 0006's
+`writers_outdated`). New installs with an empty registry start `active`.
 
-1. **Claim.** `Create RegistryState{phase: migrating, startedAt, sourceDigest: ""}` with
-   create-must-not-exist (P3). Exactly one replica wins; the others see `migrating` and wait.
+1. **Claim.** `Create RegistryState{phase: migrating, run: <random ID>, holder: <replica ID>,
+heartbeatAt}` with create-must-not-exist (P3). One replica wins. The holder renews `heartbeatAt`
+   every 10 s with a conditional update; if it stops for 60 s, another replica (re)started by the admin
+   action takes over with a conditional update and continues the same run.
 2. **Copy.** Read the settings document; for each entry create its `Manifest`, `ManifestRevision`s and
-   (encrypted) `ManifestDraft` with create-must-not-exist. An object that already exists with the
-   **same** content digest counts as done (resumable after a crash); with a different digest the
-   migration stops with `migration_diverged` and an error log naming the manifest, and stays
+   encrypted `ManifestDraft`, each annotated `entire.migration/run=<run>`. The run may update or delete
+   **its own** objects conditionally. Comparisons use digests of the **plaintext** content, so
+   re-encryption with a new nonce is still "the same". Entries no longer in settings are tombstoned.
+   RFC 0005's drafts envelope, if present, is decrypted and re-encrypted; RFC 0006's policy and witness
+   move into `RegistryState` and each `Manifest`'s `spec.sealed`. An object without this run's
+   annotation that differs stops the run with `migration_diverged`, naming the manifest; the state stays
    `migrating` (writes refused, queries unaffected) until an admin retries.
-3. **Settle.** Re-read the settings document after **twice the write timeout** (2 × 10 s). If its
-   registry digest differs from what was copied (a write accepted by a replica that checked state just
-   before step 1), go back to step 2 for the changed entries. Stop after three rounds with
-   `migration_unstable`.
-4. **Activate.** `Put RegistryState{phase: active, sourceDigest}` conditional on the version from step
-   1. From here, every reader and writer uses the App Platform store.
-5. **Detect late writes.** For 24 h after activation, the app backend compares the settings
-   registry's digest with `sourceDigest` at start-up and hourly. A mismatch means a write committed
-   after step 3 (for example by a replica paused mid-request). It is **not** applied automatically; the
-   backend logs an error and an audit line naming the manifests, and the Manifests page shows an
-   `Alert` to registry admins: "Changes saved during the storage move weren't carried over: `<names>`.
-   Review and re-apply them." with an action that loads each changed entry **as a draft** (never
-   published) for review.
-6. **Keep the old copy.** The settings registry is left in place, frozen, for one minor release as a
-   rollback source (§11), then removed by a later write that a registry admin confirms.
-
-Who starts it: phase 3 starts it automatically on the first registry write by a caller holding every
-registry write action (RFC 0004's SEC-FR-18 class), or from **Move registry storage** in the app's
-configuration page (§8). RFC 0005's drafts envelope, if present, is decrypted and re-encrypted into
-`ManifestDraft` in step 2.
+3. **Settle.** Re-read the settings document and repeat step 2 for every entry whose digest changed.
+   This narrows the window for a write accepted by a replica that checked the state just before step 1;
+   it is **not** a fence (a paused replica can still commit later, the lesson of RFC 0004's removed
+   timed barrier), which is why step 5 exists. Stop after three rounds with `migration_unstable`.
+4. **Activate.** Write the marker `jsonData.registryStore = {store: "appplatform", run}` and move the
+   copied registry to `jsonData.registryFrozen` in one settings save, so an older build sees an empty
+   registry (its connections fail closed) instead of a stale one; then `Put RegistryState{phase:
+active, sourceDigests: {object name: digest}}` conditional on the claim's version.
+5. **Detect late writes**, per entry, until phase 4 removes the frozen copy: at start-up and hourly the
+   app backend compares any `jsonData.registry` that reappears, and `registryFrozen`, with
+   `sourceDigests`. A mismatch is **never applied**: the backend logs an error and an audit line, and
+   registry admins see an `Alert` listing the manifests, each with **Review as draft**. The loaded draft
+   has **unknown provenance** (RFC 0006): it is never credited to the admin who clicks, the draft panel
+   shows "Author unknown" and a diff against the published revision, and RFC 0006's rule treats it as a
+   draft whose contributors are unknown.
+6. **Keep the frozen copy** for one minor release as a rollback source (§12, rollback). It is verified
+   against `sourceDigests` before any rollback or export; a copy that doesn't match is refused.
 
 ### 6.9 Effect on other RFCs
 
-| RFC                 | Today it waits on…               | After this RFC                                                                                                                                                                           |
-| ------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0004 (#69)          | §6.7 full-set rule, T13, phase 4 | `Capabilities.CrossReplicaCAS` is `true` once `RegistryState` is `active`; RFC 0004 phase 4 lifts the full-set rule **for that org only**, with its own two-backend test.                |
-| 0005 (#71)          | §6.2 snapshot store, phase 2     | Its `Snapshot` interface becomes the settings store's inner layer (§6.2); phase 2 maps drafts to `ManifestDraft` with §6.5a encryption, so its at-rest property holds. Amendment needed. |
-| 0006 (#72)          | T11 cross-replica window         | Contributors live in the draft ciphertext; evidence in the immutable `ManifestRevision`; T11 closes with the conditional `PutManifest`.                                                  |
-| 0001 (#61)          | §12 registry size                | Per-object limits (§6.7) replace the 4 MiB budget; composite manifests stay within `manifest.MaxBytes`.                                                                                  |
-| Ownership (backlog) | manifests as objects             | Unblocked; its RFC decides scopes.                                                                                                                                                       |
+| RFC                 | Today it waits on…               | After this RFC                                                                                                                                                                                                                                                                              |
+| ------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0004 (#69)          | §6.7 full-set rule, T13, phase 4 | `Capabilities.CrossReplicaCAS` is `true` only while `RegistryState` is readable and `active`; RFC 0004 phase 4 lifts the full-set rule **for that org only**, with its own two-backend test. Its SEC-FR-16 (datasource loses `plugins:write`) is a phase 2 entry condition here.            |
+| 0005 (#71)          | §6.2 snapshot store, phase 2     | **Amendment:** its `Snapshot` becomes the settings store's inner layer; every draft write checks both halves (as §6.5); drafts map to `ManifestDraft` with §6.5a encryption and hashed object names, so its confidentiality and at-rest properties hold.                                    |
+| 0006 (#72)          | T11 cross-replica window         | **Amendment:** the witness head moves into each `Manifest`'s `spec.sealed`, committed in the same conditional write as the publish, and the policy into `RegistryState`; contributors live in the draft ciphertext; evidence in the immutable `ManifestRevision`. Only then does T11 close. |
+| 0001 (#61)          | §12 registry size                | Per-object limits (§6.7) replace the 4 MiB budget; composite manifests stay within `manifest.MaxBytes`.                                                                                                                                                                                     |
+| Ownership (backlog) | manifests as objects             | Unblocked; its RFC decides scopes.                                                                                                                                                                                                                                                          |
 
 ## 7. Security considerations
 
 The store holds no credentials. Its assets are the **integrity** of published manifests (they decide
 which hosts and databases every connection calls, with that connection's credentials), the
-**confidentiality** of drafts (SEC-FR-09, RFC 0005), and the **integrity of the audit trail**.
+**confidentiality** of drafts, including the names of never-published manifests (SEC-FR-09, RFC 0005),
+and the **integrity of the audit trail**.
 
-| #   | Threat                                                                                                                                                                          | Mitigation                                                                                                                                                                                                                                                                                                                                                                                       | Requirement           |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- |
-| T1  | A user writes a `Manifest` directly through the platform API, skipping `manifest.Parse`, authorization, attribution and audit (REG-FR-08).                                      | P4: only the app's service account holds write verbs; if not expressible, admission refuses any other identity; otherwise the gate fails. A test with an org `Admin` token and a `plugins:write` holder asserts `403` on every verb.                                                                                                                                                             | RST-SEC-01            |
-| T2  | A user reads `ManifestDraft` directly (draft disclosure).                                                                                                                       | P5: no basic role reads it; content is ciphertext under a key only the backend holds (§6.5a), so even a misgranted read reveals only names and timestamps.                                                                                                                                                                                                                                       | RST-SEC-02            |
-| T3  | Cross-org access: a token of org 2 reads or writes org 1's registry.                                                                                                            | Namespace derived from the plugin context's org on the server, never from the request (P6); test with two orgs.                                                                                                                                                                                                                                                                                  | RST-SEC-03            |
-| T4  | Lost update across replicas undoes a publish or delete.                                                                                                                         | Every commit is a `resourceVersion`-conditional write (P2); unknown outcomes are re-read, never retried blindly (§6.5).                                                                                                                                                                                                                                                                          | RST-FR-02             |
-| T5  | Draft ciphertext moved to another manifest, org or base revision to confuse a reviewer.                                                                                         | AEAD with AAD binding namespace, object, base revision and key ID (§6.5a).                                                                                                                                                                                                                                                                                                                       | RST-SEC-02            |
-| T6  | Name collision: a crafted new name maps to a legacy name's hashed object.                                                                                                       | New names may not match the hashed form `x-` + 40 base32 characters (§6.4); `spec.name` is compared on every read and a mismatch is refused.                                                                                                                                                                                                                                                     | RST-FR-04             |
-| T7  | Writes during migration are lost or the state is flipped back to settings by someone who can write plugin settings.                                                             | State lives in `RegistryState`, writable only by the app's account; writes refused while `migrating`; settle re-read; late writes detected and surfaced, never auto-applied (§6.8).                                                                                                                                                                                                              | RST-FR-05, RST-FR-06  |
-| T8  | Resource exhaustion: a writer creates thousands of manifests, revisions or orphans.                                                                                             | 1 000 manifests per org, history trimmed to 10, orphans deleted after 1 h, per-object size checked before write (§6.7); writes need registry write actions.                                                                                                                                                                                                                                      | RST-NFR-02            |
-| T9  | Over-privileged service accounts.                                                                                                                                               | App account: verbs on its four kinds only; datasource account: `get` on `manifests` and `manifestrevisions` only; the app account keeps `plugins:write` on this app only, because the draft key ring lives in its `secureJsonData`; registry writes stop using it once `active`.                                                                                                                 | RST-SEC-04            |
-| T10 | Draft content leaks through the platform's own history, audit or logs.                                                                                                          | P10; drafts are ciphertext before they reach the platform; our logs carry names, versions and digests, never content (OBS-NFR-01).                                                                                                                                                                                                                                                               | RST-SEC-02            |
-| T11 | Loss of the draft key ring makes drafts unrecoverable.                                                                                                                          | Availability risk only (published manifests unaffected); documented backup requirement; explicit "discard unreadable draft" path; audited.                                                                                                                                                                                                                                                       | RST-FR-07             |
-| T12 | A downgrade to a build without this store reads the frozen settings copy and serves stale manifests.                                                                            | Documented: downgrade after activation needs an export/import; the frozen copy is kept one release only; the release notes say so (§11).                                                                                                                                                                                                                                                         | RST-FR-08             |
-| T13 | A user with `plugins:write` on the app replaces the draft key ring through the settings API (drafts become unreadable, or new drafts are encrypted under a key the user knows). | The key ring carries a key-check value (HMAC of a fixed label under each key) mirrored in `RegistryState`, writable only by the app account; a ring that doesn't match is refused, drafts are not written under it, and an error and audit line are raised. A known key alone reveals nothing without read access to `ManifestDraft` (T2). RFC 0004 removes `plugins:write` from registry roles. | RST-FR-07, RST-SEC-02 |
+| #   | Threat                                                                                                                                                                                         | Mitigation                                                                                                                                                                                                                                                      | Requirement           |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| T1  | A user or another identity writes a kind directly through the platform API, skipping `manifest.Parse`, authorization, attribution and audit (REG-FR-08).                                       | P4 with every verb and every non-user identity; else admission by immutable UID, failing closed; else the gate fails. Tests with each identity class assert `403` on every verb, in the CI matrix.                                                              | RST-SEC-01            |
+| T2  | A user reads drafts or learns never-published names.                                                                                                                                           | P5 (`get`, `list`, `watch`, search); draft object names are keyed hashes; names, identities and content are ciphertext (§6.5a); no `Manifest` before the first publish; logs use `unpublished:<draft object name>`. A misgranted read reveals only `updatedAt`. | RST-SEC-02            |
+| T3  | Cross-org access: a token of org 2 reads or writes org 1's registry.                                                                                                                           | Namespace derived from the plugin context's org on the server, never from the request (P6); two-org test.                                                                                                                                                       | RST-SEC-03            |
+| T4  | Lost update across replicas undoes a publish or delete.                                                                                                                                        | Every commit is one conditional write (P2); draft writes check both halves; unknown outcomes are reported, never retried (§6.5).                                                                                                                                | RST-FR-02             |
+| T5  | Draft ciphertext moved to another manifest, org or incarnation to confuse a reviewer.                                                                                                          | AEAD with AAD binding namespace, object, incarnation and key ID (§6.5a).                                                                                                                                                                                        | RST-FR-07             |
+| T6  | Name collision: a crafted new name maps to a legacy name's hashed object.                                                                                                                      | New names may not match `^x-[a-z2-7]{40}$`; `spec.name` compared on every read (§6.4).                                                                                                                                                                          | RST-FR-04             |
+| T7  | The store choice is flipped back to settings (by a `plugins:write` holder, a lost `RegistryState`, an uninstall or a downgrade), serving stale manifests and re-enabling unconditional writes. | State writable only by the app account; marker plus fail-closed table (§6.8); "kind not served" distinguished from "absent"; `CrossReplicaCAS` false on any read error.                                                                                         | RST-FR-11             |
+| T8  | Writes during migration are lost, or tampered settings content is laundered into the registry as a "late write".                                                                               | Admin-only start with version check; writes refused while `migrating`; settle; late writes detected per entry, never applied, loaded only as drafts of **unknown provenance** with a diff (§6.8).                                                               | RST-FR-05, RST-FR-06  |
+| T9  | Resource exhaustion: many entries, revisions or orphans.                                                                                                                                       | Soft 1 000-entry bound, history of 10, sweeper, per-object size checked before write (§6.7); writes need registry write actions.                                                                                                                                | RST-NFR-02, RST-FR-10 |
+| T10 | Over-privileged service accounts.                                                                                                                                                              | App account: verbs on its four kinds and `plugins:write` on this app only (key ring); datasource account: `get` on `manifests`, `manifestrevisions` and `registrystates` only, and **no** `plugins:write` (RFC 0004 SEC-FR-16, a phase 2 entry condition).      | RST-SEC-04            |
+| T11 | Draft content leaks through the platform's own history, audit or logs.                                                                                                                         | P10; drafts are ciphertext before they reach the platform; our logs carry object names, versions and digests, never content or never-published names (OBS-NFR-01).                                                                                              | RST-SEC-02            |
+| T12 | Loss or tampering of the key ring makes drafts unreadable or silently turns encryption off.                                                                                                    | Key-check values in `RegistryState`; a missing or mismatched ring refuses draft writes and alerts; never regenerated automatically; documented backup; audited discard of unreadable drafts.                                                                    | RST-FR-07             |
+| T13 | A user with `plugins:write` replaces the key ring with one they know.                                                                                                                          | Key-check mismatch → refusal (T12). A known key alone reveals nothing without read access to `ManifestDraft` (T2). RFC 0004 removes `plugins:write` from registry roles.                                                                                        | RST-FR-07, RST-SEC-02 |
+| T14 | A downgrade or rollback serves a stale or tampered frozen copy.                                                                                                                                | Activation empties `jsonData.registry` so old builds fail closed; the frozen copy is verified against `sourceDigests` before any rollback or export; kept one release only.                                                                                     | RST-FR-08, RST-FR-11  |
+| T15 | Publish commits a draft other than the one reviewed (RFC 0006's `summaryDigest`).                                                                                                              | Publish step 0 checks the draft's version and decrypted digest against what the publisher reviewed; a draft change during publish is kept as stale and audited.                                                                                                 | RST-FR-02             |
 
 No existing control is weakened: validation, authorization and audit stay in the app backend (T1),
-drafts stay encrypted at rest (T2, §6.5a), and the datasource's access narrows from reading the whole
-settings document to reading published manifests (T9).
+drafts and never-published names stay confidential and encrypted at rest (T2, §6.5a), and the
+datasource's access narrows from reading the whole settings document, with `plugins:write`, to reading
+published manifests (T10).
 
 ## 8. UX
 
-Most of this is invisible. Visible changes, all with `@grafana/ui` components:
+Most of this is invisible. Visible changes, all with `@grafana/ui` components (no deprecated `Select`;
+none is needed):
 
-- **Conflicts** use the existing message and **Reload** action (REG-FR-07); they now also happen across
-  servers.
-- **Configuration page** (app config, registry admins only): a **Registry storage** `Field` showing
-  "Plugin settings" or "Grafana resources", with a `Badge` for `migrating`. A **Move registry storage**
-  `Button` opens a `ConfirmModal` ("Manifests will move to Grafana resources. Editing is paused for up to
-  a minute; queries keep working. This can't be undone from the UI.") and shows progress with
-  `LoadingBar` and the per-step result.
-- **During migration**, write buttons on the Manifests page are disabled with a `Tooltip` "Registry
-  storage is moving; try again in a minute"; the API returns `503` `registry_migrating`.
-- **Late writes** (§6.8 step 5): an `Alert` (severity `warning`) on the Manifests page listing the
-  manifest names, each with **Load as draft**.
-- **Unreadable draft**: the draft panel shows an `Alert` (severity `error`) "This draft can't be
-  decrypted" with **Discard draft**.
-- **Full registry**: the create form shows "This org has 1 000 manifests, the most it can hold. Delete
-  unused manifests to add more."
+- **Conflicts** keep today's message and action (`src/shared/registry.ts`, `ManifestPage.tsx`):
+  `Manifest "<name>" was changed by someone else after you opened it. Nothing was saved.` with **Load
+  latest version**. They now also happen across servers.
+- **Unknown outcome:** a warning `Alert`, "We couldn't confirm the change was saved. Reload to check
+  before trying again.", with **Load latest version**.
+- **Stale draft** (new, RST-FR-09): a warning `Alert` on the draft panel, "This draft is based on
+  revision N; the published revision is now M.", with **Compare** (the existing diff view).
+- **Storage page** (new): the app has no configuration page today (`src/module.tsx` only calls
+  `setRootPage`). Phase 3 adds one with `AppPlugin.addConfigPage`, titled **Storage**, visible to
+  registry admins only. It shows a `Field` "Registry storage" with "Plugin settings" or "Grafana API
+  objects (recommended)" and a description of what changes for users ("Edits on different servers are
+  checked against each other; no size limit for the whole registry."). **Move registry storage** is a
+  `Button` that opens a `ConfirmModal`: "Manifests will move to Grafana API objects. Editing is paused
+  until the move finishes, usually under a minute; queries keep working. Every Grafana server must run
+  Entire vX or later. This can't be undone from the UI." Progress is a `Stack` of steps, each with an
+  `Icon` (spinner, check or error) and a label, inside an `aria-live="polite"` region.
+- **Migration failure:** an error `Alert` naming the step and the manifest (`migration_diverged`,
+  `migration_unstable`), with **Retry move**.
+- **During migration**, the Manifests page shows an info `Alert` (the existing read-only pattern),
+  "Registry storage is moving. Editing is paused; queries keep working.", and the write buttons are
+  disabled. Disabled buttons don't carry tooltips (they can't be focused).
+- **Late writes:** a warning `Alert` listing the manifest names, each with **Review as draft**; the
+  loaded draft shows "Author unknown" and the diff.
+- **Unreadable draft** or **key ring mismatch:** an error `Alert`; for an unreadable draft, **Discard
+  unreadable draft**.
+- **Full registry:** the create form shows "This org has 1 000 manifests and drafts, the most it can
+  hold. Delete unused ones to add more."
 
 Copy follows `.github/agents/ux-ui-architect.agent.md` (sentence case, plain words, say what happens
-next).
+next). New states get screenshots (`refresh-screenshots` skill).
 
 ## 9. Observability, testing and docs
 
 **Metrics** (app backend, registered like `pkg/plugin/metrics.go`):
 
 - `entire_registry_store_operations_total{store, op, result}` (`result` = `ok`, `conflict`,
-  `not_found`, `too_large`, `error`);
+  `not_found`, `too_large`, `outcome_unknown`, `error`);
 - `entire_registry_store_operation_duration_seconds{store, op}` histogram;
 - `entire_registry_store_conflicts_total{op}` (G1's signal);
-- `entire_registry_migration_state{phase}` gauge and `entire_registry_migration_late_writes`.
+- `entire_registry_migration_phase{phase}` gauge, `entire_registry_migration_late_writes_total`;
+- `entire_registry_sweeper_removed_total{kind}`, `entire_registry_keyring_mismatch_total`.
 
-No metric label carries a manifest name (cardinality and confidentiality).
+No metric label carries a manifest name.
 
-**Logs and audit.** Each store call logs at debug with op, object name, versions and duration; never
-content. Migration steps log at info; divergence, instability and late writes at error, and as audit
-lines (AUD-FR-04) with the actor and the manifest names. **Traces**: one span per store call under the
-request span (`pkg/plugin/tracing.go` conventions).
+**Logs and audit.** Each store call logs at debug with op, object name (hashed for drafts), versions and
+duration; never content. Migration steps log at info; divergence, instability, late writes, unknown
+outcomes and key-ring mismatches at error, and as audit lines (AUD-FR-04) with the actor. **Traces**:
+one span per store call under the request span (`pkg/plugin/tracing.go` conventions).
 
 **Tests.**
 
 - `storetest` contract suite (§6.2) against the fake, the settings store and the App Platform store.
-- **Two-backend test** in CI: two Grafana replicas on one database (docker compose), concurrent
-  publish/draft/delete on the same and different manifests; asserts no lost update, conflicts counted
-  (RST-NFR-01). This is the test RFC 0004 phase 4 and RFC 0006 T11 reference.
-- **Crash tests**: kill the app between every publish step and every migration step; assert the
-  invariants of §6.5 and §6.8 (no mixed revision visible, resumable migration, no auto-applied late
-  write).
-- **Authorization tests**: T1, T2, T3 with real tokens on a real Grafana.
-- **Name mapping** fuzz test (round trip, no collision between valid new names and hashed names).
-- **Crypto** tests: AAD binding, key rotation, unreadable draft path.
-- E2E (Playwright, `run-e2e` skill): migration from a seeded settings registry; conflict across two
-  servers; late-write alert.
+- **Two-backend test** in CI (RST-FR-02, RST-NFR-01): two Grafana replicas on one database (docker
+  compose profile), concurrent publish, draft and delete on the same and different manifests; asserts no
+  lost update and counts conflicts. RFC 0004 phase 4 and RFC 0006 T11 reference it.
+- **Fault injection:** timeouts after the commit (unknown outcome), stale reads, a crash between every
+  publish, delete and migration step; asserts §6.5 and §6.8 invariants (no mixed revision visible, no
+  double publish, resumable migration, no auto-applied late write).
+- **Rolling upgrade:** an old build writing settings during a migration; asserts the version check
+  refuses to start, and that a forced late write is detected.
+- **Recreate after partial delete:** the old draft doesn't decrypt under the new incarnation.
+- **Authorization** (RST-SEC-01…03, 05): every identity class and verb, two orgs, on minimum and latest
+  Grafana.
+- **Fuzz:** name mapping round trip, no collision, label lengths.
+- **Crypto:** AAD binding, rotation, missing and mismatched key ring.
+- **E2E** (Playwright, `run-e2e` skill): migration from a seeded settings registry, conflict across two
+  servers, late-write review, stale-draft alert.
 
-**Docs.** `docs/requirements/registry.md` current design; README "Storage and high availability";
-upgrade notes (migration, rollback, backup of plugin settings for the key ring); `docs/development.md`
-for the two-replica compose profile.
+**Docs.** `docs/requirements/registry.md` current design and REG-FR-10's wording; README "Storage and
+high availability"; upgrade notes in the README's upgrade section and `CHANGELOG.md` (migration,
+version requirement for every server, rollback, backing up plugin settings for the key ring);
+`docs/development.md` for the two-replica compose profile; screenshots of the new states.
 
 ## 10. Alternatives
 
@@ -476,15 +540,15 @@ for the two-replica compose profile.
 3. **One App Platform object holding the whole registry.** CAS, but the size ceiling stays, every write
    contends with every other, and per-manifest permissions stay impossible. Rejected.
 4. **A plugin-managed database** (SQLite on disk, or a connection to Grafana's database). Not shared
-   between replicas (SQLite) or reaches into Grafana's schema without a contract (shared DB). Rejected
-   on reliability and security.
-5. **Borrow another Grafana resource with versions** (dashboards' `version`, library panels). Has a
-   precondition, but stores manifests as something they aren't, visible and editable through other
-   UIs and permissions. Rejected.
-6. **Lease/lock in plugin settings.** Without a conditional write, a lease can't be taken safely
+   between replicas (SQLite) or reaches into Grafana's schema without a contract. Rejected.
+5. **Borrow another Grafana resource with versions** (dashboards' `version`, library panels). Stores
+   manifests as something they aren't, visible and editable through other UIs and permissions. Rejected.
+6. **Lease or lock in plugin settings.** Without a conditional write, a lease can't be taken safely
    either. Rejected.
-7. **Unencrypted drafts in `ManifestDraft`** relying only on RBAC. Simpler, but weakens RFC 0005's
-   at-rest property. Rejected (stricter option).
+7. **Unencrypted drafts in `ManifestDraft`** relying only on RBAC. Weakens RFC 0005's at-rest property
+   and exposes never-published names. Rejected (stricter option).
+8. **Reserve the name with a stub `Manifest` on first draft.** Simpler uniqueness, but discloses
+   never-published names to every published-manifest reader. Rejected (review log row 2).
 
 ## 11. Pros and cons
 
@@ -492,46 +556,77 @@ for the two-replica compose profile.
 queries; unblocks RFC 0004 phase 4, RFC 0005 phase 2, RFC 0006 T11 and per-manifest ownership; history
 becomes immutable; the `Store` interface is worth having even if the gate fails.
 
-**Cons:** depends on platform features that must be verified first; multi-object publish needs careful
-failure handling; a new key ring to back up; a one-way migration whose rollback is export/import; more
-API calls per publish (four instead of two).
+**Cons:** depends on platform features that must be verified first; a multi-object publish needs a
+sweeper and careful failure handling; a key ring to back up; a one-way migration whose rollback is
+export/import; about six API calls per publish (reads, revision create, commit, draft delete, trim)
+instead of two.
 
 ## 12. Rollout
 
-| Phase | Scope                                                                                                                                                        | Flag / gate                                                                   |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| 0     | Platform spike: P1–P10 with evidence, recorded in this RFC. **Gate.**                                                                                        | Gate fails → revise or dismiss                                                |
-| 1     | `Store` interface and settings implementation; `storetest`; `Service` uses it. No behaviour change. (Worth shipping even if phase 0 fails.)                  | None                                                                          |
-| 2     | App Platform store, kinds, draft encryption, service-account permissions; two-backend and authorization tests; only used when `RegistryState` is `active`.   | Behind `registryStore` = `appplatform` in the backend's config for tests only |
-| 3     | Migration (§6.8), UI (§8), metrics; new installs start `active`.                                                                                             | Automatic, with the admin action                                              |
-| 4     | RFC 0004 phase 4 / RFC 0005 phase 2 / RFC 0006 T11 switch on per org; settings registry writes removed from the code; kinds go `v1`; remove the frozen copy. | After one release with no migration errors                                    |
+| Phase    | Scope                                                                                                                                                                                                                                                      | Entry condition / gate                                                                             |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 0        | Platform spike: P1–P16 with evidence, recorded in this RFC. **Gate.**                                                                                                                                                                                      | Gate fails → revise or dismiss                                                                     |
+| 1        | `Store` interface and settings implementation; `storetest`; `Service` uses it; REG-FR-10 wording. No behaviour change. (Worth shipping even if phase 0 fails.)                                                                                             | None                                                                                               |
+| 2        | App Platform store, kinds, sweeper, encryption, service-account permissions, app read routes and one-entry write responses; two-backend, fault-injection and authorization tests; used only when `RegistryState` is `active` (tests activate it directly). | Phase 0 passed; security sign-off in §15; datasource has lost `plugins:write` (RFC 0004 SEC-FR-16) |
+| 3        | Migration (§6.8), Storage page and alerts (§8), metrics; new installs start `active`.                                                                                                                                                                      | Phase 2 green on minimum and latest Grafana                                                        |
+| 4        | RFC 0004 phase 4, RFC 0005 phase 2 and RFC 0006 T11 switch on per org; settings registry write code removed; frozen copy removed; kinds go `v1`.                                                                                                           | One release with no migration errors reported                                                      |
+| Rollback | Before phase 4: restore from the frozen copy after verifying it against `sourceDigests` (changes made after activation are exported first and re-imported as drafts). After phase 4: export/import only.                                                   | Documented in the upgrade notes                                                                    |
 
-**Definition of done:** P1–P10 recorded; every `RST-*` requirement `Done` with tests; the two-backend
-test green in CI on the minimum and latest Grafana; migration crash tests green; docs and upgrade notes
-published; no open security finding.
+**Definition of done:** P1–P16 recorded and signed off; every `RST-*` requirement `Done` with tests; the
+two-backend test green in CI on the minimum and latest Grafana; fault-injection and rolling-upgrade
+tests green; docs and upgrade notes published; no open security finding.
 
 ## 13. Dependencies
 
 - Grafana platform support (phase 0). The plugin's `grafanaDependency` (`>=13.2.0`) may need raising if
   P1 needs a newer release; that is a decision for the owner, recorded here.
-- RFC 0004 for the action names writers are authorized with (until then, `access.CanEditRegistry`).
-- RFC 0005 for the draft read route; this RFC works with or without it (it migrates the settings draft
-  or RFC 0005's envelope).
+- RFC 0004 for the action names writers are authorized with (until then, `access.CanEditRegistry`), and
+  its SEC-FR-16 before phase 2.
+- RFC 0005 for the draft read route and app read routes; this RFC works with or without it (it migrates
+  the settings draft or RFC 0005's envelope).
+- RFC 0006 amendment for the witness location (§6.9) before its T11 can close.
 
 ## 14. Open questions and decisions
 
-1. **Encrypt drafts in the App Platform store?** Decided: yes (§6.5a, alternative 7), the stricter
-   option.
+1. **Encrypt drafts in the App Platform store?** Decided: yes, names included (§6.5a, alternatives 7 and
+   8), the stricter option.
 2. **Who may write the kinds directly?** Decided: only the app's service account; failing that,
-   admission; failing both, the gate fails (§6.1).
-3. **Auto-apply late writes after migration?** Decided: no; surface them and load as drafts (§6.8),
-   because an automatic apply would publish something nobody reviewed.
+   admission by immutable UID that fails closed; failing both, the gate fails (§6.1).
+3. **Auto-apply late writes after migration?** Decided: no; surface them and load as drafts of unknown
+   provenance (§6.8), because an automatic apply would publish something nobody reviewed, and the
+   settings document is writable by more people than the registry.
 4. **Multi-org.** Open, out of scope: objects are namespaced, but the managed service account is
-   single-org. Tracked in the backlog if phase 0 shows a way.
+   single-org.
 5. **Raise `grafanaDependency`?** Open until phase 0.
 6. **History limit.** Kept at 10; separate objects make raising it cheap later.
+7. **Start migration automatically?** Decided: no for existing registries (admin action with version
+   check), yes for new installs (§6.8), because old builds don't read `RegistryState`.
+8. **Store choice when the state can't be read?** Decided: fail closed (§6.8), never fall back to the
+   settings copy once a marker or any object exists.
 
 ## 15. Review log
 
-| #   | Reviewer | Finding | Resolution |
-| --- | -------- | ------- | ---------- |
+| #   | Reviewer                       | Finding                                                                                                                        | Resolution                                                                                                                                                      |
+| --- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | security-architect (high)      | Store choice fails open when `RegistryState` can't be read; the datasource can't read it at all.                               | Marker plus fail-closed table (§6.8); "kind not served" vs "absent"; datasource `get` on `registrystates` (P8, T7, RST-FR-11).                                  |
+| 2   | security-architect (high)      | Stub `Manifest` reservation, draft object names, labels and logs leak never-published names; RFC 0006 identities in plaintext. | No stub; hashed draft object names; names inside ciphertext; incarnation labels; `spec.sealed` for RFC 0006 data; P16 read audience; T2 rewritten (§6.3–§6.5a). |
+| 3   | security-architect (high)      | RFC 0006 witness stays in unconditionally saved settings, so T11 doesn't close.                                                | Witness head committed inside the `Manifest` write, policy in `RegistryState`; migrated in §6.8 step 2; RFC 0006 amendment (§6.9).                              |
+| 4   | security-architect (high)      | Late writes can launder `plugins:write` content into drafts; frozen copy unprotected.                                          | Unknown provenance, "Author unknown", diff; detection until phase 4; frozen copy verified against `sourceDigests` (§6.8 steps 5–6, T8, T14).                    |
+| 5   | security-architect (medium)    | Gate gaps: verbs, non-user identities, admission identity, one-off spike, no sign-off.                                         | P4/P5 expanded; admission by immutable UID, fail closed; CI matrix and activation range (RST-SEC-05); sign-off row before phase 2 (§6.1).                       |
+| 6   | security-architect (medium)    | Datasource keeps `plugins:write` and could replace the key ring or frozen copy.                                                | Its removal (RFC 0004 SEC-FR-16) is a phase 2 entry condition; T10, RST-SEC-04.                                                                                 |
+| 7   | security-architect (medium)    | A lost key ring could be silently regenerated, turning encryption off; key IDs could leak names.                               | Key-check values; never regenerated after activation; refuse and alert; random key IDs (§6.5a, T12).                                                            |
+| 8   | security-architect (medium)    | Publish not tied to the reviewed draft.                                                                                        | Publish step 0 checks draft version and digest; draft change during publish audited (§6.5, T15).                                                                |
+| 9   | security-architect (low)       | Base32 alphabet unspecified; entry bound ignores draft-only entries.                                                           | Lowercase unpadded RFC 4648 base32 (§6.4); `maxEntries` counts drafts (§6.7).                                                                                   |
+| 10  | system-design-architect (high) | Draft save conditional only on the draft half: use case 1 gives no conflict.                                                   | Draft writes check both halves; remaining window ends in a stale draft (§6.5, RST-FR-09); RFC 0005 amendment.                                                   |
+| 11  | system-design-architect (high) | Unknown-outcome handling reports `conflict` wrongly.                                                                           | Look in `current` or `history`; else `503` `outcome_unknown`, audited; sweeper age tied to P12 (§6.5).                                                          |
+| 12  | system-design-architect (high) | Delete leftovers: old drafts decrypt under a recreated name; orphan clean-up only on next publish.                             | Incarnation in AAD and labels; tombstone delete; periodic sweeper (§6.5, RST-FR-10).                                                                            |
+| 13  | system-design-architect (high) | Rolling upgrade: old builds ignore `RegistryState`; settle step is a timed barrier.                                            | Admin-only start with version check; uncached state re-read before settings saves; settle stated as narrowing, not a fence; detection until phase 4 (§6.8).     |
+| 14  | system-design-architect (high) | Migration steps contradict; deletions unhandled; nonce breaks digest comparison; crashed claimer blocks forever.               | Run annotation; own-object updates; plaintext digests; tombstones for removed entries; holder heartbeat and takeover (§6.8).                                    |
+| 15  | system-design-architect (high) | Readers can't tell which store to use; `404` ambiguity.                                                                        | Same as row 1 (§6.6, §6.8).                                                                                                                                     |
+| 16  | system-design-architect (med)  | Interface incomplete; settings store would lose atomic publish; "no UI change" false.                                          | Operation-level writes, `Capabilities`; settings store keeps one-step writes; app read routes and one-entry responses in phase 2 (§6.2).                        |
+| 17  | system-design-architect (med)  | Gate missing linearizable reads, late commits, selectors, separate datasource account, rate limits.                            | P11–P15 added (§6.1).                                                                                                                                           |
+| 18  | system-design-architect (med)  | Label length, base32 case, non-atomic entry bound, stub semantics.                                                             | Incarnation labels; base32 specified; soft bound stated; no stubs (§6.4, §6.7).                                                                                 |
+| 19  | system-design-architect (low)  | Missing tests; wrong rollback reference; metric name; call count.                                                              | Tests added (§9); rollback row in §12; `_total`; six calls (§11).                                                                                               |
+| 20  | ux-ui / docs (high)            | No app config page exists; "existing" stale-draft state doesn't exist; conflict copy wrong; no migration failure UI.           | New Storage page via `addConfigPage`; new stale-draft `Alert` (RST-FR-09); real strings quoted; failure `Alert` with **Retry move** (§8).                       |
+| 21  | ux-ui / docs (medium)          | Disabled buttons with tooltips; "up to a minute" promise; `LoadingBar` can't show steps; references; labels; kind name.        | Info `Alert`; "usually under a minute"; step `Stack` in `aria-live`; references fixed; one label; `DatasourceDefinition` rename stated (§6.3, §8).              |
+| 22  | ux-ui / docs (low)             | "Registry admin" undefined; size missing in RST-NFR-02; docs list incomplete; UI jargon.                                       | Glossary entry; 512 KiB stated; CHANGELOG, screenshots, upgrade notes location (§9); "Grafana API objects".                                                     |
