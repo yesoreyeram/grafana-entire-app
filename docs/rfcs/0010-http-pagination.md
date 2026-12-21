@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 13)                                                                                                                                                          |
+| Status         | Draft (revision 14)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -393,7 +393,8 @@ unchanged (check 5a), so the upstream continues the same request and can't widen
 
 **Redirects.** Every page of a paginated query uses a stricter `CheckRedirect`: a hop outside the API
 base (canonical origin **and** escaped path prefix, checks 3-4), that changes, adds, duplicates or
-removes a value of a base query key (check 5), or that fails check 6 is **refused**, same origin or not,
+removes a value of a base query key (check 5), that fails check 5a (page 1's rendered path or the declared `scope`, and every declared query value), or
+that fails check 6 is **refused**, same origin or not,
 and **whether or not the request carries credentials** (a paginated query never leaves the API base,
 so there is no credential-free exception to reason about). Every hop of a paginated query is checked the same way as a next link, so a tenant boundary in
 the base query (`?tenant=a`) can't be crossed by `302 Location: /api?tenant=b`. Without this, a valid next link answering `302 /tenant-b/export`
@@ -433,8 +434,8 @@ truncated" marker); per-page summaries of the other pages carry status, rows, by
 
 - **Retries (HTTP-NFR-04)** apply per page when built; a retried page counts once against `maxPages`
   and its bytes count against the budget. **Every outbound attempt** (each redirect hop and each
-  retry) is reserved against the per-connection pages-per-minute bucket and RFC 0001's `calls` budgets
-  before it is sent; `maxPages` keeps counting logical pages.
+  retry) is reserved against the per-request page budget, the per-connection pages-per-minute bucket and RFC
+  0001's `calls` budgets before it is sent (so a page with three redirect hops costs four units); `maxPages` keeps counting logical pages.
 - **RFC 0001 composite pipelines (#61):** each page is one call against the pipeline's `calls` budget
   and its per-connection calls-per-minute budget (CMP-FR-14); a step that paginates reports
   `budget=calls` before the page budget if that is smaller. This RFC adds no pipeline syntax. The
@@ -476,7 +477,8 @@ type pageResult struct {
 func (d *Datasource) fetchPages(ctx context.Context, m *manifest.Manifest, qt *manifest.QueryType, v vars, fromAlert, inspect bool) (pageResult, error)
 func nextLink(base, sent *url.URL, raw string, m *manifest.Manifest, secrets []string) (*url.URL, error)
 func canonicalOrigin(u *url.URL) string
-func pagedRedirectPolicy(base *url.URL, secrets func() []string) func(*http.Request, []*http.Request) error
+func pagedRedirectPolicy(base *url.URL, scope continuationScope, secrets func() []string) func(*http.Request, []*http.Request) error
+// continuationScope: page 1's rendered path or the rendered pagination.scope, and the declared query values page 1 sent
 func parseLinkNext(h http.Header) (string, bool) // RFC 8288, rel="next", first match
 ```
 
@@ -508,7 +510,7 @@ authors are registry editors (trusted to describe an API, not to exfiltrate cred
 | T11 | Secrets or bearer-like continuation tokens in per-page summaries, inspected bodies, logs, traces or transport errors.                                                                              | Connection secrets redacted in every percent-encoded spelling; cursors, next-link query values, the `Link` header and the `next` value masked structurally; page errors name host and page only (§6.5).                                                                 | HTTP-PAG-13, HTTP-PAG-18                           |
 | T15 | A small response expands into billions of frame cells (many inferred keys × many empty rows).                                                                                                      | At most 1 000 inferred fields and 5 000 000 cells per query, checked before allocation; mapping runs under the query deadline (§6.3).                                                                                                                                   | HTTP-PAG-17                                        |
 | T12 | An older build mis-reads the new block, or a rolling upgrade breaks a manifest by surprise.                                                                                                        | `additionalProperties: false`: older replicas reject the whole manifest (every query of it fails, by design); publishing with `pagination` needs the admin switch, turned on after every replica is upgraded (§6.1).                                                    | HTTP-PAG-01, HTTP-PAG-16                           |
-| T13 | A valid next link answers with a same-origin redirect to a sibling path prefix or another base-query tenant, and today's guard keeps the credentials.                                              | Paginated queries use `pagedRedirectPolicy`: any hop outside the API base (origin, escaped path prefix, base query values) is refused while credentials are attached (§6.5 Redirects).                                                                                  | HTTP-PAG-06                                        |
+| T13 | A valid next link or page answers with a same-origin redirect to a sibling path prefix, another tenant in the rendered path, or another base-query or declared-query tenant.                       | Every redirect hop of a paginated query is refused, with or without credentials, unless it passes checks 3-6 including 5a (rendered path or `scope`, declared query values) (§6.5 Redirects).                                                                           | HTTP-PAG-06, HTTP-PAG-20                           |
 | T14 | A malformed `next`, a silently capped `per_page`, a filtered or array-valued `frame.rows` ends the loop early and an alert evaluates a partial count.                                              | Non-scalar `next` is an error; offset advances by the raw item count; raw items count the elements of a single matched array; a short page never ends the loop (only an empty page or the declared totals do); disagreeing totals fail (§6.3).                          | HTTP-PAG-05, HTTP-PAG-11                           |
 
 No existing control is weakened: the redirect guard, host policy, method and header rules, response
@@ -573,7 +575,7 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
   draft path). Also: a valid link answering `302` to a sibling prefix (T13), `..;`, `..%3B`, `..%3b`, `%252e%252e`,
   `/v1%2Fx`, a changed base query value, a secret echoed as `%73…` or double-encoded, a redirect followed
   by a relative link (resolved against the final URL), tenant swapped in the rendered path and in a declared query value, a dropped declared query key, a
-  link under and outside a declared `scope`, 100 refs × 100 pages against the request budget, concurrent
+  link under and outside a declared `scope`, 100 refs × 100 pages against the request budget, budget exhaustion through redirect hops, concurrent
   requests against the semaphore, the token bucket on a fake clock, `$.items` array with exactly `size` and with
   fewer items than `size` (loop continues to the empty page), 10 000 inferred keys × 500 000 rows
   (refused before allocation), cursor masked in summary/trace/log (query and JSON body), a next link with a token in its path
@@ -726,3 +728,6 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 53  | Copilot r1 (4997900502, 534, 599, 622, 648, 697, 867)                                                           | Array count, capped pages, relative-link base, `%3b`, encoded secrets, redirect base query, phase-1 redirect policy                                                                                                                                   | Already fixed in revisions 4-7 (rows 24, 28-33, 35-36); review was of 528053f                                                                                                                                       |
 | 54  | Copilot r1 (4997900674)                                                                                         | A secret query value has no working continuation with `link`                                                                                                                                                                                          | Validators reject `link` with a secret connection field in `request.query`; credentials only via `setAuth`/API-key setter (§6.1); fixture                                                                           |
 | 55  | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4997901213))          | A non-2xx continuation page can echo its token in the error snippet                                                                                                                                                                                   | Continuation-aware redaction before truncation for pages after the first (§6.5 Error bodies); test with page 2 returning 400 that echoes its token (HTTP-PAG-18)                                                    |
+| 56  | Copilot r2 (comment 7904331958 #1)                                                                              | Redirect hops not bound to the continuation scope (check 5a)                                                                                                                                                                                          | Redirect rule and `pagedRedirectPolicy` now enforce check 5a on every hop, credential-independent; T13, HTTP-PAG-06/20                                                                                              |
+| 57  | Copilot r2 (#2)                                                                                                 | Budgets count pages, not outbound attempts                                                                                                                                                                                                            | Already reserved per attempt since revision 11 (row 47); now stated for the per-request budget too, with a test exhausting budgets through redirects                                                                |
+| 58  | Copilot r2 (#3)                                                                                                 | Totals with a nonzero start                                                                                                                                                                                                                           | Already relative to `start` since revision 11 (row 46), including `start >= total` (expected 0)                                                                                                                     |
