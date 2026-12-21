@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 19)                                                                                                                                                                                            |
+| Status         | Draft (revision 20)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -203,11 +203,11 @@ Whether that kind fits the manifest **actually run** is checked later, in the pr
 site, and a mismatch is refused there (`credential_kind_changed`), so a temporary kind change that is
 reverted needs no settings reload:
 
-| Envelope                                    | Keys                                                                                                                                                                   |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                  |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                    |
-| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy` and `setId`** (the amendments of §6.9) |
+| Envelope                                    | Keys                                                                                                                                                                                      |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`, `setId`                                                     |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                       |
+| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`) **plus `proxy`, `setId` and `templatesDigest`** (the amendments of §6.9) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
   fields such as a tenant are included. A base URL can't contain a secret (§6.2). **A base-URL query is
@@ -241,7 +241,9 @@ reverted needs no settings reload:
   secret of the set. The runtime recomputes it from the manifest actually run and refuses a mismatch
   (`request_changed`). This binds routing a publisher controls: replacing `X-Tenant-Key:
 ${config.tenantKey}` with a literal tenant removes the routing secret from the used set, but changes the
-  template, so the retained token is refused before any upstream call. Cost: any change to a request that
+  template, so the retained token is refused before any upstream call. The same holds for OAuth2: `oauth2Client`
+  carries `templatesDigest` too, checked before any access token (cached or fresh) is sent, with the same
+  routing-reference-to-literal test. Cost: any change to a request that
   uses a credential needs the credentials re-entered; `Compare` marks it breaking (§6.8). This settles
   §14 Q12 the strict way.
 - `sqlTarget`: the driver, the lower-case IDNA host and the port with the driver's default filled in
@@ -532,7 +534,8 @@ host and path changes for non-OAuth2 credentials (§6.9).
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
   digest of its auth block, other credentials bind their positions. Amendments RFC 0008 needs: classify
   host and path changes as breaking for every credential (§6.8); adopt the strict parser and write its
-  envelope in JCS (§6.1); bind `proxy` and `setId` for OAuth2 too; and answer §7 R1 and §14 Q5 by reference to this
+  envelope in JCS (§6.1); bind `proxy`, `setId` and `templatesDigest` for OAuth2 too, checked whenever an access token, cached or
+  fresh, is sent; and answer §7 R1 and §14 Q5 by reference to this
   RFC. They're recorded here for the next run to post on #74.
 - **RFC 0001 (#61).** Its per-service binding in `jsonData` protects against **registry editors**
   (who lack `datasources:write`). Envelopes protect against **datasource writers** too. Per-service keys
@@ -881,3 +884,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 69  | Copilot re-review of revision 17, item 1 (security)                                                                                                                                                                                                                                                              | A publisher can replace a routing secret with a literal, dropping it from the used set so the set check passes                                                                             | `templatesDigest` binds every request template that uses a credential; `request_changed`; `Compare` breaking; Q12 decided strict (§6.1, §6.8, §14)                                            |
 | 70  | Copilot re-review of revision 17, item 2 (security)                                                                                                                                                                                                                                                              | OAuth2 set membership end to end, including cached tokens                                                                                                                                  | `setId` in the OAuth2 key set (row 68); tokens carry their client envelope's `setId` into the used set (§6.1)                                                                                 |
 | 71  | Copilot re-review of revision 17, item 3                                                                                                                                                                                                                                                                         | Save & test preflight doesn't check set consistency                                                                                                                                        | All stored envelopes must share one `setId` in the preflight; tests without and with a health request (§6.4)                                                                                  |
+| 72  | Codex (P1, security)                                                                                                                                                                                                                                                                                             | OAuth2 key set lacks `templatesDigest`, so a publisher can still drop a routing secret and send the token                                                                                  | `templatesDigest` added to the OAuth2 key set and amendments; checked for cached and fresh tokens; test (§6.1, §6.9)                                                                          |
