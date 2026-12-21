@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 10)                                                                                                                                                                         |
+| Status         | Draft (revision 11)                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -147,9 +147,14 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   can't regress (rows 44, 59, 62).
 - **S4. Entry generation.** Each entry has an immutable generation (the resource UID); a deleted and
   recreated name is a new generation, and approval history is keyed by it (row 66). Deletion
-  tombstones and per-generation history are bounded by a global budget the store defines; when it is
-  reached, new creations are refused with a capacity error rather than reclaiming tombstones that
-  replay detection still needs (row 83).
+  tombstones and per-generation history are bounded by a global budget the store defines. Approval
+  history per live entry is a ring of its last N approved revisions (N ≥ 2, so the predecessor rollback
+  always works): an append to a live entry evicts its oldest **non-predecessor** entry and so never
+  grows the total. Only state that replay detection needs and that only grows — tombstones and new
+  generations — counts against the global budget. When it is reached, creating a manifest (or
+  recreating a deleted name) is refused with a capacity error; publishes, restores, draft writes and
+  deletes of existing entries keep working, and nothing replay detection needs is reclaimed (rows 83,
+  87).
 - **S6. Publication fenced against policy changes.** A publish, restore or delete commits only if the
   policy version it evaluated is still current: the store either commits the entry and checks the
   policy version in one transaction, or every policy change and every entry write go through one
@@ -219,10 +224,19 @@ the org-readable `jsonData` (row 68):
 - **Bounds.** At most 16 stored contributors; logins stored truncated to 64 characters (comparisons use
   `loginHash`/`emailHash` of the full values). Under `required` a 17th distinct actor is refused (`409`
   `too_many_contributors`); under `off` the save succeeds and the draft becomes sticky `"unknown"`.
-- **Identity hashes.** `loginHash` and `emailHash` are SHA-256 of the full NFC-normalised, lower-cased
-  value, keyed with a per-org secret held by the app backend (HMAC), so a reader of a draft can't confirm
-  guessed logins or emails offline. An **absent or empty** login or email is not recorded and never
-  compared (row 70).
+- **Identity hashes.** `loginHash` and `emailHash` are HMAC-SHA-256 of the full NFC-normalised,
+  lower-cased value under a per-org key, so a reader of a draft can't confirm guessed logins or emails
+  offline. An **absent or empty** login or email is not recorded and never compared (row 70).
+- **Key lifecycle** (row 85). The key is generated once per org by the app backend and stored as a
+  server-owned value on the CAS store (S2), or in the app's `secureJsonData` before then; it is never
+  returned or logged. Every stored hash carries its key ID (`k1`, `k2`, …). Rotation adds a new key and
+  **keeps** the old ones for comparison: the deny-only check computes the caller's hash under every key
+  ID present in the contributor records. If a record's key is missing (lost or deleted), that record
+  can't be compared, so under `required` the draft is treated as having `"unknown"` contributors
+  (fail closed) and the publish is refused with `contributors_unknown`; a `warn` log and the
+  `identity_key_missing` refusal reason make it visible. Losing a key therefore never makes a
+  re-created author eligible. A test rotates the key and checks old and new records, and deletes a key
+  and checks the refusal.
 
 ### 6.3 Content digest
 
@@ -255,7 +269,10 @@ The caller's permissions come from their own ID token; no third party's grants a
 - the predecessor was replaced at most 30 days ago, by the server-recorded replacement time (row 64);
 - the approval history holds that predecessor with the same generation and manifest hash, and its
   `automation` flag is `false` unless the caller is a user (a missing flag reads as `true`) (rows 47, 65);
-- the caller passes the publisher eligibility gate apart from the contributor checks.
+- the caller passes the publisher eligibility gate apart from the contributor checks;
+- the predecessor's server-owned evidence shows `policy: "required"` and `satisfied: true`: an
+  off-policy or pre-rule predecessor goes through a draft and another publisher, so an author can't
+  restore their own self-published content after the rule is enabled (row 86).
 
 The new current revision's evidence copies the predecessor's approver **from the server-owned approval
 history**, never from the document (row 72), and is audited as `restore-approved`.
@@ -288,8 +305,14 @@ Phase 1 adds, as a server-owned field once on the CAS store (until then as publi
 ```
 
 Logins only in the evidence the UI shows; actor and identity hashes live in the server-owned approval
-history. History revisions keep a compact block (~200 bytes); APR-NFR-01's budget test runs against the
-CAS store's own limits.
+history. History revisions keep a compact block: `{v, kind, policy, satisfied, approvedBy.login,
+contributorCount, automation, candidateHash}` without contributor logins, at most about 260 bytes with
+a 64-character approver login (the full block stays on the current revision and in the server-owned
+approval history). APR-NFR-01's budget test measures the **worst-case serialized size** — 64-character
+logins, 5 contributors on the current revision, full history, the approval history ring and
+tombstones — of the whole stored object, together with RFC 0005's draft data where they share a
+settings value, against the store's actual limit, and states the supported capacity from that
+measurement rather than from this estimate (row 88).
 
 ### 6.6 What the UI receives
 
@@ -463,3 +486,7 @@ backlog` item "App Platform registry store" (#70).
 | 82 | Copilot (4996506399, review of 58b5eb3) | Security: content matching several revisions with different authors; picking one could omit an author. | Inherit the union of all matches' publishers and contributors, and `"unknown"` if any match is incomplete (§6.2). |
 | 83 | Copilot (4996506414, review of 58b5eb3) | Unbounded deletion tombstones could exhaust capacity. | S4 adds a global budget with capacity refusal instead of reclaiming tombstones (§6.1). |
 | 84 | Copilot (4996506280, 4996506300, 4996506318, 4996506343, 4996506366, 4996506383, 4996506438, review of 58b5eb3) | Witness bootstrap, fencing, freshness, head advancement and regression, witness-hash inheritance and secure-value budget. | Superseded by revision 8's re-scope (row 80): no witness; the CAS store provides S1–S6 (fencing is S6, row 81). Inheritance already requires generation and manifest hash to match (row 66); evidence budget is measured against the CAS store (APR-NFR-01). |
+| 85 | Copilot (PR comment on 6c7140f, #1) | Security: HMAC key loss or rotation would let a re-created author slip past the deny-only check. | Key lifecycle defined: server-owned key, key IDs on every hash, rotation keeps old keys for comparison, a missing key makes affected records `"unknown"` (fail closed, `identity_key_missing`) (§6.2). |
+| 86 | Codex (4996516589) | Security: restore didn't require the predecessor to have been approved, so an author could restore their own off-policy publish. | Fifth restore condition: predecessor evidence must be `policy: "required"`, `satisfied: true`; test added (§6.4). |
+| 87 | Copilot (PR comment on 6c7140f, #3) | Capacity refusal didn't say which mutations stop when the budget is reached. | Per-entry history is a bounded ring that never grows the total; only creations and recreations count against the global budget and are refused at it; other mutations keep working (S4). |
+| 88 | Copilot (PR comment on 6c7140f, #2) | The ~200-byte history estimate didn't fit the schema. | Compact history drops contributor logins (≈260 bytes worst case); the budget test measures the worst-case serialized whole object, with RFC 0005 data, against the real limit (§6.5). |
