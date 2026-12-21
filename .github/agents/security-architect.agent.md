@@ -107,3 +107,9 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   closed), drafts, alert evaluations, errors or partial results. A client-settable flag (`inspect`) is
   never a cache bypass for ordinary viewers. Budgets nest per org and per connection, so one tenant can't
   evict another; coalesced followers share the leader's result instead of retrying in a burst.
+- **Recognise safe syntax positively; never enumerate dangerous ones** (RFC 0012 rows 34–89): when a
+  value is placed into a language the plugin only lexes (SQL), accept it only in an explicit allow-list
+  of neighbouring-token pairs and refuse everything else. Each review round of a deny-list found another
+  keyword (`IN`, `TABLE`, `NEXT VALUE FOR`, field notation, executable comments) that changed meaning.
+- **Verify a dependency's behaviour in its pinned source before accepting or rejecting a finding**
+  (`go mod download` and read it; RFC 0012 row 97/98 checked clickhouse-go 2.53 `bind.go`).

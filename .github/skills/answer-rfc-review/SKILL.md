@@ -22,3 +22,7 @@ fixes, and record the trend in the report (for example `15 → 2 → 12 → 8`).
 don't shrink and the new findings cluster in one part of the design, recommend narrowing that part or
 splitting it into a sub-RFC on the PR, and tell the owner; repeated non-convergence with no agreement is
 grounds for dismissal (docs/rfcs/README.md).
+
+**Line reviews of older commits.** Copilot's line review often targets a commit several revisions old.
+Before fixing, grep the review log for the finding; answer "already fixed in <commit> (row N)" when it is,
+and still log a row so the thread maps to a resolution.
