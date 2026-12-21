@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 11)                                                                                                                                                                                            |
+| Status         | Draft (revision 12)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -291,7 +291,10 @@ credential in the request's used set:
    else `api_address_changed` or `config_changed`. Equality, not a prefix: a base changed from `/api` to
    `/api/other` stops the credential even though its requests would still start with `/api`.
 2. **Each request within it.** The request's URL must have `apiBase`'s origin, its path must start with
-   `apiBase`'s path at a `/` boundary, and every base-URL query parameter must be present unchanged, else
+   `apiBase`'s path at a `/` boundary, and for every key in the base-URL query the request's **complete ordered list of values** for that key
+   must equal the bound list exactly (no added, removed or reordered values: `?tenant=a&tenant=b` fails a
+   `?tenant=a` binding, because gateways differ on which repeated value wins; the builder supports
+   repeated values, `pkg/plugin/runtime.go:232-240`), on the first request and every hop, else
    `api_address_changed`. An https→http change is a different origin. **Path rule for credential-bearing
    requests:** within the prefix, the path must equal the bound path byte for byte; after it, a
    dot-segment in any spelling (`.`, `..`, `%2e`, `%2E`, `%252e`, mixed) is refused, while encoded
@@ -398,7 +401,13 @@ renderer.
 **Binding status comes from the backend.** The editor doesn't trust anything in `jsonData` to decide
 whether a stored credential still matches: a writer could forge it to hide the warning. A datasource
 resource `GET credential-status` renders the current destination with the **stored** envelopes and
-returns, per key, `{key, state: ok|credential_unbound|api_address_changed|tls_changed|ca_changed|credential_position_changed|sql_target_changed, boundAddress}`
+returns, per key, `{key, states, boundAddress, boundTransport, currentTransport}`. `states` is the list of
+**every** mismatch found, or `["ok"]`, from the full reason set: `credential_unbound`,
+`legacy_credentials_present`, `api_address_changed`, `config_changed`, `tls_changed`, `ca_changed`,
+`proxy_changed`, `credential_position_changed`, `sql_target_changed`. `boundTransport` and
+`currentTransport` are the non-secret transport values (`scheme`, `tlsSkipVerify`, `serverName`,
+`caDigest`, `proxy`, or `tlsMode` for SQL), so the editor can show and confirm a downgrade from the
+backend's authoritative comparison even after a reload (§8)
 where `boundAddress` is the envelope's **complete** canonical `apiBase` (scheme included, so `http` and
 `https` bindings differ and Restore can rebuild the exact URL) or `sqlTarget`, never the secret; the UI
 may omit the scheme in its label. It answers only callers that hold `datasources:write` on that connection, checked through
@@ -615,6 +624,9 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   new host) followed by a query binding an old `secret` field is refused before execution.
 - SQL: a non-secret connection field changed with the endpoint unchanged is refused (`config_changed`),
   on a new and on a reused pool.
+- Binding details (revision 12): a duplicated base-query key on the first request and on a redirect is
+  refused; `credential-status` reports simultaneous mismatches and the bound and current transport; the
+  TLS-only downgrade confirmation works after a page reload.
 - Rollback: an old key re-added by provisioning after an earlier purge is caught by the final dry run.
 - Rollback: previous build plus retained old keys and a moved URL (also after a URL-only API edit of an
   unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
@@ -800,3 +812,6 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 51  | Codex (P2)                                                                                                                                                                                                                                                                                                       | The preflight required envelopes for optional secret fields never set                                                                                                                      | Stored envelopes always checked; missing ones fail only for the active auth credential, required fields or fields the health request uses; test for an unset optional secret (§6.4)           |
 | 52  | Copilot round 2 ([4997125242](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997125242))                                                                                                                                                                                                 | Re-entry confirmation shows only the address, so a TLS downgrade gets authorised unseen                                                                                                    | Destination line shows scheme, verification, server name and proxy; re-entry that weakens or changes transport needs a confirmation naming it; TLS-only test (§8)                             |
 | 53  | Copilot round 2 ([4997125170](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997125170), [4997125197](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997125197), [4997125216](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997125216)) | Tenant routing via config fields, a model-owned redaction API, the scheme in `boundAddress` (reviewed 6ee9b47)                                                                             | Already fixed in 19c4810: `configDigest` (row 31), closed interface with model-owned redactor (row 41), full canonical `apiBase` (row 45)                                                     |
+| 54  | Copilot round 2 PR comment, item 1 (security)                                                                                                                                                                                                                                                                    | Repeated base-query keys (`?tenant=a&tenant=b`) pass a presence check                                                                                                                      | Each bound key's complete ordered value list must match exactly, first request and every hop; tests (§6.4)                                                                                    |
+| 55  | Copilot round 2 PR comment, item 2                                                                                                                                                                                                                                                                               | `credential-status` lacks the bound transport the downgrade confirmation needs                                                                                                             | Returns `boundTransport` and `currentTransport` (non-secret); confirmation uses the backend comparison; reload test (§6.6)                                                                    |
+| 56  | Copilot round 2 PR comment, item 3                                                                                                                                                                                                                                                                               | Status states omit `config_changed`, `proxy_changed`, `legacy_credentials_present`                                                                                                         | `states` is a list of every mismatch over the full reason set (§6.6)                                                                                                                          |
