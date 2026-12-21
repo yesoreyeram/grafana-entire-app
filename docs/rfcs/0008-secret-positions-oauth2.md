@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 8)                                                                                                                                                                                                          |
+| Status         | Draft (revision 9)                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -212,11 +212,12 @@ manifest can't smuggle one in.
 today's guard (`redirectPolicy`, `pkg/plugin/redirect.go:28-42`) returns early for same-origin
 redirects and, across origins, looks only for raw or conventionally escaped secrets. On **every** hop,
 same origin included, the runtime percent-decodes the target URL's path and query (repeatedly, until
-stable, hex case-insensitive) and refuses the hop (`secret_in_redirect`) if a secret appears in the path,
-in a query value other than its declared `query` placements, or, across origins, anywhere in the URL.
+stable, hex case-insensitive) and refuses the hop (`secret_in_redirect`) if a secret appears
+**anywhere** in the decoded URL (host, path, query names and values, fragment) except a same-origin
+query value of one of that secret's declared `query` placements; across origins, anywhere at all.
 A `307`/`308` would replay the request body: when the body rendered a secret (`body` placement), a
 cross-origin `307`/`308` is refused before the body is resent. Negative tests cover `?key=%73ecret`, a
-same-origin path secret, and both status codes with a secret body.
+same-origin path secret, a same-origin secret query **name** (`/data?<secret>=1`), and both status codes with a secret body.
 
 **Compare** (AUTH-FR-16; `pkg/manifest/compare.go`, `compareManifests` in TypeScript). `ChangeSummary` gains a third
 list, `security`, next to `breaking` and `changes`. Adding a header or body placement is a change;
@@ -781,3 +782,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 54  | Copilot (security, 4996778759)                                                                             | A datasource writer can swap the custom CA                                                                                                                                                                                                   | `caDigest` in the envelope; `ca_changed` (§6.3, §6.4, T19)                                                                                                                                                             |
 | 55  | Copilot (PR comment on e64484b, P1)                                                                        | `errorSnippet` truncates an API error body before redaction, so an echoed token crossing the 200-character cut leaks its prefix                                                                                                              | Redact before truncating with the connection's secrets and the captured token (§6.5, AUTH-SEC-03); pre-existing for every secret, filed as #76                                                                         |
 | 56  | Copilot (PR comment on e64484b, P2)                                                                        | Churning 10 000 limiter records evicts a connection's history and shortens its deadlines                                                                                                                                                     | Records with a running deadline are never evicted; a full table of active records fails closed with `token_rate_limited`; eviction-under-churn test (§6.5, AUTH-FR-14)                                                 |
+| 57  | Codex (P2, [4996808405](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4996808405)) | A same-origin redirect can carry a secret as a query **name**                                                                                                                                                                                | Rule inverted to an allow-list: a secret anywhere in the decoded URL is refused except a same-origin value of its declared `query` placement; query-name regression case (§6.1 Redirects, AUTH-SEC-08)                 |
