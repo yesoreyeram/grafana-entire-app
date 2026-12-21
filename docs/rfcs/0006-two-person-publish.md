@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 18): attribution only; enforcement deferred to a follow-up RFC after RFC 0007                                                                                               |
+| Status         | Draft (revision 19): attribution only; enforcement deferred to a follow-up RFC after RFC 0007                                                                                               |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -14,9 +14,9 @@
 ## 1. Summary
 
 > **Revision 18 scope.** This RFC now proposes **attribution only** (§6.1): who wrote and who
-> published each manifest revision, recorded by stable identity. The approval rule described below is
-> the motivation and the target of a **follow-up RFC** after RFC 0007 (#73); its design is kept in
-> Appendix A and nothing in that appendix is proposed here.
+> published each manifest revision, recorded by stable identity. A two-person approval rule is the
+> motivation and the target of a **follow-up RFC** after RFC 0007 (#73); its design is kept in
+> Appendix A and nothing in that appendix is proposed here. The title names that eventual goal.
 
 Publishing a manifest decides which hosts and databases every connection that follows it calls, with
 that connection's credentials, from dashboards and alert rules alike. Today one person decides it
@@ -26,31 +26,23 @@ includes authoring. Organisations under change control (SOX, ISO 27001 A.8.32, S
 **four eyes** on production configuration: the person who wrote a change is not the only person who
 released it.
 
-This RFC adds an **opt-in, per-org approval rule**. When it is `required`, **publishing is the
-approval**: only a holder of `manifests:publish` who did **not** contribute to a draft may publish it,
-after reviewing its exact diff through RFC 0004's `publish-preview`. Authorship is recorded by stable
-user ID, never by login; unknown authorship blocks; automation-written drafts need a person; rollback
-in one step is limited to the revision just replaced.
+**What this RFC proposes (phase 1, after RFC 0004 phase 1 and RFC 0005 phase 1).** Every draft
+records who wrote it, every revision records who wrote and who published it, History shows both, and
+audit lines carry them. Identities are recorded by stable user ID, never by login, and unknown
+authorship is recorded as unknown, with a reason. It's evidence for reviewers and auditors, and the
+data a later rule will need. It makes **no enforcement claim** and changes no decision: there is no
+approval policy, no policy route and no publish refusal in this RFC (revision 19, row 125).
 
-**Two layers, shipped at different times (revision 8).**
+**What it doesn't propose (future only).** A per-org rule under which only a publisher who did not
+write a draft may publish it. Revisions 3–7 tried to enforce it on the app's plugin settings, which
+have no conditional write, and revisions 8–17 on RFC 0007's compare-and-swap store; each round found
+new interleavings (review log rows 25–121). That design is kept, non-normative, in Appendix A for a
+follow-up RFC after RFC 0007 (#73).
 
-- **Attribution** (phase 1, after RFC 0004 phase 1 and RFC 0005 phase 1): every draft records who
-  wrote it, every revision records who wrote and who published it, History shows both, and audit lines
-  carry them. No enforcement and no enforcement claim: it's evidence for reviewers, and the data the
-  rule will need.
-- **Enforcement** (phase 2): the `required` rule, **only on the compare-and-swap registry store**
-  (REG-FR-10). Revisions 3–7 tried to enforce on the app's plugin settings and kept meeting the same
-  wall: Grafana's settings API has no conditional write, so a stale save from another Grafana server
-  can revert the policy, approval history or the current revision, and anyone with `plugins:write`
-  can rewrite any of it. Each mitigation (markers, an encrypted witness, split keys, high-water marks)
-  closed one interleaving and opened another (review log rows 25–61). Rather than ship a control with
-  known bypasses, enforcement waits for a store where every write is conditional and the approval
-  fields are **server-owned** (§6.1). Until then `POST policy` refuses `required` with `409`
-  `store_required`.
-
-**Trust boundary.** On the CAS store, approval state is written only by the app backend; users,
-including org admins, change it only through the app's routes. Administrators with direct database or
-storage access remain outside the boundary, as for every Grafana resource.
+**Trust boundary (phase 1).** The attribution described here sits in the plugin settings, which
+settings administrators (`plugins:write`) can rewrite. It is labelled "Recorded by the app" and
+nothing reads it to allow or refuse anything. Administrators with direct database or storage access
+remain outside every boundary, as for every Grafana resource.
 
 ## 2. Glossary
 
@@ -58,20 +50,19 @@ storage access remain outside the boundary, as for every Grafana resource.
   verified Grafana ID token (`sub`) with its org namespace, as RFC 0004 §6.3 obtains it (phase 0 gate).
   Never the login, email or display name.
 - **Actor hash** — `ah1:` + the first 32 hex characters of SHA-256 over
-  `"entire-actor:v1:" + namespace + ":" + actor`. Stored only in confidential, server-owned places
-  (drafts once private, §6.2; server-owned approval fields, §6.1); never in an org-readable document or
-  a response.
+  `"entire-actor:v1:" + namespace + ":" + actor`. Stored only in confidential places (drafts once
+  private, §6.2; the revision provenance record, §6.4); never in an org-readable document or a
+  response.
 - **Contributor** — an actor who made a content-changing draft write (§6.2) to the current draft.
 - **Unknown contributors** — a draft whose full contributor set can't be established; the sticky
-  sentinel `"unknown"`.
+  sentinel `"unknown"`, carried onto the published revision as `writersState: "unknown"` with a reason
+  (§6.5).
+- **Identity key** — the per-org HMAC key for `loginHash` and `emailHash`; its **key ID** is derived
+  from the key material (§6.2).
 - **Manifest hash** — SHA-256 of the RFC 8785 (JCS) encoding of the parsed manifest JSON, never of
   stored text (storage may re-serialize).
-- **CAS store** — the registry store of REG-FR-10, where every write carries a precondition on the
-  version it read and fails if anything changed since.
-- **Server-owned field** — a field only the app backend's service account can write (§6.1).
-- **Eligible publisher** — under `required`, a user holding `manifests:publish` (and, before RFC 0004
-  phase 4, its full write set) who is not a contributor and is not a service account (unless the
-  policy allows service accounts).
+- **CAS store**, **server-owned field**, **eligible publisher** — terms of the future enforcement
+  design, defined in Appendix A; not used by anything this RFC proposes.
 
 ## 3. Motivation
 
@@ -86,51 +77,50 @@ storage access remain outside the boundary, as for every Grafana resource.
    last editor is kept, and users can rename their own login.
 4. **Auditors ask "who approved this?"** Nothing records who wrote what was published.
 
-**Expected value.** Who: organisations under change control and their auditors. How: phase 1 gives
-trustworthy attribution (who wrote, who published) on every revision; phase 2 makes it impossible to
-publish one's own change. How we'd know: History and audit lines name writers and publishers from
-phase 1; with the rule on, the e2e test shows an author refused and a second user publishing exactly
-the reviewed bytes, and
-`max by (namespace) (entire_registry_current_revisions_outside_rule{reason=~"unapproved|evidence_mismatch|stale_replay"})`
-stays 0.
+**Expected value.** Who: organisations under change control and their auditors. How: every revision
+says who wrote it and who published it, by stable identity, and says so honestly when it can't tell.
+How we'd know: History and publish audit lines name writers and publishers for every revision
+published after phase 1, and a revision whose writers aren't known shows why. Making it impossible to
+publish one's own change is the follow-up RFC's goal (Appendix A), not this one's.
 
 ## 4. Goals and non-goals
 
 **Goals**
 
-- G1. With the rule `required`, no draft becomes current unless an eligible publisher who didn't
-  contribute to it reviewed and published its exact bytes; the one exception is a bounded rollback to
-  the revision just replaced, itself approved (§6.4).
-- G2. Identities compare on stable actor IDs from a verified token, never on logins.
-- G3. Unknown authorship blocks, never unblocks.
-- G4. Evidence: each revision records writers and publisher; each step is audited.
-- G5. **No enforcement claim without a store that can enforce it**: `required` exists only on the CAS
-  store with server-owned approval fields.
-- G6. Fail closed on a missing identity, an unreadable contributor set or a precondition failure.
+- G1. Each published revision records its writers and its publisher, and each publish is audited with
+  them.
+- G2. Identities are recorded as stable actor IDs from a verified token, never as logins; logins are
+  display only.
+- G3. Unknown authorship is recorded as unknown, with a reason, never as an empty writer list.
+- G4. No identity data, hashed or not, in an org-readable document or any response.
+- G5. **No enforcement claim**: attribution is labelled as such and nothing reads it to allow or refuse
+  an operation.
 
 **Non-goals**
 
-- Enforcement on the plugin-settings store (rejected, §10 alternative 7).
-- Stopping administrators with direct storage access.
+- Any approval rule, policy setting or publish refusal based on authorship: the follow-up RFC after RFC
+  0007 (Appendix A).
+- Stopping settings administrators from rewriting attribution, or administrators with direct storage
+  access.
 - A separate approve step, N-of-M approvals, approver groups or per-manifest approvers (alternative 1;
   per-manifest ownership is its own backlog item).
-- Approval for delete (§14 Q5), connection changes or draft runs.
 
 ## 5. Use cases
 
-1. **Attribution (phase 1).** Ben publishes Ana's change to `billing-api`; History shows "Written by
-   Ana · published by Ben", and the audit line names both by login and actor hash.
-2. **Change control (phase 2).** Ana drafts; her **Publish** is disabled: "You edited this draft. A
-   publisher who didn't edit it must publish it." Ben reviews the diff and publishes.
-3. **The reviewer edits.** Ben fixes a typo; he is now a contributor too; a third publisher must
-   publish.
-4. **Automation.** A CI service account saves drafts; Ben publishes after confirming "I reviewed this
-   change and didn't write its source."
-5. **Emergency rollback.** Revision 7 breaks dashboards; revision 6 was approved and replaced two hours
-   ago; any eligible publisher rolls back in one step. Older revisions go through a draft.
-6. **Break glass.** A settings administrator turns the rule off through `POST policy` (audited at
-   `warn`, banner shown), publishes, and turns it back on; that revision is labelled "Published while
-   the approval rule was off".
+1. **Attribution.** Ben publishes Ana's change to `billing-api`; History shows "Written by Ana ·
+   Published by Ben", and the audit line names both by login and actor hash.
+2. **Several writers.** Ana and Ben edit a draft and Cleo publishes it; History shows "Written by Ana,
+   Ben · Published by Cleo".
+3. **Unknown writers.** A draft saved before phase 1 is published; History shows "Written by: unknown
+   (saved before attribution)". A publish while RFC 0005 still holds the org on capacity shows
+   "Written by: unknown (drafts not recorded)".
+4. **Renamed login.** Ana renames her login to `ana.k`; History keeps the logins as recorded and tells
+   the reader that `ana` and `ana.k` are the same person (§6.4).
+5. **Restore.** Ben publishes revision 6 again from History; the new revision is written by revision
+   6's writers and published by Ben.
+
+Use cases of the future approval rule (change control, the reviewer who edits, automation, emergency
+rollback, break glass) are in Appendix A.
 
 ## 6. Proposal
 
@@ -144,169 +134,255 @@ revision, recorded server-side by stable identity, shown in History and carried 
 makes **no enforcement claim**. Enforcement moves to a follow-up RFC, written once RFC 0007 is accepted,
 recorded in the `RFC backlog` epic (#70). Appendix A keeps the enforcement design and its store
 requirements (S1–S12) as non-normative input for that RFC; nothing in it is proposed here, and its
-open review threads carry over to the follow-up (row 122).
+open review threads carry over to the follow-up (row 122). Revision 19 removed what revision 18 left
+behind outside the appendix — the approval-shaped evidence block, the policy refusals, the approval
+classifications, the enforcement threats and the policy controls — so nothing outside Appendix A
+describes enforcement as a phase-1 protection (row 125).
 
-### 6.2 Contributors (draft-side data, phase 1)
+Sections 6.2–6.7 are the whole of what this RFC proposes.
+
+### 6.2 Contributors (draft-side data)
 
 Recorded on drafts once they are private (RFC 0005 phase 1), so no identity data, hashed or not, sits in
 the org-readable `jsonData` (row 68):
 
 ```json
 "contributors": [
-  { "actorHash": "ah1:3c9e…", "login": "ana", "loginHash": "…", "emailHash": "…", "kind": "user", "at": "…" }
+  { "actorHash": "ah1:3c9e…", "login": "ana", "loginHash": "…", "emailHash": "…", "keyId": "kid1:9f2c…", "kind": "user", "at": "…" }
 ]
 ```
 
-- **Content-changing draft writes** add the caller: `draft` (create and edit), `draft-from-revision`
-  (below), each sample of Add samples, and RFC 0005's "Use this version". Cleared only by publish or
-  discard; recorded whatever the policy.
-- **Unknown is sticky (G3).** A missing, `null`, empty or undecodable set is `"unknown"`, stored
-  explicitly on the next write; only publish or discard clears it. Under `required` such a draft can't be
-  published (`409` `contributors_unknown`: "Nobody can tell who wrote this draft, so it can't be
-  published under the approval rule. Discard it, then recreate it — the person who recreates it becomes
-  its author, and another publisher can publish it.").
-- **Bounds.** At most 16 stored contributors; logins stored truncated to 64 characters (comparisons use
-  `loginHash`/`emailHash` of the full values). Under `required` a 17th distinct actor is refused (`409`
-  `too_many_contributors`); under `off` the save succeeds and the draft becomes sticky `"unknown"`.
+- **Content-changing draft writes** add the caller: `draft` (create and edit), each sample of Add
+  samples, and RFC 0005's "Use this version" (below). Cleared only by a publish of that draft or a
+  discard. Nothing in this RFC reads contributors to allow or refuse an operation.
+- **Unknown is sticky (G3).** A missing, `null`, empty or undecodable set is `"unknown"` with reason
+  `legacy`, stored explicitly on the next write; only a publish of that draft or a discard clears it.
+  The draft read shows "Written by: unknown (saved before attribution)" next to the known writers.
+- **"Use this version" (RFC 0005 conflicts, row 133).** The draft's content is replaced by the side the
+  user selects, so its provenance comes from that side: the stored draft's contributors, or `"unknown"`
+  (reason `legacy`) for a legacy conflict copy that carries no contributor data. The result is the
+  union of the existing contributors, the selected side's provenance and the caller; an unknown side
+  makes the whole set `"unknown"`. A test selects a legacy side over a known-authorship draft and
+  expects `"unknown"`.
+- **Bounds (row 128).** At most 16 stored contributors; a 17th distinct actor's save succeeds and makes
+  the draft sticky `"unknown"` (reason `overflow`). A stored `login` is bounded by its **serialized**
+  size, not its length: the longest prefix of the NFC-normalised login, cut on a UTF-8 code-point
+  boundary, whose JSON-escaped encoding is at most **128 bytes**, with a trailing `…` (counted in the 128) when cut. The full value is only ever hashed (`loginHash`), never stored. APR-NFR-01 measures
+  the worst case with logins made of characters that escape to the most bytes.
 - **Identity hashes.** `loginHash` and `emailHash` are HMAC-SHA-256 of the full NFC-normalised,
-  lower-cased value under a per-org key, so a reader of a draft can't confirm guessed logins or emails
-  offline. An **absent or empty** login or email is not recorded and never compared (row 70).
-- **Key lifecycle** (row 85). The key is generated once per org by the app backend and stored as a
-  server-owned value on the CAS store (S2), or in the app's `secureJsonData` before then; it is never
-  returned or logged. Every stored hash carries its key ID (`k1`, `k2`, …). Rotation adds a new key and
-  **keeps** the old ones for comparison: the deny-only check computes the caller's hash under every key
-  ID present in the contributor records. If a record's key is missing (lost or deleted), that record
-  can't be compared, so under `required` the publish is refused with **`identity_key_missing`**
-  (fail closed; this check runs before the `contributors_unknown` check, so a missing key always
-  reports `identity_key_missing`), with a `warn` log (row 121). Losing a key therefore never makes a
-  re-created author eligible. A test rotates the key and checks old and new records, and deletes a key
-  and checks the refusal.
+  lower-cased value under the org's identity key, so a reader who obtains a draft can't confirm guessed
+  logins or emails offline. An **absent or empty** login or email is not recorded (row 70).
+- **Key lifecycle** (rows 85, 130). The app backend generates the key and keeps it in the app's
+  `secureJsonData` under `identityKeys`; it is never returned or logged. The **key ID is derived from
+  the key material** — `"kid1:" + hex(HMAC-SHA-256(key, "entire-identity-key-id:v1"))[0:16]` — never a
+  counter, so two Grafana servers that each generate a key at the same moment can't record different
+  keys under one ID. Settings writes have no precondition, so a server uses a key only after reading it
+  back from the persisted settings: generate, save, read back, then hash with whichever key the store
+  holds. A hash whose key ID isn't in the persisted key set (the losing side of a race, or a deleted
+  key) is therefore detectable, and the History read reports that record's identity as not verifiable
+  instead of matching it (§6.4). Rotation adds a key and keeps the old ones. Tests: two servers
+  initialise concurrently and every stored hash's key ID resolves to a persisted key or is reported
+  unverifiable; rotation keeps old records verifiable; deleting a key makes its records unverifiable.
 
-### 6.3 Content digest
+How the future approval rule would use these fields (deny-only comparisons, refusals) is in Appendix
+A.3; none of it is proposed here.
 
-`contentDigest = "sha256:" + hex(SHA-256(JCS({"v": 1, "namespace", "name", "generation", "source":
-"draft" | "revision:<n>", "candidateHash", "currentRevision", "currentHash"})))` with manifest hashes
-(§2). It records what went live over what; RFC 0004's `summaryDigest` still binds the preview the
-publisher saw to the bytes committed.
+### 6.3 Content digest (schema `v: 1`)
 
-### 6.5 Revision evidence (`Revision`, `pkg/registry/registry.go`)
+Each publish and restore records one exact, versioned digest of what went live over what (row 126):
 
-Phase 1 adds, as a server-owned field once on the CAS store (until then as public `jsonData` that is
-**attribution only**, labelled as such and never used for any decision):
+```text
+contentDigest = "sha256:" + lowercase hex(SHA-256(JCS(input)))
+input = {
+  "v": 1,
+  "namespace": <string, the org namespace from the verified token, e.g. "default" or "org-3">,
+  "name": <string, the registry entry name>,
+  "source": "draft" | "direct" | "revision:<n>",
+  "candidateHash": <manifest hash of the bytes going live, "sha256:<64 lowercase hex>">,
+  "currentRevision": <integer revision being replaced, or null when there is none>,
+  "currentHash": <manifest hash of the revision being replaced, or null when there is none>
+}
+```
+
+Every key is always present (`null`, never omitted); no other key is allowed; `source` is `draft` for a
+publish of the stored draft's bytes, `direct` for a publish of bytes that aren't the stored draft's, and
+`revision:<n>` for a restore of revision `n`. Manifest hashes are as in §2. There is **no
+`generation`**: entries have no immutable generation before RFC 0007, and the future approval RFC that
+adds one must define schema `v: 2` rather than change `v: 1`. A checked-in fixture
+(`pkg/registry/testdata/content-digest-v1.json`: inputs, their JCS bytes and the expected digests,
+including the `null` cases) is the test, and any change to the schema fails it. RFC 0004's
+`summaryDigest` still binds the preview the publisher saw to the bytes committed.
+
+### 6.4 Revision provenance record (confidential)
+
+The public block of §6.5 holds logins only, and publishing clears the draft's contributors, so phase 1
+keeps the stable identities of each revision in a **confidential revision provenance record** (rows 123,
+127):
+
+- **Where.** In RFC 0005's encrypted envelope, next to the drafts, keyed by entry name and revision
+  number; never in `jsonData`, never in a response.
+- **What.** Per retained revision (current and every History revision):
+  `{v: 1, revision, candidateHash, publisher: {actorHash, loginHash, emailHash, keyId, kind},
+contributors: [up to 16, same shape], writersState, unknownReason, automation}`.
+- **When.** Written in the same registry update as the publish or restore that creates the revision,
+  and pruned in the same update that drops a revision from History, so it never outlives the document
+  history. The publish audit line remains the record beyond retained history.
+- **Consistency.** A record whose `revision` or `candidateHash` doesn't match the document's revision
+  (a restored settings backup, a stale save from another server) is ignored, and that revision's
+  identities are reported as not verifiable; the logins of §6.5 still display.
+- **Read path.** `GET manifests/{name}/attribution` (route class: RFC 0004's registry read) returns,
+  for each retained revision, the display fields only: writer and publisher logins as recorded, kinds,
+  `writerCount`, `writersState`, `unknownReason`, and a **person reference** per identity — a small
+  integer that is equal for two entries with the same actor hash and different otherwise, assigned
+  afresh in each response, so History can say "`ana` and `ana.k` are the same person" or "two different
+  people used the login `sam`" without revealing a hash. Identities whose key is missing or whose record
+  didn't match are marked `verifiable: false`. A test renames a login between two revisions and reuses
+  a login for a new user, and checks both readings.
+- **Trust.** Settings administrators can overwrite or delete the encrypted envelope (though not read
+  it), so the record is attribution, not evidence for any decision; the follow-up RFC imports it as
+  untrusted (Appendix A, S8).
+
+### 6.5 Revision attribution (`Revision`, `pkg/registry/registry.go`)
+
+Each published revision carries an **attribution-only** block in the document (row 124). It has no
+`policy`, `satisfied`, `approvedBy` or acknowledgement field: nothing was approved, and the block never
+says so. Approval evidence belongs to the follow-up RFC (Appendix A).
 
 ```json
-"approval": {
+"attribution": {
   "v": 1,
   "kind": "publish",
-  "policy": "required",
-  "satisfied": true,
-  "approvedBy": { "login": "ben", "kind": "user" },
-  "contributors": [{ "login": "ana", "kind": "user" }],
-  "contributorCount": 1,
+  "writers": [{ "login": "ana", "kind": "user" }],
+  "writerCount": 1,
+  "writersState": "known",
+  "publisher": { "login": "ben", "kind": "user" },
   "automation": false,
-  "automationAck": false,
-  "candidateHash": "…",
+  "candidateHash": "sha256:…",
   "contentDigest": "sha256:…"
 }
 ```
 
-The current revision's block shows at most 5 contributor logins with `contributorCount` for the rest:
-a **display cap**, not truncation — the full set (up to 16) stays in the server-owned approval history
-and the audit line, and inheritance uses the full set (row 94). Logins only in the evidence the UI
-shows; actor and identity hashes live in the server-owned approval
-history. History revisions keep a compact block: `{v, kind, policy, satisfied, approvedBy.login,
-writers (up to 5 logins), contributorCount, automation, candidateHash}`, at most about 600 bytes with
-64-character logins, so "Written by" stays readable for every displayed revision in both phases
-(row 117) (the full block stays on the current revision and in the server-owned
-approval history). APR-NFR-01's budget test measures the **worst-case serialized size** — 64-character
-logins, 5 contributors on the current revision, full history, the approval history ring and
-tombstones — of the whole stored object, together with RFC 0005's draft data where they share a
-settings value, against the store's actual limit, and states the supported capacity from that
-measurement rather than from this estimate (row 88).
+- `kind` is `publish` or `restore`. `writersState` is `known` or `unknown`; when `unknown`,
+  `unknownReason` is one of `legacy` (the draft's set was missing or undecodable), `overflow` (more than
+  16 contributors), `capacity-blocked` (below) or `no-provenance` (a restored revision without
+  attribution), and `writers` lists only the writers that are known. An unknown state is never written
+  as an empty list. `automation` is `true` when any writer is a service account.
+- **Writers by publish path.** A publish of the stored draft's bytes (`source: "draft"`) takes the
+  draft's contributors and clears them. A publish of other bytes (`direct`) takes the draft's
+  contributors, if any, plus the caller, since the caller supplied what went live. A **restore** of a
+  History revision without a draft (RFC 0004) copies the selected revision's writers, `writersState`,
+  `unknownReason` and `automation` from its attribution and provenance record, or records `unknown`
+  with `no-provenance` when it has none; it records the caller as publisher and leaves any pending
+  draft and its contributors **untouched** (row 132). Tests cover a restore with no draft and a restore
+  while another user's draft is pending.
+- **Capacity-blocked orgs (row 129).** While RFC 0005 holds an org's drafts in `jsonData` because its
+  migration is blocked on capacity, phase 1 records no contributors (identity data would be
+  org-readable) and RFC 0005's inline publish path keeps working. Such a publish records
+  `writersState: "unknown"`, `unknownReason: "capacity-blocked"`, the publisher's login, and no
+  provenance record; the publish audit line still carries the publisher's actor hash. History shows
+  "Written by: unknown (drafts not recorded)". A test publishes before the org's migration completes.
+- **Display cap and history.** The current revision shows at most 5 writer logins, with `writerCount`
+  for the rest; the full set (up to 16) is in the provenance record and the audit line. History
+  revisions keep a compact block `{v, kind, writers (up to 5 logins), writerCount, writersState,
+unknownReason, publisher.login, automation, candidateHash}`, so "Written by" stays readable on every
+  History row. With 128-byte logins the compact block is about 1.2 KiB at worst; APR-NFR-01's budget
+  test measures the worst-case serialized size of the whole stored object (maximum-escaping 128-byte
+  logins, 5 writers, full history, the provenance records and RFC 0005's draft data where they share a
+  settings value) against the store's actual limit, and states the supported capacity from that
+  measurement, not from this estimate (row 128).
 
 ### 6.6 What the UI receives
 
-`publish-preview` and the draft reads return a server-computed `approval` block (`policy`, `state`,
-contributor logins and kinds, `callerIsContributor`, `canPublish`, `reason`) from the same function the
-publish route uses. Revision classifications for the Manifests list, header and History come from the
-authorized read route of S5, never from documents the browser reads directly (row 74). No actor or
-identity hashes appear in any response; a test scans every route.
+Draft reads return the contributors' logins and kinds and the draft's `writersState` and
+`unknownReason`. History reads its attribution from the document's `attribution` blocks and from the
+§6.4 read route for person references and verifiability. No actor or identity hashes appear in any
+response (APR-SEC-03). There is no approval state, `canPublish` or revision classification in phase 1;
+those belong to the follow-up (Appendix A.5).
+
+### 6.7 Audit
+
+Publish and restore audit lines (AUD-FR-04, from phase 1) add `writers` (actor hashes and kinds, the
+full set), `writersState`, `unknownReason`, `publisher` (actor hash and kind), `automation`, `source`,
+`candidateHash` and `contentDigest`; never manifest contents. Audit lines go to Grafana's server log,
+not an org-readable document.
 
 ### 6.8 Interaction with other RFCs
 
-- **RFC 0004 (#69).** Uses its checker, verified actor, `publish-preview`, `summaryDigest` and route
-  classes; adds `FullSetAndAppSettings`; no new RBAC action. Its phase 4 (partial roles) also waits on
-  REG-FR-10, so both RFCs' strongest guarantees arrive with the same store.
-- **RFC 0005 (#71).** Phase 1 recording starts after RFC 0005 phase 1 so contributor data is
-  confidential; its migration and conflict paths must carry `contributors` or leave them absent (read as
-  `"unknown"`).
-- **REG-FR-10 store RFC.** Must meet S1–S12; this RFC's phase 2 is blocked until it does.
+- **RFC 0004 (#69).** Uses its verified actor (`sub`, phase 0 gate), `publish-preview`, `summaryDigest`,
+  restore of a History revision and its registry read route class for §6.4's read path; no new RBAC
+  action and no new route class.
+- **RFC 0005 (#71).** Recording starts for an org once RFC 0005 has made its drafts private; until
+  then publishes are recorded as `capacity-blocked` or, before RFC 0005 phase 1, not at all. RFC 0005's
+  encrypted envelope also holds the §6.4 provenance records and counts them in its budget. Its
+  migration and conflict paths must carry `contributors` or leave them absent (read as `"unknown"`),
+  and "Use this version" follows §6.2.
+- **RFC 0007 (#73).** Not a dependency of this RFC. The follow-up enforcement RFC depends on it
+  (Appendix A.1).
 
 ## 7. Security considerations
 
-**Assets:** what goes live (egress of connection credentials); integrity of attribution and approval
-state; who works on unpublished drafts. **Actors:** authors, publishers, settings administrators,
-service accounts and whoever controls their input, viewers, administrators with storage access.
+**Assets:** the integrity and confidentiality of attribution (who wrote, who published); who works on
+unpublished drafts. **Actors:** writers, publishers, settings administrators, service accounts and
+whoever controls their input, viewers, administrators with storage access.
 
-| #   | Threat                                                                                                                | Mitigation                                                                                                                                                           | Requirement           |
-| --- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
-| T1  | Login rename or shared names                                                                                          | Actor = immutable UID (phase 0 gate); logins display-only                                                                                                            | APR-SEC-01            |
-| T1b | Author re-created under a new UID                                                                                     | Deny-only keyed login/email hash check; absent values never compared                                                                                                 | APR-SEC-01            |
-| T2  | Self-publishing through automation                                                                                    | SA publishers need the policy flag; automation-written drafts need a user publisher and an acknowledgement; flag kept in server-owned history                        | APR-FR-04, APR-SEC-04 |
-| T3  | Draft or current changes between review and publish                                                                   | RFC 0004 `summaryDigest`; conditional write (S1)                                                                                                                     | APR-FR-03             |
-| T4  | Contributor loss                                                                                                      | Never dropped; sticky `"unknown"`; overflow under `off` becomes `"unknown"`                                                                                          | APR-FR-02, APR-SEC-02 |
-| T5  | Old text laundered into a new draft                                                                                   | Server-side inheritance bound to generation and manifest hash                                                                                                        | APR-FR-02             |
-| T6  | Policy reverted or relaxed outside `POST policy` (stale save, provisioning, forged write)                             | Server-owned policy resource with conditional writes (S1, S2); provisioning only tightens                                                                            | APR-FR-01             |
-| T7  | Rollback to old, unreviewed or forged content                                                                         | Only the recorded predecessor of `head`, within 30 days by server time, matching server-owned history                                                                | APR-FR-05             |
-| T8  | Rule turned off to self-publish                                                                                       | Only through `POST policy` by settings administrators; audited at `warn`; revision labelled `rule_off`                                                               | APR-FR-01, APR-FR-07  |
-| T9  | Forged evidence, history or replayed snapshots                                                                        | Server-owned fields (S2), monotonic `head` (S3); classification flags anything else                                                                                  | APR-FR-06, APR-OBS-01 |
-| T10 | Identity data exposed to readers                                                                                      | Recording only once drafts are private; keyed hashes; no hashes in responses                                                                                         | APR-SEC-03            |
-| T11 | Cross-replica lost updates                                                                                            | Conditional writes on the CAS store (S1); no enforcement before it (G5)                                                                                              | APR-SEC-02            |
-| T12 | Storage growth                                                                                                        | ≤ 16 contributors; compact history evidence; budget test on the CAS store                                                                                            | APR-NFR-01            |
-| T13 | Contributor cap as lockout                                                                                            | Discard always allowed; any non-contributor can publish                                                                                                              | APR-FR-02             |
-| T15 | Original author republishes content written and evicted before the index's coverage start, re-entered by someone else | Out of the index's knowledge; guarantee scoped to content recorded since `coverageSince`, documented; deny-only identity checks still apply to recorded contributors | APR-FR-04             |
-| T14 | Enforcement claimed on a store that can't enforce                                                                     | `required` refused with `store_required` until REG-FR-10 meets S1–S12; phase-1 evidence on settings labelled attribution only and never used for a decision          | APR-FR-01             |
+Attribution is not a control: it doesn't stop anyone publishing anything, and no threat below is
+mitigated by refusing an operation. Threats to the future approval rule are in Appendix A.6.
+
+| #   | Threat                                                                           | Mitigation in this RFC                                                                                                                              | Requirement           |
+| --- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| T1  | Login rename or shared login names misattribute a revision                       | Actor = immutable UID (phase 0 gate); logins display-only; person references in the §6.4 read path                                                  | APR-SEC-01, APR-FR-06 |
+| T4  | Writers silently lost (legacy drafts, overflow, capacity-blocked orgs, restores) | Sticky `"unknown"` with a reason, carried onto the revision as `writersState: "unknown"`; never an empty list                                       | APR-FR-02, APR-FR-06  |
+| T9  | Attribution rewritten by a settings administrator or a stale save                | Labelled "Recorded by the app"; never used for a decision; provenance record cross-checked against the revision; audit line is the long-term record | APR-FR-06, APR-FR-07  |
+| T10 | Identity data exposed to readers                                                 | Recording only once drafts are private; keyed hashes; provenance in the encrypted envelope; scans by field name and fixture values                  | APR-SEC-03            |
+| T12 | Storage growth                                                                   | ≤ 16 contributors; logins ≤ 128 serialized bytes; compact history block; provenance pruned with History; measured budget test                       | APR-NFR-01            |
+| T14 | Attribution mistaken for approval                                                | No `policy`, `satisfied` or `approvedBy` fields; no "Approved by" display; README says attribution only                                             | APR-FR-06, APR-UI-01  |
+| T16 | Identity keys collide or go missing across Grafana servers                       | Key IDs derived from key material; keys used only after read-back; unmatched key IDs reported as not verifiable                                     | APR-SEC-01            |
 
 ## 8. UX
 
-All components from `@grafana/ui`; sentence case.
+All components from `@grafana/ui`; sentence case. Phase 1 adds display only; it has no setting, badge
+or publish control.
 
-- **Approval rule setting** (shown to callers with the full set and `plugins:write`): `RadioButtonGroup`
-  (`Off`/`Required`) in a `Field`; before the CAS store exists, `Required` is disabled with the visible
-  reason "Requires the registry store upgrade (REG-FR-10)". `Checkbox` "Service accounts can publish
-  under this rule" (disabled while Off). Turning it off opens a `ConfirmModal`.
-- **Badges** from the S5 route: `Waiting for review`, `Not approved`, `Before approval rule`; reason in
-  visible text and a `Toggletip`.
-- **Publish:** RFC 0004's review `Modal` gains the approval section, the automation `Checkbox` and, for
-  unknown contributors, an `Alert` with **Discard draft**.
-- **History:** "Written by" and "Published by" columns from phase 1 (labelled "Recorded by the app" on
-  the settings store). "Approved by" appears only for revisions whose server-owned evidence satisfies
-  the rule (phase 2); attribution and off-policy publishes never show it (row 95); `Badge`s `Published while rule was off`, `Before approval rule`, `Rollback`.
+- **History:** "Written by" and "Published by" columns, labelled "Recorded by the app". Unknown writers
+  show the known logins followed by "unknown" and the reason in visible text ("saved before
+  attribution", "too many writers to record", "drafts not recorded", "no attribution on the restored
+  revision"). More than 5 writers show "+N more". When the §6.4 read route says two logins are the same
+  person, or one login is two people, a `Toggletip` on the login says so; an identity that isn't
+  verifiable shows "identity can't be verified". There is no "Approved by" column (row 95).
+- **Draft view:** the draft's writers and, if unknown, the same reason text.
+
+The future rule's controls (policy setting, badges, the approval section of the publish modal) are in
+Appendix A.5.
 
 ## 9. Observability, testing and docs
 
-**Audit (AUD-FR-04 extended)** from phase 1: publish lines add `contributors` (actor hashes, kinds),
-`publisher`, `automationAck`, `candidateHash`, `contentDigest`; phase 2 adds `approvalPolicy`,
-`policy-change` (`warn` when off), `restore-approved` and `publish-refused`.
+**Audit:** §6.7. The follow-up's policy and refusal audit lines are in Appendix A.
 
 **Metrics** belong to the enforcement follow-up (Appendix A); attribution adds none.
 
-**Tests.** Phase 1: contributor recording, sticky `"unknown"` (missing, empty, undecodable, legacy then
-another user's save, overflow under `off`), keyed hashes and absent email, "Written by" readable on
-every History row, no identity data in `jsonData` or responses. Enforcement tests (inheritance, the authorship index, the publish decision table, restore, classification, store interleavings) belong to the follow-up RFC (Appendix A).
+**Tests (phase 1).** Contributor recording; sticky `"unknown"` and each `unknownReason` (missing, empty,
+undecodable, legacy then another user's save, overflow, capacity-blocked, restore without provenance);
+"Use this version" with a legacy side; restore with no draft and with another user's draft pending;
+the `content-digest-v1.json` fixture; login truncation at 128 escaped bytes on a code-point boundary;
+keyed hashes and absent email; concurrent key initialisation, rotation and a deleted key; the §6.4
+record pruned with History, ignored when it doesn't match, and person references for a renamed and a
+reused login; "Written by" readable on every History row; APR-SEC-03's scan. Enforcement tests belong
+to the follow-up RFC (Appendix A).
 
-**Docs.** README: what phase 1 records and that it's attribution, not enforcement; how phase 2 enforces
-and that it needs the store upgrade; one person with two accounts defeats any two-person rule; whoever
-controls automation input is an author; break-glass procedure.
+**Docs.** README: what phase 1 records; that it is attribution, not enforcement or approval, and
+settings administrators can rewrite it; what each "unknown" reason means; that the audit log is the
+record beyond retained History.
 
 ## 10. Alternatives
+
+Alternatives 1–3 and 6–7 concern the future approval rule and are kept for the follow-up RFC.
 
 1. **Separate approve step** — needs third-party permission checks and stored approvals (revision 1;
    rows 4, 5). Rejected for now.
 2. **Approver ≠ last editor** — compares logins, forgets earlier contributors. Rejected.
 3. **`manifests:approve` action** — grows RFC 0004's closed set. Revisit with per-manifest ownership.
 4. **HMAC-signed evidence with a key in `secureJsonData`** — settings administrators can overwrite the
-   key. Rejected.
+   key. Rejected; attribution is labelled instead of signed.
 5. **External GitOps review** (REG-FR-11) — complementary.
 6. **Always on** — breaks single-admin installs. Rejected.
 7. **Enforce on the plugin-settings store** (revisions 2–7): markers, an encrypted witness split into two
@@ -315,43 +391,45 @@ controls automation input is an author; break-glass procedure.
    context, replays, regressions — because the store has no conditional write and every field is
    writable by settings administrators. **Rejected**: a security control with a growing list of known
    bypasses is worse than an honest "not yet". Its design work carries into S1–S12.
+8. **Store stable identities in the public revision block** — org-readable. Rejected for the
+   confidential provenance record (§6.4).
 
 ## 11. Pros and cons
 
-**Pros:** attribution arrives early and is useful on its own; enforcement arrives with guarantees that
-hold; small surface; no control that looks stronger than it is.
+**Pros:** attribution ships without waiting for RFC 0007 and is useful on its own; small surface; no
+control that looks stronger than it is; unknown authorship is visible rather than hidden.
 
-**Cons:** enforcement waits for REG-FR-10, which has no RFC yet (backlog item, #70); one person with two
-accounts defeats it; legacy drafts must be recreated under the rule.
+**Cons:** settings administrators can rewrite attribution; it is no two-person control (that waits for
+the follow-up RFC); attribution beyond retained History lives only in audit lines.
 
 ## 12. Rollout
 
-| Phase | Scope                                                                                                                                                                                                                                                            | Definition of done                                                                                                                                                                                                                                                                                                                                                                         |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 0     | Extend RFC 0004's spike: does `sub` carry the immutable user and service-account UID and survive a login rename?                                                                                                                                                 | Result recorded. **Gate:** if not, the RFC is revised.                                                                                                                                                                                                                                                                                                                                     |
-| 1     | After RFC 0004 phase 1 and RFC 0005 phase 1: contributors on drafts, revision attribution evidence (`contentDigest` without a generation), audit fields, History "Written by" and "Published by" columns. `draft-from-revision` and inheritance move to phase 2. | Phase-1 parts done: APR-FR-02 (recording, no inheritance), APR-FR-03 (digest without generation), APR-FR-06 (attribution evidence), APR-FR-07 (publish audit fields), APR-UI-01 ("Written by"/"Published by"), APR-SEC-01 (identity and keyed hashes; publish refusals are phase 2), APR-SEC-03, APR-NFR-01 (settings store); phase-1 tests green; README says attribution only (row 104). |
-| 2     | Not in this RFC: enforcement is a follow-up RFC after RFC 0007 (#73) is accepted (`RFC backlog` #70); Appendix A is its starting point.                                                                                                                          | —                                                                                                                                                                                                                                                                                                                                                                                          |
+| Phase | Scope                                                                                                                                                                                        | Definition of done                                                                                                                                    |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | Extend RFC 0004's spike: does `sub` carry the immutable user and service-account UID and survive a login rename?                                                                             | Result recorded. **Gate:** if not, the RFC is revised.                                                                                                |
+| 1     | After RFC 0004 phase 1 and RFC 0005 phase 1: contributors on drafts, the attribution block, the provenance record and its read route, `contentDigest` `v: 1`, audit fields, History columns. | APR-FR-02, APR-FR-03, APR-FR-06, APR-FR-07, APR-SEC-01, APR-SEC-03, APR-UI-01 and APR-NFR-01 done; phase-1 tests green; README says attribution only. |
+| —     | Not in this RFC: enforcement is a follow-up RFC after RFC 0007 (#73) is accepted (`RFC backlog` #70); Appendix A is its starting point.                                                      | —                                                                                                                                                     |
 
-No feature flag: attribution is recorded unconditionally and only displayed; it changes no decision.
+No feature flag: attribution changes no decision. It is recorded for every publish once the org's
+drafts are private; publishes before that are recorded as `capacity-blocked` (or, before RFC 0005
+phase 1 ships, carry no attribution block and display as unknown, `no-provenance`).
 
 ## 13. Dependencies
 
-- RFC 0004 (#69) phase 1 — hard dependency for phase 1.
-- RFC 0005 (#71) phase 1 — hard dependency for phase 1.
-- REG-FR-10 compare-and-swap store meeting S1–S12 — hard dependency for phase 2; its design is RFC 0007
-  "App Platform registry store" (#73), which must list S1–S12 as requirements it meets.
+- RFC 0004 (#69) phase 1 — hard dependency.
+- RFC 0005 (#71) phase 1 — hard dependency.
 
 ## 14. Open questions and decisions
 
-1. **Separate approve step?** No (alternative 1).
-2. **Unknown contributors?** Sticky, cleared only by publish or discard.
-3. **Restore?** Only the recorded predecessor of `head`, within 30 days.
-4. **Service accounts?** Not eligible by default; automation drafts need a user.
-5. **Approval for delete?** Out of scope.
-6. **Approval comments?** Deferred to AUD-FR-05.
-7. **Enforce before the CAS store?** **No** (revision 8): rejected after seven review rounds
-   (alternative 7). The owner may prefer to dismiss the enforcement half until the store RFC exists;
-   the attribution half stands on its own.
+1. **Unknown writers?** Sticky on the draft, cleared only by publishing that draft or discarding it;
+   carried onto the revision with a reason, never as an empty list.
+2. **"Use this version" with a legacy side?** The union of the existing contributors, the selected
+   side and the caller; an unknown side makes it unknown (stricter of the two options, row 133).
+3. **Publish of bytes that aren't the draft's?** The caller is added to the writers (row 132).
+4. **Approval comments?** Deferred to AUD-FR-05.
+5. **Enforcement?** Not in this RFC (revision 18); the follow-up's open questions (separate approve
+   step, restore window, service-account eligibility, delete) are in Appendix A.7. **Owner decision
+   pending:** confirm the narrowing or reverse it.
 
 ## Appendix A — Enforcement design carried to the follow-up RFC (non-normative)
 
@@ -410,7 +488,7 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   trail (row 90). A test forges a contributor list before migration and asserts the draft can't be
   published under `required`.
 - **S5. Readable classification.** An authorized read route returns, per manifest, the backend-computed
-  classification of the current revision (§6.7) **and of every retained history revision**, so the UI
+  classification of the current revision (A.4) **and of every retained history revision**, so the UI
   never classifies from documents a user could have written (rows 74, 100). History rows are classified
   from their own server-owned evidence only — `approved` when it shows `policy: "required"` and
   `satisfied: true`, `rule_off`, `before_rule` or `imported` otherwise — without the current-only `head`
@@ -425,7 +503,7 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   revision History can show or restore, off-policy and imported ones included, not only for approved
   ones; the S4 ring keeps at least as many entries as the document history, and that retention counts
   in the budget and tests (row 101).
-- **S11. Exact authorship index.** As specified in §6.2: one record per manifest hash, server-owned,
+- **S11. Exact authorship index.** As specified in A.2: one record per manifest hash, server-owned,
   never evicted, updated in the same commit as the write it records, with its own ceiling.
 - **S12. Activation record.** Enabling the rule writes, atomically with the policy, a server-owned
   activation record that only `POST policy` with `off` removes. A missing policy with an activation
@@ -518,7 +596,7 @@ Policy resource (server-owned, S2):
     if someone else re-enters those exact bytes later, the index sees only them. The guarantee is
     therefore stated as covering content recorded since the index's coverage start
     (`coverageSince`, stored with S12's activation record and shown in the README); the residual case
-    needs the original author to get another person to re-enter their old text and is listed in §7
+    needs the original author to get another person to re-enter their old text and is listed in A.6
     (T15). Failing closed for all unrecorded content isn't possible — new content is unrecorded too — so
     the RFC scopes the claim instead of overstating it. A test evicts content before migration and
     asserts the documented behaviour.
@@ -564,6 +642,20 @@ The caller's permissions come from their own ID token; no third party's grants a
 The new current revision's evidence copies the predecessor's approver **from the server-owned approval
 history**, never from the document (row 72), and is audited as `restore-approved`.
 
+**Contributor-based refusals carried from revision 18's §6.2** (future only):
+
+- A draft with `"unknown"` contributors can't be published under `required` (`409`
+  `contributors_unknown`: "Nobody can tell who wrote this draft, so it can't be published under the
+  approval rule. Discard it, then recreate it — the person who recreates it becomes its author, and
+  another publisher can publish it.").
+- Under `required` a 17th distinct contributor is refused (`409` `too_many_contributors`); under `off`
+  the save succeeds and the draft becomes `"unknown"` (as phase 1 does).
+- The deny-only check computes the caller's `loginHash` and `emailHash` under every key ID present in
+  the contributor records; if a record's key is missing, the publish is refused with
+  `identity_key_missing` (checked before `contributors_unknown`), with a `warn` log (row 121), so losing
+  a key never makes a re-created author eligible. Phase 1's material-derived key IDs (row 130) make the
+  missing key detectable.
+
 **Add samples** saves drafts only and lists them as "Saved as drafts. Another publisher must publish
 them."
 
@@ -581,6 +673,60 @@ these outcomes are not expected outside bugs or direct storage access; the gauge
 process from the store on a 60 s timer using the app's service account, which needs no request context
 on the CAS store (row 73), with `entire_registry_evidence_check_last_success_timestamp_seconds`. The
 policy gauge reports the enforced state: `off` or `required` (row 75).
+
+### A.5 Use cases, UI and server-computed approval state (moved from §5, §6.6 and §8 in revision 19)
+
+Use cases: **change control** (Ana drafts; her **Publish** is disabled: "You edited this draft. A
+publisher who didn't edit it must publish it."; Ben reviews the diff and publishes); **the reviewer
+edits** (Ben fixes a typo and becomes a contributor; a third publisher must publish); **automation**
+(a CI service account saves drafts; Ben publishes after confirming "I reviewed this change and didn't
+write its source."); **emergency rollback** (the approved predecessor, replaced at most 30 days ago, in
+one step); **break glass** (a settings administrator turns the rule off through `POST policy`, audited
+at `warn`; that revision is labelled "Published while the approval rule was off").
+
+`publish-preview` and the draft reads would return a server-computed `approval` block (`policy`,
+`state`, contributor logins and kinds, `callerIsContributor`, `canPublish`, `reason`) from the same
+function the publish route uses; revision classifications for the Manifests list, header and History
+come from the S5 route (row 74). Revision evidence would gain `policy`, `satisfied`, `approvedBy`,
+`automationAck` and `legacyContentAck` as **server-owned** fields on the CAS store, under schema `v: 2`
+of the digest (with `generation`).
+
+UI: **Approval rule setting** (shown to callers with the full set and `plugins:write`):
+`RadioButtonGroup` (`Off`/`Required`) in a `Field`; `Checkbox` "Service accounts can publish under this
+rule" (disabled while Off); turning it off opens a `ConfirmModal`. **Badges** from the S5 route:
+`Waiting for review`, `Not approved`, `Before approval rule`, with the reason in visible text and a
+`Toggletip`. **Publish:** RFC 0004's review `Modal` gains the approval section, the automation
+`Checkbox` and, for unknown contributors, an `Alert` with **Discard draft**. **History:** "Approved by"
+only for revisions whose server-owned evidence satisfies the rule (row 95); `Badge`s `Published while
+rule was off`, `Before approval rule`, `Rollback`. Audit: `approvalPolicy`, `policy-change` (`warn`
+when off), `restore-approved`, `publish-refused`. Success metric:
+`max by (namespace) (entire_registry_current_revisions_outside_rule{reason=~"unapproved|evidence_mismatch|stale_replay"})`
+stays 0.
+
+### A.6 Threats to the approval rule (moved from §7 in revision 19)
+
+| #    | Threat                                                                                                                | Mitigation in the follow-up                                                                                                                                          |
+| ---- | --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1b  | Author re-created under a new UID                                                                                     | Deny-only keyed login/email hash check; absent values never compared                                                                                                 |
+| T2   | Self-publishing through automation                                                                                    | SA publishers need the policy flag; automation-written drafts need a user publisher and an acknowledgement; flag kept in server-owned history                        |
+| T3   | Draft or current changes between review and publish                                                                   | RFC 0004 `summaryDigest`; conditional write (S1)                                                                                                                     |
+| T5   | Old text laundered into a new draft                                                                                   | Server-side inheritance bound to generation and manifest hash                                                                                                        |
+| T6   | Policy reverted or relaxed outside `POST policy` (stale save, provisioning, forged write)                             | Server-owned policy resource with conditional writes (S1, S2); provisioning only tightens                                                                            |
+| T7   | Rollback to old, unreviewed or forged content                                                                         | Only the recorded predecessor of `head`, within 30 days by server time, matching server-owned history                                                                |
+| T8   | Rule turned off to self-publish                                                                                       | Only through `POST policy` by settings administrators; audited at `warn`; revision labelled `rule_off`                                                               |
+| T9b  | Forged evidence, history or replayed snapshots                                                                        | Server-owned fields (S2), monotonic `head` (S3); classification flags anything else                                                                                  |
+| T11  | Cross-replica lost updates                                                                                            | Conditional writes on the CAS store (S1)                                                                                                                             |
+| T13  | Contributor cap as lockout                                                                                            | Discard always allowed; any non-contributor can publish                                                                                                              |
+| T14b | Enforcement claimed on a store that can't enforce                                                                     | No `required` before the CAS store meets S1–S12                                                                                                                      |
+| T15  | Original author republishes content written and evicted before the index's coverage start, re-entered by someone else | Out of the index's knowledge; guarantee scoped to content recorded since `coverageSince`, documented; deny-only identity checks still apply to recorded contributors |
+
+### A.7 Open questions for the follow-up (moved from §14 in revision 19)
+
+Taken with the stricter option in revisions 1–17, for the follow-up's owner to confirm: publishing by
+a non-contributor is the approval, with no separate approve step; unknown authorship blocks publishing;
+one-step rollback only to the recorded predecessor of `head`, within 30 days; service accounts not
+eligible publishers by default, and automation-written drafts need a user; a lost policy is inferred as
+`required`; approval for delete is out of scope.
 
 ## 15. Review log
 
@@ -708,3 +854,14 @@ policy gauge reports the enforced state: `off` or `required` (row 75).
 | 120 | Copilot (PR comment on ce2b582/3ef4a13, #1)                                                                     | Security: content written and evicted before migration has no index record, so its author could publish it after someone re-enters it.                                                                                                                                              | Guarantee scoped to content recorded since `coverageSince` (stored with S12, shown in the README); residual risk T15 documented; test added (§6.2, §7).                                                                                                                                                                                                                                 |
 | 121 | Copilot (same comment, #2)                                                                                      | Missing-key refusal code inconsistent (`contributors_unknown` vs `identity_key_missing`).                                                                                                                                                                                           | Always `identity_key_missing`, checked before `contributors_unknown` (§6.2).                                                                                                                                                                                                                                                                                                            |
 | 122 | Claude (decision)                                                                                               | Ten more findings on phase-2 enforcement (Copilot review of c1b02c7: 4996842758 … 4996842954; Codex 4996778004), all about a phase that depends on RFC 0007 and can't ship before it. The owner was asked to choose between the split and dropping enforcement and hasn't answered. | **Narrowed to attribution** in revision 18 (§6.1): enforcement is no longer proposed here, so no enforcement claim ships. The design and S1–S12 move to Appendix A as non-normative input for a follow-up RFC after RFC 0007 is accepted (`RFC backlog` #70), and these findings carry over to it. Phase-2 requirement rows removed from approvals.md. The owner can reverse this.      |
+| 123 | Codex (4996860500, review of 5489a2c)                                                                           | Phase 1 cleared draft contributors on publish and pointed at the deferred server-owned approval history, so retained revisions lost their stable writer and publisher identities.                                                                                                   | New confidential revision provenance record in RFC 0005's encrypted envelope, written with the publish, pruned with History, cross-checked against the revision, with an authorized read route that returns display fields and per-response person references only (§6.4).                                                                                                              |
+| 124 | Copilot (PR comment 7901212740 #1; 4997058428)                                                                  | The phase-1 `approval` block asserted `policy: "required"`, `satisfied: true` and `approvedBy` although nothing is approved, and couldn't carry unknown writers.                                                                                                                    | Replaced by an attribution-only `attribution` block (`writers`, `writerCount`, `writersState`, `unknownReason`, `publisher`, `automation`, `candidateHash`, `contentDigest`); approval fields moved to Appendix A.5 (§6.5, T14).                                                                                                                                                        |
+| 125 | Copilot (PR comment 7901212740 #3; 4997058332, 4997058471)                                                      | Enforcement stayed normative outside the appendix: summary, goals, use cases, §6.2 refusals, §6.6 approval state, §7 threats, §8 controls, audit, docs, dependencies, cons.                                                                                                         | Moved to Appendix A.3, A.5, A.6 and A.7; §1–§14 now describe attribution only, with no policy, route, refusal, classification or control.                                                                                                                                                                                                                                               |
+| 126 | Copilot (PR comment 7901212740 #2; 4996946134)                                                                  | §6.3 required `generation` while §12 excluded it in phase 1, so implementations could produce different digests.                                                                                                                                                                    | One exact digest schema `v: 1` without `generation`, every key always present (`null` when absent), checked by a fixture file; a later schema must be `v: 2` (§6.3, APR-FR-03).                                                                                                                                                                                                         |
+| 127 | Copilot (4997058452)                                                                                            | No confidential per-revision provenance store in phase 1.                                                                                                                                                                                                                           | Duplicate of row 123.                                                                                                                                                                                                                                                                                                                                                                   |
+| 128 | Copilot (4996946158, 4997058312)                                                                                | A 64-character login bound doesn't bound serialized size; the ~600-byte estimate was wrong, and the budget covered future approval rings.                                                                                                                                           | Logins bounded to 128 bytes of escaped JSON, cut on a code-point boundary; compact block ≈1.2 KiB at worst; APR-NFR-01 measures the escaped worst case of phase-1 storage, including provenance records, and keeps the representative 200-manifest criterion (§6.2, §6.5).                                                                                                              |
+| 129 | Copilot (4997058249)                                                                                            | Capacity-blocked orgs keep publishing under RFC 0005 but would record nothing, contradicting "attribution for every published revision".                                                                                                                                            | Such publishes record `writersState: "unknown"`, `unknownReason: "capacity-blocked"` and the publisher's login, display "drafts not recorded", and are tested; the rollout claim is scoped (§6.5, §12).                                                                                                                                                                                 |
+| 130 | Copilot (4997058409)                                                                                            | Sequential key IDs can collide when two servers generate keys at once and overwrite each other.                                                                                                                                                                                     | Key IDs derived from the key material; a key is used only after read-back from the persisted settings; unmatched key IDs reported as not verifiable; concurrent-initialisation test (§6.2).                                                                                                                                                                                             |
+| 131 | Copilot (4997058276)                                                                                            | The APR-SEC-03 scan looked only for prefixes, which keyed hashes don't have.                                                                                                                                                                                                        | The scan rejects the confidential field names (`actorHash`, `loginHash`, `emailHash`, `keyId`) at any depth and searches settings and every route response for the fixture's known hash values (APR-SEC-03).                                                                                                                                                                            |
+| 132 | Copilot (4997058354)                                                                                            | A restore without a draft had no defined writers and would clear an unrelated pending draft's contributors.                                                                                                                                                                         | A restore copies the selected revision's attribution (or records `unknown`, `no-provenance`), records the caller as publisher and leaves any pending draft untouched; a `direct` publish adds the caller to the writers; tests (§6.5).                                                                                                                                                  |
+| 133 | Copilot (4997058377)                                                                                            | "Use this version" with a legacy conflict side dropped its unknown provenance.                                                                                                                                                                                                      | Provenance comes from the selected side and is merged with the existing contributors and the caller; an unknown side makes the set unknown; test (§6.2).                                                                                                                                                                                                                                |
