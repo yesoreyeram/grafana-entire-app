@@ -558,6 +558,14 @@ and inside mixed text. For each element of a param:
    array param, a multi-value variable yields one element per value, and a value with a comma stays one
    element. In a **scalar** param, a single value is used as is and a multi-value variable is refused
    (the param can't hold several values).
+
+   **Custom All value.** When **All** is selected and the variable has a custom all value (say `*`),
+   scenes returns that string directly and never calls the formatter, so the callback collects nothing.
+   The rule is: a whole reference whose callback collected nothing, but whose `replace` call returned a
+   non-empty string, yields that returned string as **one** element, in array and scalar params alike.
+   So the custom all value is passed through, never dropped. Without a custom all value, All is
+   expanded value by value and is subject to the selection limit above.
+
 2. **Anything else** (literal text, `prefix-$v`, several references, or an explicit format such as
    `${v:csv}`): the element becomes **one** string, the full return value of
    `srv.replace(element, scopedVars)`. Nothing is dropped and nothing is split. An explicit format is
@@ -581,6 +589,8 @@ Jest tests cover:
 - a value with a comma;
 - `${v.prop}` with a single-value and a multi-value variable, in array and scalar params;
 - a multi-value variable in a scalar param;
+- **All** with a custom all value `*`, in a scalar and an array param (one element `*`), and **All**
+  without one (expanded per value);
 - an unknown variable and an unknown property (query fails, nothing sent), and a valid empty property
   value (sent);
 - `scopedVars` entries (a repeated panel's variable, `$__interval`) and built-ins (`$__from`,
@@ -852,3 +862,4 @@ upstream calls; one SQL cell is still read whole by the driver.
 | 70  | Copilot (12:35Z, on 44c17ad)               | Name conversion can exceed 64 characters with suffixes and leaves `text`/`value` usable                                                         | No change: fixed in 462f8ee (row 19) and 1f62f35 (row 34): `_prop` suffix for reserved names, length-aware cut before suffixes, tests for a 65-letter name and a 64-character name needing `_2`, fuzz target (§5.2 step 8, §8, VAR-FR-03)                                                                                                                                      |
 | 71  | Verification against `mvp` (this round)    | The shared matcher on `mvp` (#63) also matches the JSON-string-escaped form; the RFC named three forms and `secrets()` in `datasource.go`       | Drop rule uses all four forms of `redactValues` (raw, query, path, JSON-string); references point at `pkg/plugin/redact.go`; #63 and #67 marked done on `mvp` (§1, §5.2 step 4, T3, §8, §9, VAR-SEC-02)                                                                                                                                                                        |
 | 72  | Copilot (overview on 9b01241, unpublished) | The PR description still says the frame uses `__text`/`__value`, contradicting §5.2 step 6                                                      | PR description corrected to `text`/`value` (and to drop-not-redact, text-only truncation); RFC unchanged                                                                                                                                                                                                                                                                       |
+| 73  | Codex (P2)                                 | With a custom All value scenes bypasses the formatter, so whole references collected nothing                                                    | A whole reference that collected nothing but returned a non-empty string yields that string as one element; scalar and array tests (§5.5)                                                                                                                                                                                                                                      |
