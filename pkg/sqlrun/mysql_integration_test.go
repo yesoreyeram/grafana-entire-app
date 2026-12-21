@@ -192,6 +192,61 @@ func TestMySQLQueryTimeout(t *testing.T) {
 	}
 }
 
+// The statement timeout is set on the server before every statement
+// (SQL-NFR-07), so a query that turned it off doesn't carry over to the next,
+// and a long statement is stopped by the server with its timeout error.
+func TestMySQLServerSideStatementTimeout(t *testing.T) {
+	db := openMySQLTestDB(t, Limits{Timeout: 1500 * time.Millisecond, RowLimit: 10})
+	variable, want := mysqlTimeoutVariable, "1500"
+	if mysqlIsMariaDB(t, db) {
+		variable, want = mariadbTimeoutVariable, "1.500000"
+	}
+	_, _ = db.Query(context.Background(), sqltemplate.Statement{SQL: "SET SESSION " + variable + " = 0"})
+	frame, err := db.Query(context.Background(), sqltemplate.Statement{SQL: "SELECT CAST(@@SESSION." + variable + " AS CHAR) AS timeout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := frame.Fields[0].ConcreteAt(0); got != want {
+		t.Errorf("%s = %v, want %s", variable, got, want)
+	}
+
+	// A cross join that counts for far longer than the timeout is stopped on
+	// the server, not left running after the client gives up.
+	_, err = db.Query(context.Background(), sqltemplate.Statement{SQL: `SELECT COUNT(*) /* entire-timeout-probe */ FROM
+		information_schema.columns a, information_schema.columns b, information_schema.columns c, information_schema.columns d`})
+	if !IsTimeout(err) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	if n := mysqlRunningProbes(t, db); n != 0 {
+		t.Errorf("%d statements still run on the server after the timeout", n)
+	}
+}
+
+// mysqlRunningProbes counts the timeout probes the server still runs, a
+// moment after the client gave up. The pattern is split so this query doesn't
+// count itself.
+func mysqlRunningProbes(t *testing.T, db *DB) int64 {
+	t.Helper()
+	time.Sleep(500 * time.Millisecond)
+	frame, err := db.Query(context.Background(), sqltemplate.Statement{SQL: `SELECT COUNT(*) AS n
+		FROM information_schema.processlist WHERE info LIKE CONCAT('%entire-timeout', '-probe%')`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := frame.Fields[0].ConcreteAt(0)
+	return n.(int64)
+}
+
+// mysqlIsMariaDB reports whether the test server is MariaDB.
+func mysqlIsMariaDB(t *testing.T, db *DB) bool {
+	t.Helper()
+	version, err := db.Check(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Contains(version, "MariaDB")
+}
+
 // Without allowed_internal_networks the policy refuses the loopback database
 // before any byte is sent (SQL-NFR-06).
 func TestMySQLDialsThroughHostPolicy(t *testing.T) {

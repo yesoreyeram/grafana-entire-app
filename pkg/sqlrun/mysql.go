@@ -3,10 +3,13 @@ package sqlrun
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
 	"strconv"
+	"sync/atomic"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
@@ -57,14 +60,89 @@ func mysqlConfig(ep *sqlconn.Endpoint, opts Options) *mysql.Config {
 	return cfg
 }
 
-// mysqlReadOnlySession makes the session read-only before every statement:
-// MySQL commits DDL implicitly, so a read-only transaction alone doesn't stop
-// CREATE or DROP, and an earlier statement may have switched the mode back.
-func mysqlReadOnlySession(ctx context.Context, conn *sql.Conn, _ Limits) (context.Context, error) {
+// MySQL's and MariaDB's names for the session's server-side statement
+// timeout (SQL-NFR-07). MySQL counts milliseconds and applies it to SELECT
+// statements; MariaDB counts seconds and applies it to every statement.
+const (
+	mysqlTimeoutVariable   = "max_execution_time"
+	mariadbTimeoutVariable = "max_statement_time"
+)
+
+// mysqlUnknownVariable is the error number of a SET naming a system variable
+// the server doesn't have (ER_UNKNOWN_SYSTEM_VARIABLE).
+const mysqlUnknownVariable = 1193
+
+// execer runs a statement that returns no rows; *sql.Conn is one.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// mysqlSession prepares the connections of one MySQL or MariaDB pool before
+// every statement.
+type mysqlSession struct {
+	// mariadb is set once the server refused MySQL's timeout variable, so
+	// later statements of the pool set MariaDB's directly.
+	mariadb atomic.Bool
+}
+
+// newMySQLSession returns the session hook of a new pool.
+func newMySQLSession() sessionHook {
+	return (&mysqlSession{}).prepare
+}
+
+// prepare makes the session read-only (SQL-NFR-01) and sets the server-side
+// statement timeout (SQL-NFR-07) before every statement: MySQL commits DDL
+// implicitly, so a read-only transaction alone doesn't stop CREATE or DROP,
+// and an earlier statement may have switched the mode back or changed the
+// timeout. The timeout stops the statement on the server; without it the
+// context deadline only closes the connection and the server keeps running
+// the statement.
+func (s *mysqlSession) prepare(ctx context.Context, conn *sql.Conn, l Limits) (context.Context, error) {
+	return ctx, s.apply(ctx, conn, l)
+}
+
+func (s *mysqlSession) apply(ctx context.Context, conn execer, l Limits) error {
 	if _, err := conn.ExecContext(ctx, "SET SESSION TRANSACTION READ ONLY"); err != nil {
-		return nil, err
+		return fmt.Errorf("could not make the session read-only: %w", err)
 	}
-	return ctx, nil
+	if err := s.setStatementTimeout(ctx, conn, l.Timeout); err != nil {
+		return fmt.Errorf("could not set the server-side statement timeout: %w", err)
+	}
+	return nil
+}
+
+// setStatementTimeout sets MySQL's max_execution_time, or MariaDB's
+// max_statement_time once the server has refused MySQL's variable. A server
+// with neither is refused rather than left without a server-side timeout.
+func (s *mysqlSession) setStatementTimeout(ctx context.Context, conn execer, timeout time.Duration) error {
+	if !s.mariadb.Load() {
+		_, err := conn.ExecContext(ctx, mysqlTimeoutStatement(timeout))
+		if !isUnknownVariable(err) {
+			return err
+		}
+		s.mariadb.Store(true)
+	}
+	_, err := conn.ExecContext(ctx, mariadbTimeoutStatement(timeout))
+	return err
+}
+
+// mysqlTimeoutStatement sets MySQL's timeout in whole milliseconds. The value
+// is a number formatted here, never text from a manifest or a query.
+func mysqlTimeoutStatement(timeout time.Duration) string {
+	return "SET SESSION " + mysqlTimeoutVariable + " = " + strconv.FormatInt(timeout.Milliseconds(), 10)
+}
+
+// mariadbTimeoutStatement sets MariaDB's timeout in seconds, to the
+// millisecond.
+func mariadbTimeoutStatement(timeout time.Duration) string {
+	return "SET SESSION " + mariadbTimeoutVariable + " = " + strconv.FormatFloat(timeout.Seconds(), 'f', 3, 64)
+}
+
+// isUnknownVariable reports whether err is the server refusing a system
+// variable it doesn't have.
+func isUnknownVariable(err error) bool {
+	var myErr *mysql.MySQLError
+	return errors.As(err, &myErr) && myErr.Number == mysqlUnknownVariable
 }
 
 // mysqlLogger sends the driver's own messages (dropped connections, protocol

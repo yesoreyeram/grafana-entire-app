@@ -298,8 +298,13 @@ dropped with a warning).
 
 Every sql query runs in a read-only transaction that is always rolled back. PostgreSQL sessions
 also default to read-only and stop statements at the timeout server-side; MySQL sessions are set
-read-only before every query, because MySQL commits DDL implicitly, and a statement is stopped at
-the timeout by closing its connection. MySQL connections can't read files on the Grafana server
+read-only before every query, because MySQL commits DDL implicitly, and get the timeout as
+`max_execution_time` (MariaDB: `max_statement_time`, detected once per connection), so the server
+stops the statement instead of running on after its connection is closed. MySQL applies
+`max_execution_time` to `SELECT` statements only, and a statement can still raise its own limit
+(MySQL's `MAX_EXECUTION_TIME` hint, MariaDB's `SET STATEMENT … FOR`); for a hard cap, also set a
+limit on the server (MySQL's global `max_execution_time`, MariaDB's `MAX_STATEMENT_TIME` on the
+user). A server that has neither variable is refused. MySQL connections can't read files on the Grafana server
 (`LOAD DATA LOCAL INFILE`), never send the password in clear text and run one statement per query;
 `DECIMAL` columns become numbers. SQL Server has no read-only transactions: statements run in a
 transaction that is always rolled back, which undoes their changes unless the statement commits it
