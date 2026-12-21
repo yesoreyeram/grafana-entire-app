@@ -86,3 +86,15 @@ You are the security architect for **Entire**. Manifests let users make the Graf
 - **Retries never cross a control** (RFC 0011 §6.4): only idempotent requests, only before the request is
   written or on 429/502/503/504; policy, binding, redirect and size refusals are never retried; each retry
   is a clone of the original request through the same send path.
+- **Names that become SQL text are scoped, refused rather than escaped, and qualified** (RFC 0012, #82):
+  an identifier comes only from a declared scope (allow-list or catalog inside the manifest's `browse`
+  schemas), is emitted from the canonical name, always schema-qualified (search paths put `pg_catalog`
+  first), with quote, bracket, backslash and comma characters refused; system schemas are compared
+  case-folded; foreign, external and remote-engine tables are never eligible (they dial around the host
+  policy).
+- **The compiler's lexer must match the database's** (RFC 0012 §6.2): pin the session settings that
+  change lexing (MySQL `sql_mode` `ANSI_QUOTES`/`NO_BACKSLASH_ESCAPES`, PostgreSQL
+  `standard_conforming_strings`, SQL Server `QUOTED_IDENTIFIER`) before every statement, and test against
+  real databases: a fuzz target that re-lexes with our own lexer can't find a shared misunderstanding.
+- **Anything a caller can make the plugin re-read is throttled per key**, not only single-flighted
+  (RFC 0012 §6.4): random values otherwise cost one backend read each.
