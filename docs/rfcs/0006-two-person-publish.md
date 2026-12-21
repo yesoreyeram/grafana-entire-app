@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 15)                                                                                                                                                                         |
+| Status         | Draft (revision 16)                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -141,7 +141,10 @@ registry store", #70) must provide them, and this RFC's phase 2 doesn't start un
   history (`approved`, `head`) and the policy are writable **only** by the app backend's service
   account (an admission check or a separate resource users have no write permission on). Users,
   including org admins, change them only through the app's routes, which apply the rule. This removes
-  forged evidence, forged history and forged policy (rows 9, 27, 36, 45, 63).
+  forged evidence, forged history and forged policy (rows 9, 27, 36, 45, 63). The same holds for the
+  **publication fields themselves** — the current revision's manifest bytes, which revision is current,
+  and history — so a direct user write that changes what connections run is rejected at the storage
+  boundary even when it leaves approval fields untouched (row 113); a test attempts exactly that.
 - **S3. Monotonic history.** `head` per manifest (latest authorized revision, manifest hash, entry
   generation, a `seq` that only grows) is updated in the same conditional write as the entry, so it
   can't regress (rows 44, 59, 62).
@@ -213,9 +216,12 @@ Policy resource (server-owned, S2):
 }
 ```
 
-- `approval` is `off` or `required`; an unknown value is enforced as `required`. **A missing or
-  unreadable policy resource** is `off` only on first initialization — when the store also holds no
-  approval history, no `head` and no evidence with `policy: "required"`. If any of those exist, the
+- `approval` is `off` or `required`; an unknown value is enforced as `required`. A policy resource
+  that **can't be read or decoded** (store error, bad data) is never treated as absent: the backend
+  enforces `required` and refuses publishes with `503 policy_unavailable` until a read succeeds
+  (row 114). **A policy resource that reads back as absent** is `off` only on first initialization —
+  when successful reads show no S12 activation record, no approval history, no `head` and no evidence
+  with `policy: "required"`. If any of those exist, the
   backend enforces `required`, logs `error` and reports it in the policy gauge until `POST policy`
   writes a policy again (fail closed; row 89). `serviceAccountApprovers`
   (default `false`, a missing value reads as `false`) is part of the same server-owned resource, so it
@@ -275,6 +281,16 @@ the org-readable `jsonData` (row 68):
     publisher can't pass the check and then race the same bytes in through another entry; a conflict
     retries the whole check. A two-backend test races a publish with a draft write of the same bytes
     in another entry.
+  - **Inherited on every draft write, sticky across edits (row 115).** When a draft write's content
+    hash has an index record, the record's identity hashes (with their key IDs), its `automation` bit
+    and its `unknownProvenance` bit are added to the draft's contributors, where they stay until
+    publish or discard. Editing the pasted text into new content therefore keeps the original authors
+    as contributors. A test runs eviction → paste → edit → publish by the original author and expects
+    a refusal.
+  - **Unknown authorship is permanent too (row 116).** Any publish, under any policy, whose draft
+    carried `"unknown"` contributors sets `unknownProvenance` on the published content's index record,
+    so it stays covered after its revision leaves every history; a test covers an off-policy publish of
+    a draft with unknown contributors, then rollover.
   - **Publish check.** Refuse (`publisher_is_contributor`) when any of the caller's identity hashes,
     computed under **every** key ID present in the record, is in it; refuse with
     `identity_key_missing` when a key ID the record uses is unavailable (row 110). `automation` makes
@@ -381,8 +397,9 @@ a **display cap**, not truncation — the full set (up to 16) stays in the serve
 and the audit line, and inheritance uses the full set (row 94). Logins only in the evidence the UI
 shows; actor and identity hashes live in the server-owned approval
 history. History revisions keep a compact block: `{v, kind, policy, satisfied, approvedBy.login,
-contributorCount, automation, candidateHash}` without contributor logins, at most about 260 bytes with
-a 64-character approver login (the full block stays on the current revision and in the server-owned
+writers (up to 5 logins), contributorCount, automation, candidateHash}`, at most about 600 bytes with
+64-character logins, so "Written by" stays readable for every displayed revision in both phases
+(row 117) (the full block stays on the current revision and in the server-owned
 approval history). APR-NFR-01's budget test measures the **worst-case serialized size** — 64-character
 logins, 5 contributors on the current revision, full history, the approval history ring and
 tombstones — of the whole stored object, together with RFC 0005's draft data where they share a
@@ -470,9 +487,9 @@ All components from `@grafana/ui`; sentence case.
 `entire_registry_evidence_check_last_success_timestamp_seconds`.
 
 **Tests.** Phase 1: contributor recording, sticky `"unknown"` (missing, empty, undecodable, legacy then
-another user's save, overflow under `off`), server-side inheritance bound to generation and hash,
-pasting old text, keyed hashes and absent email, no identity data in `jsonData` or responses. Phase 2:
-the publish decision table (every refusal code, two users without email, re-created user with a long
+another user's save, overflow under `off`), keyed hashes and absent email, "Written by" readable on
+every History row, no identity data in `jsonData` or responses. Phase 2: server-side inheritance bound to generation and hash, pasting old text, the authorship
+index (eviction, paste, edit; unknown provenance; key rotation and loss); the publish decision table (every refusal code, two users without email, re-created user with a long
 login, SA publisher with the flag off and on, automation draft without a user); restore of the recorded
 predecessor within and after 30 days, of a non-predecessor, of an automation revision, with a tampered
 approver; classification order including replay after a deletion tombstone and the first-enable
@@ -655,3 +672,10 @@ No feature flag: the rule is the switch and defaults to `off`.
 | 110 | Copilot (PR comment on 060fe03, #5)                                                                             | Security: key loss for evicted authors escaped the fail-closed check.                                                                                                                            | Every index entry carries its key ID; lookups compute under all key IDs in the record and refuse with `identity_key_missing` if any is unavailable (§6.2).                                                                                                                                                                                                                              |
 | 111 | Copilot (PR comment on 060fe03, #1)                                                                             | Security: enabling on an empty org and then losing the policy fell back to `off`.                                                                                                                | S12 activation record written atomically with the enable; a missing policy with the record present enforces `required` (§6.1).                                                                                                                                                                                                                                                          |
 | 112 | Copilot (PR comment on 060fe03, #7)                                                                             | Phase-2 gate still said S1–S6.                                                                                                                                                                   | All gates say S1–S12 and name RFC 0007 (#73) (§6.8, §7, §12, §13).                                                                                                                                                                                                                                                                                                                      |
+| 113 | Copilot (4996758287, review of d5f11a9)                                                                         | Security: S2 didn't stop direct user writes to the live manifest bytes or current-revision selection.                                                                                            | S2 extended to publication fields; direct writes rejected at the storage boundary even with approval fields untouched (§6.1).                                                                                                                                                                                                                                                           |
+| 114 | Copilot (4996758304)                                                                                            | Security: an unreadable policy was treated like an absent one.                                                                                                                                   | Read or decode failures enforce `required` and refuse publishes with `policy_unavailable`; only a successful absent read can mean first initialization (S12 still applies) (§6.1).                                                                                                                                                                                                      |
+| 115 | Copilot (4996758363)                                                                                            | Security: pasting evicted content, then editing it, dropped the original authors.                                                                                                                | Index hits on any draft write add the record's identities to the draft's contributors, sticky across edits (§6.2).                                                                                                                                                                                                                                                                      |
+| 116 | Copilot (4996758325)                                                                                            | Security: off-policy publishes with unknown contributors left no permanent marker.                                                                                                               | Any publish of a draft with `"unknown"` sets `unknownProvenance` in the index (imports were seeded in row 109) (§6.2).                                                                                                                                                                                                                                                                  |
+| 117 | Copilot (4996758427)                                                                                            | The compact history block dropped writer logins, losing "Written by".                                                                                                                            | Compact block keeps up to 5 writer logins (~600 bytes), budgeted (§6.5).                                                                                                                                                                                                                                                                                                                |
+| 118 | Copilot (4996758444)                                                                                            | Phase split of tests and requirements.                                                                                                                                                           | Inheritance and index tests moved to phase 2 in §9; phase-1 parts listed per requirement since row 104.                                                                                                                                                                                                                                                                                 |
+| 119 | Copilot (4996758340, 4996758388, 4996758409, 4996758470, review of d5f11a9)                                     | Non-atomic filter updates; compounding false positives; filter-only key IDs; stale S1–S6 gate.                                                                                                   | Already fixed in ce2b582: exact index updated in the same commit (rows 106, 108), key IDs on every index entry (row 110), gates S1–S12 (row 112).                                                                                                                                                                                                                                       |
