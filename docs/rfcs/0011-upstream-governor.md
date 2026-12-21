@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 7)                                                                                                                                                                                                                            |
+| Status         | Draft (revision 8)                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
@@ -217,16 +217,23 @@ process caps (256 in flight plus 1 024 waiters, far below the table size). Evict
   its state has recovered to a new entry's (the bucket refills to a quarter within 15 s; the fault
   window empties within 30 s; the breaker
   closes after its cool-down, at most 5 min plus its probe), so tombstones are short-lived.
-- **Bounds and fairness.** Tombstones are bounded process-wide (20 000) and per org by the same fair
-  share as entries, `max(64, capacity / number of orgs holding entries or tombstones)`. Eviction takes
-  the least recently used entry from the org holding the most entries; an org below its fair share is
-  always admitted. An org over its fair share whose entries can only be compacted, with its tombstone
-  share full, can't create new entries (503, plugin, "too many active connections on this server", and a
-  metric): the org that generates the churn is the one refused, its existing protections are never
-  reset, and other orgs keep working.
+- **Breaker tombstones decay to suspect markers** (revision 8). Bucket and fault-history tombstones
+  recover within 30 s and are then deleted. A breaker tombstone can't recover on its own (only a
+  successful probe closes a breaker), so after one hour without traffic for its key, or earlier under
+  storage pressure, it decays to an 8-byte **suspect marker** (key hash) in a fixed ring of 65 536
+  markers (512 KiB). A re-created entry whose key is a suspect starts **half-open**: its first attempt is
+  the probe, so decay is never more permissive than one probe.
+- **Bounds and fairness.** Tombstones are bounded process-wide (20 000) and per org at **half** of that
+  at most and otherwise by the fair share `max(64, capacity / number of orgs holding entries or
+tombstones)`. When storage is full, the oldest breaker tombstone of the org holding the most
+  tombstones decays to a suspect marker, which always frees space, so an org below its fair share is
+  always admitted, live entries included (eviction takes the least recently used entry from the org
+  holding the most). The suspect ring overwrites its oldest marker, and each org may hold at most half
+  of it, so one org can't push out another's markers faster than its own.
 
-Neither eviction nor compaction ever resets a bucket, a retry budget or a breaker to a more permissive
-state.
+Neither eviction, compaction nor decay resets a bucket, a retry budget or a breaker to a more permissive
+state than one half-open probe. Residual R6: a key idle for longer than the suspect ring's turnover may
+restart closed.
 
 ### 6.2 Limits and who sets them
 
@@ -416,8 +423,10 @@ when the server closed it before the first response byte), and HTTP/2 on `REFUSE
 uncovering `GOAWAY` (up to six times). The governor therefore uses **two transports** per connection,
 both built from the same SDK options, dialer, host policy and middlewares:
 
-- the **pooled** transport (keep-alives, HTTP/2 when negotiated) for requests whose policy allows
-  retries: `GET`/`HEAD` queries and health requests, and opted-in `POST` queries, when `maxRetries > 0`;
+- the **pooled** transport (keep-alives, HTTP/2 when negotiated) for a send whose request policy allows
+  retries (`GET`/`HEAD` queries and health requests, opted-in `POST` queries) **and** whose call still
+  has at least one retry left, both in `maxRetries` and in the two retry budgets (revision 8: chosen per
+  send, so the last permitted send of a call always uses the single-use transport);
 - a **single-use** transport (`DisableKeepAlives: true`, HTTP/2 disabled with an empty `TLSNextProto`)
   for every request whose policy forbids a replay: a non-opted `POST` query, every `POST` health request
   (with or without an idempotency header, bodiless or not), and any request when `maxRetries` is 0. A
@@ -425,6 +434,17 @@ both built from the same SDK options, dialer, host policy and middlewares:
   bodies keep their `GetBody`, so 307/308 redirects with a body still work (`redirectPolicy` decides
   them as today). The cost, a new TCP and TLS handshake per such request, falls only on requests that
   opted out of retries.
+
+**Write barrier on pooled HTTP/1 connections** (revision 8). The pooled transport's dialer wraps each
+connection. The `GotConn` callback binds the connection to the attempt and hands it one **send permit**
+from the call's remaining allowance (`maxRetries` left and both retry budgets), reserved before the
+bind. The wrapper's first `Write` after a bind consumes that permit; with no permit it returns an error
+**without writing a byte**. Go then sees a nothing-written failure and may try another idle connection,
+which is refused the same way, until it dials a new connection, whose failure it doesn't retry. A
+post-write replay therefore needs a permit before it can send anything, so a call never exceeds
+`maxRetries`, however many reused connections Go tries in one `RoundTrip`. HTTP/2 connections (which
+multiplex streams) aren't wrapped; their internal retries only re-send streams the upstream provably
+didn't process and are charged as below.
 
 On the pooled transport, internal replays are observed with `httptrace` **per transport round trip**: a
 thin RoundTripper directly around the transport opens a trace scope for each call, so a redirect hop
@@ -449,9 +469,11 @@ States per connection and per destination: `closed` → `open` → `half-open` �
   errors only (dial, TLS and `driver.ErrBadConn` errors); authentication failures, statement errors and
   statement timeouts are configuration or query problems and don't count.
 - **Destination faults** (revision 4) are the subset that says the **destination** is unhealthy, not
-  one connection's credentials or quota: transport errors (dial, TLS, reset), timeouts, 502, 503 and 504. A 429 (quota is per credential) and a 500 (often request-specific) count only for the connection.
-  One connection's bad credentials or exhausted quota therefore can't pause another connection to the
-  same destination.
+  one connection's credentials or quota: refused or reset connections, dial errors, timeouts, and 502, 503 and 504. A 429 (quota is per
+  credential), a 500 (often request-specific) and TLS certificate-verification and client-certificate
+  failures (TLS settings are per connection, revision 8) count only for the connection. One connection's
+  bad credentials, wrong CA or exhausted quota therefore can't pause another connection to the same
+  destination; a test shares a destination between a wrong-CA connection and a correct one.
 - **Not counted anywhere:** 4xx other than 429, every refusal that didn't reach the upstream (host
   policy, binding, budget, breaker), cancellations, `budget=time` expirations and every draft run.
 - **Timeouts** (revision 5) count as faults whenever the attempt actually ran on the upstream for at
@@ -607,9 +629,9 @@ server admins, a hostile or broken upstream, a network attacker.
 **Residual risks.** R1: limits are per replica; N replicas allow N × the limit (documented, shown on the
 bundled dashboard). R2: a viewer who can make the upstream fail can pause interactive queries on that
 connection for a cool-down; alerts keep running. R3: an upstream that answers 200 with an error body is
-invisible to the breaker. R4: on the pooled transport Go may still re-send a retry-enabled request after an idle-connection
-close, or a request the upstream provably never processed; these are charged after the fact (no floor),
-not admitted beforehand (§6.4). R5: slots and queues are enforced from the first release, so a
+invisible to the breaker. R4: on pooled HTTP/2 connections Go may still re-send a stream the upstream provably never processed;
+these are charged after the fact (no floor), not admitted beforehand. HTTP/1 post-write replays need a
+send permit (§6.4). R6: a breaker key idle beyond the suspect ring's turnover may restart closed (§6.1). R5: slots and queues are enforced from the first release, so a
 connection that today runs more than 8 attempts at once (or queues more than 64) is limited on upgrade.
 
 ## 8. UX
@@ -825,3 +847,6 @@ stays within HTTP-NFR-05; gate evidence recorded.
 | 70  | Copilot re-review of aadc942, item 4            | Check now has no path through an open breaker                                                                                                                                                                                                                   | `Gov.Probe` admits it as the half-open probe of both open breakers and records the outcome on both; test with both open (§6.5, §6.7) (revision 7)                                                                                               |
 | 71  | Codex (P2), §6.4                                | A nil `GetBody` breaks 307/308 redirects with a body                                                                                                                                                                                                            | `GetBody` rule removed; redirects keep their body; test (§6.4) (revision 7)                                                                                                                                                                     |
 | 72  | Codex (P2), §6.1                                | Deleting closed entries drops fault history                                                                                                                                                                                                                     | Deletion needs empty fault history; tombstones keep consecutive faults and window counts; nine-faults test (§6.1) (revision 7)                                                                                                                  |
+| 73  | Copilot re-review of d4ef560, item 1 (security) | The pooled transport can exceed `maxRetries` through a post-write HTTP/1 replay of the last permitted retry                                                                                                                                                     | Transport chosen per send (the last permitted send always single-use); a write barrier on pooled HTTP/1 connections requires a send permit before any byte; test: status retry then post-write replay (§6.4) (revision 8)                       |
+| 74  | Copilot re-review of d4ef560, item 2 (security) | Protected breaker tombstones can fill storage and deny a new org                                                                                                                                                                                                | Breaker tombstones decay to 8-byte suspect markers (half-open on re-creation) after 1 h or under pressure; per-org cap of half the storage; R6 (§6.1) (revision 8)                                                                              |
+| 75  | Codex (P2), §6.5                                | A misconfigured connection's TLS failures pause healthy connections to the same destination                                                                                                                                                                     | Certificate-verification and client-certificate failures count only for the connection; shared-destination test (§6.5) (revision 8)                                                                                                             |
