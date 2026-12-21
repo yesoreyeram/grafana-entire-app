@@ -39,6 +39,11 @@ This RFC adds:
 
 Nothing in this RFC lets a user type SQL, and no value ever becomes unquoted SQL text.
 
+**Delivery (revision 9):** phase 1 ships column identifiers with `allow` scopes on all four drivers,
+the position rule and the lexer pinning. Table identifiers, catalog scopes and the schema browser
+(items 1's table part and 2) are designed here but ship only after gate G3 shows, per driver, that the
+eligibility check can be pinned to the object the statement reads, name resolution included (D16).
+
 ## 2. Glossary
 
 - **Identifier param:** a query param with `type: "identifier"`.
