@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                          |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 12)                                                                                                                            |
+| Status         | Draft (revision 13)                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                              |
 | Created        | 2026-12-20                                                                                                                                     |
 | Area           | security, registry, ui                                                                                                                         |
@@ -34,8 +34,9 @@ This RFC gives the registry its **own RBAC actions**, declared as **plugin roles
 | `yesoreyeram-entire-app.registry:read`     | Service accounts only: read published manifests through the app when no read-only permission returns `jsonData` (RFC 0005 (#71) §6.3); granted to no basic role and in no role below |
 
 These six are the RFC's **closed action set**; nothing else is checked under the app's prefix.
-`drafts:read` is defined and checked by RFC 0005 (#71) §6.3 on a verified service-account identity; no
-user role contains it and no route in §6.2 maps to it. Three fixed roles bundle the four user actions — **Manifest author** (`drafts:write`, `drafts:run`), **Manifest
+`drafts:read` and `registry:read` are checked by RFC 0005 (#71) §6.3 on a verified **service-account**
+identity only; no user role contains them, a user holding them (by explicit assignment) is refused like
+any other user, and no route in §6.2 maps to them (§6.1). Three fixed roles bundle the four user actions — **Manifest author** (`drafts:write`, `drafts:run`), **Manifest
 publisher** (author + `manifests:publish`) and **Registry admin** (all four) — and every role is
 **granted to the `Admin` basic role by default**, so an install that does nothing keeps today's
 behaviour exactly. Grafana Enterprise and Cloud can then assign the roles to editors or teams; once
@@ -109,7 +110,9 @@ can draft but not publish (phase 4), and zero direct settings writes needed by a
 - G2. Default behaviour is unchanged: org admins hold every action through role grants; viewers and
   editors hold none.
 - G3. UI and server agree at page load: the UI shows an action exactly when the server would allow it;
-  a grant changed mid-session is caught by the server and the UI asks for a reload.
+  a grant changed mid-session is caught by the server and the UI asks for a reload. The one bounded
+  exception is draft runs, whose datasource cache can disagree with the page for up to 30 s after a
+  grant change (§6.3).
 - G4. Fail closed on every error path, with a clear, value-free message.
 - G5. The plugins' service accounts stay least-privilege; any added `iam` permission is justified.
 
@@ -185,10 +188,24 @@ can draft but not publish (phase 4), and zero direct settings writes needed by a
 ]
 ```
 
-- **`drafts:read`** (RFC 0005 (#71) §6.3, §6.9) is declared as a fourth `roles` entry with **no
-  `grants`**, so no basic role and no user receives it; the datasource's service account gets it through
-  `src/datasource/plugin.json` `iam.permissions` under RFC 0005's prerequisites. RFC 0005 also keeps
-  §6.2's never-published placeholder entries out of `jsonData` (its §6.1).
+- **Service-account roles.** The JSON above is what phase 1 ships (SEC-FR-15). Two more `roles`
+  entries, each with **no `grants`**, are added later:
+  - **Entire registry reader (service accounts)** with `registry:read`, in **phase 2** and only if phase 0
+    found no read-only permission that returns the app's `jsonData`; the datasource's service account then
+    gets `registry:read` through `src/datasource/plugin.json` `iam.permissions` for the published-read
+    route of RFC 0005 §6.3 (§6.5, §12);
+  - **Entire draft reader (service accounts)** with `drafts:read`, with RFC 0005's phase 1, after phase
+    2 has removed the datasource's `plugins:write`; the datasource's service account gets it the same
+    way.
+
+  No `grants` means **no basic role receives them by default**; on Enterprise and Cloud an admin can
+  still assign them to a user or team explicitly. That gives a user nothing: the app answers these two
+  actions only for a verified `X-Grafana-Id` whose subject is a **service account** matching
+  `PluginContext.User` (RFC 0005 §6.3), so a user holding them gets the same `403` as one who doesn't.
+  The packaging test pins both entries without `grants` and pins `registry:read` in the datasource's
+  `iam` only in the fallback case. RFC 0005 also keeps §6.2's never-published placeholder entries out
+  of `jsonData` (its §6.1).
+
 - The plugin ID and type don't change; only `roles` is added. Pages keep no `action` gate (reads are
   open, §4).
 - **Why `drafts:run` is its own action:** running a draft sends requests the publish review hasn't
@@ -232,12 +249,16 @@ process; across replicas see §6.7), so no action depends on reading the registr
   revision and no history deletes the entry (`drafts:write` is enough: nothing was ever published, so
   no reviewed content is lost), unless connections reference the name (looked up as for delete), in
   which case the empty entry stays and the response lists them. An author can then recreate the name.
+  The two outcomes are told apart in the audit line (AUD-FR-04): a removal is logged with the distinct
+  action `remove-unpublished` (the name is gone from the registry), an emptied entry kept for
+  connections with `discard-draft` and `entryKept=true` plus the connection count; a test asserts each
+  outcome's audit fields.
 - **Connection lists in responses are filtered.** Delete, forced delete and discard look connections up
   with the service account, which sees every connection. The complete list decides the in-use outcome
   and goes to the audit line, but the **response** (body and message) lists only connections the caller
   may read and otherwise says "and N connections you can't see"; names and UIDs of hidden connections
   never leave the server. The caller's readable connections come from **one** lookup per response:
-  `ReadableScopes(datasources:read)` on the core-action client (§6.3) returns the caller's
+  `GrantedScopes(datasources:read)` on the core-action client (§6.3) returns the caller's
   `datasources:read` scopes, matched locally against the listed UIDs (`datasources:*` and
   `datasources:uid:*` match all), not one check per connection. It runs after the outcome is decided,
   counts as one call against the per-user and process bounds, and **never changes the response status**:
@@ -258,16 +279,29 @@ revision?}`) returns the server-computed summary of **every** change (breaking a
   entry `etag`, the source (draft or revision number), the **exact stored bytes** of the content to be
   published and of the current manifest, and the summary. `publish` requires that `summaryDigest`; the
   server recomputes it from the stored entry inside the write and refuses a mismatch with `409`
-  `preview_stale`, so a publish commits exactly the bytes the publisher previewed, breaking or not. A
+  `preview_stale`, so a publish commits exactly the bytes the preview covered, breaking or not. A
   direct settings write that replaces the draft but keeps its `etag` (it bypasses the backend, §3)
-  changes the bytes and so the digest; a test replaces the draft that way with content producing the
-  same summary and asserts `preview_stale`. The old `confirmBreaking` flag is gone.
+  **after** the preview changes the bytes and so the digest; a test replaces the draft that way with
+  content producing the same summary and asserts `preview_stale`. The old `confirmBreaking` flag is
+  gone.
+- **The preview shows the candidate, not only its summary.** A replacement **before** the preview would
+  be bound by the digest without the publisher having seen it, so `publish-preview` also returns the
+  **exact candidate** it hashed (the stored bytes) and the current manifest, and the confirmation shows
+  the full diff of the two next to the summary; the digest binds what is displayed. The client also
+  compares the candidate with what it expects, after the normalization a draft save applies
+  (`validManifest`) and as canonical JSON: the draft it just saved (**Save and publish**), the stored
+  draft it loaded (**Publish**), or the normalized bundled sample (**Add samples**). A mismatch never
+  reaches the confirmation: the editor reloads the entry with "This draft changed since you opened it.
+  Review it again before publishing.", and Add samples skips and lists that sample. Tests replace the
+  draft with same-summary content **before** the preview for each of the three flows and assert nothing
+  is published without the replaced content being shown.
 - **Add samples** becomes, per sample, a `draft` write, a `publish-preview` of the returned `etag` and a
   `publish` with its `summaryDigest`, so it needs both actions; a user with only one sees the button
   disabled (§8). **Confirmation policy:** the user confirms once, before anything is written, in a
   dialog listing the bundled samples to be added; each sample's preview must then be a new manifest
-  (no current revision), otherwise that sample is skipped and listed, so the one confirmation never
-  covers a change to existing published content. It is resumable without overwriting anyone's work: a
+  (no current revision) **and** its candidate must equal the normalized bundled sample (above),
+  otherwise that sample is skipped and listed, so the one confirmation never covers a change to
+  existing published content or content other than the listed samples. It is resumable without overwriting anyone's work: a
   sample whose entry doesn't exist is drafted and published; an entry with **no current revision** whose
   stored draft **equals the sample after the same normalization a draft save applies** (`validManifest`
   sets the registry name and re-encodes, so raw bytes always differ; both operands go through that
@@ -288,6 +322,34 @@ revision?}`) returns the server-computed summary of **every** change (breaking a
   user and org, `plugins.app:access` (or the datasource service account with `drafts:read`), no body,
   boolean answer, and only the deterministic draft migration as the app's service account. The table
   test pins these two routes as the only ones without a registry action.
+- **An `AppAccessNoInput` write can't bypass §6.7.** Its migration is a whole-settings `POST` like any
+  other write, and its caller may hold no write action, so without more it would let anyone with app
+  access cause the cross-replica lost update that the full-set rule (SEC-FR-18) keeps away from partial
+  roles: a migration on replica B that read the settings before a publish on replica A can write the old
+  state back. The class may therefore trigger a write only under one of:
+  1. a compare-and-swap store (REG-FR-10), the write conditional on the version it read; or
+  2. an **exclusive migration barrier** covering every settings writer of the app on every replica:
+     - while the migration marker is absent, every registry write route refuses with `503`
+       `migration_pending` ("Entire is finishing an upgrade. Try again in a minute."), so no publish,
+       delete or draft write can be committed for a migration to overwrite;
+     - the migration re-reads the settings under the process write lock immediately before its `POST`,
+       transforms **that** read (never an earlier snapshot), aborts if the marker is present, and gives
+       the `POST` a 10 s deadline;
+     - a replica starts accepting writes only **30 s** after it first observes the marker and after
+       re-reading that the settings still carry a migrated document, so a delayed migration from another
+       replica, bounded by its 10 s deadline, has landed before any later write and can't undo it (a
+       replica that starts long after the upgrade skips the wait when the marker's `migratedAt` is more
+       than 5 minutes old by its own clock, a margin far beyond clock skew and the 10 s deadline);
+     - while the migration is **capacity-blocked** (RFC 0005 §6.7 legacy mode, where full-set writers
+       keep writing inline drafts), `AppAccessNoInput` calls never write: they only report `blocked`, and
+       the migration out of that state runs inside a full-set writer's own write request (same lock, one
+       `POST`), which is already in SEC-FR-18's class.
+
+  Direct settings writes by `plugins:write` holders remain outside the barrier, as for every write (T6).
+  Until RFC 0005 adopts option 1 or 2, `ensure-migrated` isn't registered (the route-table test pins
+  that). Tests interleave a migration on one backend with a publish, a delete and a draft save on
+  another (both orders, and a migration whose `POST` is delayed past the other replica's marker) and
+  assert no committed write is lost.
 
 ### 6.3 Server-side check (`pkg/access`)
 
@@ -295,7 +357,7 @@ revision?}`) returns the server-computed summary of **every** change (breaking a
 (TST-NFR-02):
 
 ```go
-type Action string // one of the five constants of §1 (closed set); never built from request data
+type Action string // one of the six constants of §1 (closed set); never built from request data
 
 type Checker interface {
     // Allowed reports whether the request's user holds action. Any error
@@ -303,17 +365,20 @@ type Checker interface {
     // timeout) is a refusal.
     Allowed(ctx context.Context, req Identity, action Action) (bool, error)
     // AllowedOn is the scoped form for Grafana core actions on one
-    // resource: datasources:write on datasources:uid:<uid> (§6.8) and
-    // plugins:write on plugins:id:yesoreyeram-entire-app (§6.7). Scopes
+    // resource: datasources:write on datasources:uid:<uid> (§6.8),
+    // plugins:write on plugins:id:yesoreyeram-entire-app (§6.7) and
+    // plugins.app:access on the same scope (ensure-migrated, §6.2). Scopes
     // come from PluginContext (draft execution) or are constants (the
     // app's own plugin ID), never from request data. A wildcard grant
     // (datasources:*) satisfies it. Same fail-closed rules and limits.
     AllowedOn(ctx context.Context, req Identity, action CoreAction, scope Scope) (bool, error)
-    // ReadableScopes returns the caller's scopes for one core action in a
-    // single lookup, for response filtering (§6.2). The UIDs it is matched
-    // against come from the app service account's own connection listing,
-    // never from the request. Callers treat an error as "nothing readable".
-    ReadableScopes(ctx context.Context, req Identity, action CoreAction) ([]Scope, error)
+    // GrantedScopes returns the caller's scopes for one core action
+    // (datasources:read for response filtering, §6.2; datasources:write
+    // for the UI's connection-edit hints, §6.6) in a single lookup. The
+    // UIDs it is matched against come from the app service account's own
+    // connection listing or the browser's, never decide a write, and an
+    // error means "no scopes".
+    GrantedScopes(ctx context.Context, req Identity, action CoreAction) ([]Scope, error)
 }
 
 type Identity struct {
@@ -328,9 +393,10 @@ type Identity struct {
   `<appURL>/api/signing-keys/keys`, following Grafana's
   [Implement RBAC in app plugins](https://grafana.com/developers/plugin-tools/how-to-guides/app-plugins/implement-rbac-in-app-plugins)
   guide (Grafana ≥ 11.6; the plugin requires 13.2). That client only answers actions under the app's
-  prefix, so each plugin also has a **core-action client** for `plugins:write` on
-  `plugins:id:yesoreyeram-entire-app` (app), `datasources:read` scopes (app, §6.2) and `datasources:write`
-  on `datasources:uid:<uid>` (datasource, §6.8): an enforcement client with no prefix filter that
+  prefix, so each plugin also has a **core-action client** for `plugins:write` and `plugins.app:access`
+  on `plugins:id:yesoreyeram-entire-app` (app, §6.7 and `ensure-migrated`), `datasources:read` and
+  `datasources:write` scopes (app, §6.2 and §6.6) and `datasources:write` on `datasources:uid:<uid>`
+  (datasource, §6.8): an enforcement client with no prefix filter that
   searches by the one core action asked, with the plugin's own service-account token and the same
   permission-search `iam` permission (§6.5); if authlib can't search by action, Grafana's
   permission-search API is called directly with that token. It follows the write path's policy below.
@@ -346,15 +412,27 @@ type Identity struct {
   to a five-minute cache. So:
   - **Write and core-action path** (`drafts:write`, `manifests:publish`, `manifests:delete`, the scoped
     `plugins:write` prerequisite of §6.7 on every write, the `datasources:write` check of §6.8, the
-    `datasources:read` lookup of §6.2 and the `capabilities` route of §6.6): **no allow cache and no
-    coalescing**. Each request starts its own
+    `datasources:read` and `datasources:write` scope lookups of §6.2 and §6.6, the `capabilities` route
+    of §6.6, the service-account checks of `drafts:read` and `registry:read` (RFC 0005 §6.3), and the
+    `plugins.app:access` check of `ensure-migrated`): **no allow cache and no coalescing**. The two
+    service-account actions are under the app's prefix, so they go through a **second, uncached** prefix
+    client, never the cached draft-run one. Each request starts its own
     permission lookup **after** it arrives, so a request that starts after a revocation can't reuse an
     answer computed before it. If authlib can't be configured that way (phase 0 checks), this path calls
     Grafana's permission API directly with the service-account token instead of through the search
     client.
   - **Draft-run path** (`drafts:run`): cached for at most **30 s measured from when the lookup started**
     (not when it completed), the same window as registry propagation (REG-NFR-02). Caches are per
-    replica and nothing invalidates them across replicas; the bound is 30 s on each.
+    replica and nothing invalidates them across replicas; the bound is 30 s on each. The cache holds
+    the lookup's answer, so a cached **absence** of `drafts:run` also lasts up to 30 s.
+  - **Accepted inconsistency (G3).** `capabilities` is uncached and the draft-run path is not, so for up
+    to 30 s after a grant change the Test tab's state can disagree with a draft run on some replica: a
+    revoked user may still run a draft there, and a newly granted user may be refused. The UI handles
+    both: a draft run refused with `forbidden` shows "You can't run drafts right now. If your
+    permissions just changed, try again in 30 seconds." with a **Retry** button and keeps the Test tab
+    as `capabilities` said, instead of disabling it for the session. Tests grant and revoke `drafts:run`
+    with injected clocks on two datasource instances and assert each disagreement ends within 30 s of
+    the change.
 - **Identity binding.** The token's subject must be the same user as `PluginContext.User` (login or
   UID claim, whichever the spike shows Grafana puts in the token) and its namespace must be
   `PluginContext.OrgID`'s, and both must equal the **service account's org** (read once per shared
@@ -373,6 +451,19 @@ type Identity struct {
   more). A caller over the per-user bound gets `429` `too_many_checks`; waiting beyond the timeout or the
   process bound is `503` `authz_unavailable`. A flood of denied requests from one user therefore holds
   at most 2 slots and is answered from the denial cache.
+- **Internal calls are admitted separately.** RFC 0005's internal routes (`internal/drafts`,
+  `internal/manifests`, and `ensure-migrated` from the datasource) all arrive with **one** identity, the
+  datasource's service account, on behalf of every end user, so the per-user bound of 2 would make a
+  third concurrent draft run (or published read in the `registry:read` fallback) a `429`. A caller whose
+  **locally verified** token has a service-account subject, on those routes only, is admitted through
+  an **internal pool** instead of the per-user bound: at most **4** of its checks in flight per process;
+  callers over it wait in order up to the 5 s timeout, then `503` `authz_unavailable` (never `429`).
+  The global cap stays 16 and is split so neither side can starve the other: end-user checks together
+  hold at most **12** slots, and 4 are reserved for the internal pool. The end user behind each internal
+  call was already checked (and bounded per user) by the datasource before it called the app. A
+  service-account subject on any other route, or a user token on an internal route, gets no internal
+  slot. Tests: draft runs by three users at once all succeed; a flood from many users leaves internal
+  calls their 4 slots; an internal flood never exceeds 4 slots.
 - **Errors (app)**, all value-free and never containing a token:
 
   | Class                                                         | Status | Code                  | Message                                                                                             | Error source |
@@ -380,7 +471,7 @@ type Identity struct {
   | Verified user lacks the action                                | 403    | `forbidden`           | "You need permission to publish manifests (role: Manifest publisher or Registry admin)." per action | downstream   |
   | Token invalid, expired, or identity/org mismatch              | 403    | `identity_unverified` | "Your sign-in could not be verified for this request. Reload the page and sign in again."           | downstream   |
   | No `X-Grafana-Id` on a request with a user (misconfiguration) | 503    | `authz_unavailable`   | "Permissions could not be checked. Try again; the server log has details."                          | plugin       |
-  | Authz API error, timeout or process bound reached             | 503    | `authz_unavailable`   | same                                                                                                | plugin       |
+  | Authz API error, timeout, process or internal-pool bound      | 503    | `authz_unavailable`   | same                                                                                                | plugin       |
   | Per-user bound reached                                        | 429    | `too_many_checks`     | "Too many requests. Try again in a moment."                                                         | downstream   |
 
   Role names in messages are the **declared** plugin roles that contain the action (from `plugin.json`),
@@ -399,25 +490,32 @@ type Identity struct {
 `access.CanUseDrafts`. The datasource is its own plugin with its own service account, evaluating the
 **app's** actions; phase 0 confirms this works and that `X-Grafana-Id` arrives on `QueryDataRequest`
 and `CallResourceRequest` headers. `drafts:run` also keeps gating the datasource's draft read `manifest?draft=true` (SEC-FR-09 is not weakened, even though drafts are readable through the app settings). `draftRefusedMessage` is rewritten to "Only users allowed to run drafts can use unpublished drafts. Run the published manifest instead." (downstream); authz failures
-are plugin errors with a value-free message. Published queries make **no** authz call, so dashboards
-and alerts are unaffected. The datasource change ships in **phase 1** with the app's, so an author who
+are plugin errors with a value-free message. Published queries make **no** end-user authz call, so
+dashboards and alerts are unaffected; in the `registry:read` fallback (§6.5) only the datasource's
+registry fetch on a cache miss (at most every 30 s) is a service-account call, admitted through the
+internal pool (§6.3). The datasource change ships in **phase 1** with the app's, so an author who
 can save drafts can also test them.
 
 ### 6.5 Service account permissions (`iam`)
 
-| Plugin     | Today                                                                | Proposed                                                                                                                              |
-| ---------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| App        | `plugins.app:access`, `plugins:write` (this app), `datasources:read` | unchanged, plus the permission the enforcement client needs to search users' permissions, at the narrowest scope that works           |
-| Datasource | `plugins.app:access`, `plugins:write` (this app)                     | `plugins.app:access`, the **least** permission that reads the app's `jsonData`, plus the same permission-search permission as the app |
+| Plugin     | Today                                                                | Proposed                                                                                                                                                                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App        | `plugins.app:access`, `plugins:write` (this app), `datasources:read` | unchanged, plus the permission the enforcement client needs to search users' permissions, at the narrowest scope that works                                                                                                                                                                                                |
+| Datasource | `plugins.app:access`, `plugins:write` (this app)                     | phase 1: unchanged, plus the same permission-search permission as the app; phase 2: `plugins:write` **removed**, replaced by the least read-only permission that returns the app's `jsonData` or, if none exists, `yesoreyeram-entire-app.registry:read`; with RFC 0005 phase 1: plus `yesoreyeram-entire-app.drafts:read` |
 
 - Grafana's guide uses `users.permissions:read` on `users:*`, which lets a holder of the token list every
   org user's permissions. The token never leaves the backend, but it sits in both plugin processes. The
   phase 0 spike **gates** phase 1: it records the narrowest working scope, and README and SEC-FR-16
   record the residual risk.
 - The datasource's `plugins:write` on the app is **write access it never uses** (it only reads,
-  `pkg/plugin/registry.go`); a compromised datasource process could rewrite every manifest. Phase 0
-  measures whether Grafana returns an app's `jsonData` to a token without `plugins:write`; if yes, the
-  datasource drops it (SEC-FR-16).
+  `pkg/plugin/registry.go`); a compromised datasource process could rewrite every manifest. Phase 2
+  removes it **unconditionally** (SEC-FR-16), because RFC 0005 requires that removal before the
+  datasource may read drafts. Phase 0 measures whether Grafana returns an app's `jsonData` to a token
+  without `plugins:write`. If yes, the datasource reads the settings with that permission. If not, phase
+  2 first ships the app's published-read route `GET internal/manifests/{name}` (RFC 0005 §6.3, §6.5;
+  `registry:read`, service accounts only, uncached, internal pool), switches the datasource's registry
+  fetch to it, verifies published queries in e2e, and only then removes `plugins:write`. Either way
+  `drafts:read` is granted only after the removal (RFC 0005 phase 1).
 
 ### 6.6 Frontend (`src/shared/permissions.ts`)
 
@@ -439,9 +537,35 @@ interface Permissions {
 action map, which has no scopes, so it can't tell `plugins:write` on this app from a grant on another
 plugin. The four registry flags therefore come from the app's read-only `GET capabilities` route
 (§6.2), which answers for the caller with the **same** `Checker` as the write routes, uncached: one
-prefix search for the registry actions and one `AllowedOn(plugins:write, plugins:id:yesoreyeram-entire-app)`
-(two calls, within the per-user bound). It returns the four booleans with the full-set rule already
-applied. `canCreateConnections` stays on `hasPermission` (`datasources:create` is unscoped). If the
+prefix search for the registry actions, one `AllowedOn(plugins:write, plugins:id:yesoreyeram-entire-app)`
+and one `GrantedScopes(datasources:write)` (three calls, at most two in flight, within the per-user
+bound). It returns:
+
+```json
+{
+  "held": { "draftsWrite": true, "draftsRun": false, "publish": false, "delete": false, "appSettingsWrite": false },
+  "effective": { "canWriteDrafts": false, "canRunDrafts": false, "canPublish": false, "canDelete": false },
+  "partialRoleRule": true,
+  "connectionEditScopes": ["datasources:uid:abc"]
+}
+```
+
+- `held` is the **raw** presence of each of the caller's own actions (the four user actions and scoped
+  `plugins:write` on this app); `effective` applies the full-set rule (§6.7) and is what enables a
+  button. The UI hides write actions only when `held` has **no** registry action (§8) and otherwise
+  shows the ones `effective` refuses as disabled, with the partial-role message when `partialRoleRule`
+  is the reason, so a `drafts:write`-only user sees disabled buttons and why, not a read-only page. This
+  reveals only the caller's own grants (T9). Tests: `drafts:write` only (disabled, partial-role reason),
+  no action (hidden), the full set.
+- `connectionEditScopes` is the caller's own `datasources:write` scopes; the UI matches them locally
+  against the connections it already lists (`listConnections`, `/api/datasources`), with
+  `datasources:*` and `datasources:uid:*` matching all. It feeds the Test tab's connection picker (§8)
+  and the draft-definition mode below. It is a **hint, fail closed**: if the lookup fails, it is `null`
+  and every connection counts as not editable (picker marked, draft-definition mode off with
+  "Permissions could not be checked."); the server still decides every run (§6.8) and every connection
+  write (Grafana). Test: a user who can edit one of two connections sees only that one as editable.
+
+`canCreateConnections` stays on `hasPermission` (`datasources:create` is unscoped). If the
 route fails, every write action is disabled with "Permissions could not be checked." and a **Retry**
 button (fail closed). Until phase 4, `canWriteDrafts`, `canPublish` and `canDelete` are each true only
 when the user holds **all three** write actions and `plugins:write` on the app (§6.7); otherwise write
@@ -458,7 +582,9 @@ never trusts the UI (G3).
   **every** registry write action (the full-set rule makes them stand or fall together) with the same
   reload message;
 - `connection_owner_required` applies to one connection and `identity_unverified` to the sign-in, so
-  they show their own messages and disable nothing.
+  they show their own messages and disable nothing;
+- a draft run refused with `forbidden` by the datasource may come from its 30 s cache (§6.3, accepted
+  inconsistency), so it shows the retry message there and disables nothing.
 
 Tests: the three write actions with `plugins:write` on another plugin only (all writes disabled, the
 server refuses); revoking `manifests:delete` mid-session, then Save returning
@@ -483,8 +609,8 @@ server refuses); revoking `manifests:delete` mid-session, then Save returning
 **Connections for draft definitions.** `ConfigEditor` builds its form from `entry.current`, so a
 manifest that was never published can't be configured, and a draft that adds a required connection
 field can't be tested. In phase 1 the editor offers a **draft definition** mode when a draft exists, the
-user holds `drafts:run` and `datasources:write` on the connection (or `datasources:create` for a new
-one): the form is built from the draft, and the values are saved in the connection's settings as usual
+user holds `drafts:run` and `datasources:write` on the connection (from `connectionEditScopes` above,
+fail closed) or `datasources:create` for a new one: the form is built from the draft, and the values are saved in the connection's settings as usual
 (published runs ignore fields their manifest doesn't declare). Whoever configures it is its owner;
 running drafts on it follows §6.8. A connection whose manifest has never been published runs **only**
 drafts. **Save & test** on such a connection doesn't execute anything: the health check returns status
@@ -544,8 +670,8 @@ is **byte-identity or owner authorization**:
 
 - A draft query runs with `drafts:run` alone only if the draft's **execution-relevant manifest** and
   that **query** are **byte-identical** to the published revision's. The execution-relevant manifest is
-  the whole manifest **except** the other queries and an explicit allow-list of descriptive fields
-  (`title`, `description`, docs and display hints, listed in the manifest schema); so `kind`, SQL
+  the whole manifest **except** the other queries and an explicit allow-list of descriptive **schema
+  paths** (descriptions, labels and placeholders, below); so `kind`, SQL
   `driver`, URL mode and base URL, auth types and placement, declared fields, limits and every other
   field are compared. The query is the **whole query object** except the same descriptive allow-list:
   request or statement, params, defaults, frame mapping, SQL `format` and every other field. Such a
@@ -557,7 +683,19 @@ is **byte-identity or owner authorization**:
   `connection_owner_required`: "This draft changes what the connection runs. Running it needs permission
   to edit the connection." This applies whether or not the connection holds secrets. There is no
   "run without credentials" fallback: a silently credential-less run would hide the change.
-- A new descriptive field joins the allow-list only by an RFC amendment; unknown fields are compared.
+- **The allow-list is a list of exact schema paths, never key names.** Each entry is a full JSON
+  pointer pattern into the manifest schema (`pkg/manifest/manifest.go` on `mvp`), e.g. `/description`,
+  `/url/description`, `/url/placeholder`, `/connection/fields/*/label`,
+  `/connection/fields/*/placeholder`, `/connection/fields/*/description`, `/queries/*/label` and
+  `/queries/*/params/*/label|placeholder|description`, where `*` stands only for an array index at that
+  one level. A key named `description`, `label` or `placeholder` anywhere else is compared like any
+  other value; in particular every key and value of the request maps (`headers`, `query`), bodies and
+  statements, and every non-listed param field, is always compared, whatever its name (`Request.Query`
+  and `Request.Headers` are free-form `map[string]string` on `mvp`). The exempt paths are pinned by a
+  table test against the schema. Tests change a `description` header and a `description` query
+  parameter in a draft and assert `connection_owner_required`; changing `/queries/0/label` alone runs
+  with `drafts:run`.
+- A new descriptive path joins the allow-list only by an RFC amendment; unknown fields are compared.
 - **One snapshot for check and run.** The datasource resolves the registry entry **once** per draft
   request and keeps an immutable snapshot of both the draft and the published revision (including the
   selected query); the comparison and the execution use that same snapshot, and nothing re-resolves the
@@ -586,27 +724,27 @@ is **byte-identity or owner authorization**:
 
 ## 7. Security considerations
 
-| #   | Threat                                                                                                                                                                                              | Mitigation                                                                                                                                                                                                                                                                                                                                                                                     | Requirement         |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| T1  | **Forged or mismatched identity**: a crafted token, or a valid token for another user or org than `PluginContext`.                                                                                  | Signature and expiry verified against Grafana's JWKS by authlib; only the `X-Grafana-Id` header is read; subject must match `PluginContext.User` and namespace `PluginContext.OrgID`, else refused.                                                                                                                                                                                            | SEC-FR-12           |
-| T2  | **Authz outage re-grants access** through a fallback.                                                                                                                                               | No fallback; every error, timeout or saturation is a refusal (`503`, value-free); tests inject each failure.                                                                                                                                                                                                                                                                                   | SEC-FR-12           |
-| T3  | **Stale grants** after a role is revoked.                                                                                                                                                           | Uncached client for writes; 30 s cache per replica for `drafts:run`.                                                                                                                                                                                                                                                                                                                           | SEC-FR-13           |
-| T4  | **Route without a check** added later.                                                                                                                                                              | Routes registered only from a table with a non-empty action; start-up panic otherwise; test walks the table.                                                                                                                                                                                                                                                                                   | SEC-FR-11           |
-| T5  | **Draft runs from alerts or without a user** bypass review.                                                                                                                                         | `FromAlert` and missing user refused before the authz call (SEC-FR-09 unchanged).                                                                                                                                                                                                                                                                                                              | SEC-FR-14           |
-| T6  | **Direct settings writes** by `plugins:write` holders bypass validation and audit.                                                                                                                  | From phase 4 authors no longer need `plugins:write` (until then every writer holds it, SEC-FR-18, so the bypass population is unchanged); docs tell admins not to grant it for authoring after phase 4; runtime re-validates on resolve (unchanged); a publish digest binds the exact stored bytes, so an `etag`-preserving direct write can't ride a publish. Org admins remain trusted (§4). | SEC-FR-15, UI-FR-16 |
-| T7  | **Publisher writes unreviewed content**: `manifests:publish` used as a write.                                                                                                                       | Publish promotes the stored draft at an `etag`, or a history revision; it takes no manifest; it needs the `summaryDigest` of a preview over the exact stored bytes.                                                                                                                                                                                                                            | SEC-FR-11           |
-| T8  | **Over-privileged service accounts**: the datasource can write the registry; new permission-search permission.                                                                                      | Datasource drops `plugins:write` if the spike allows; narrowest permission-search scope is a phase 0 gate; residual risk in README.                                                                                                                                                                                                                                                            | SEC-FR-16           |
-| T9  | **Information disclosure** in refusals.                                                                                                                                                             | Messages name only the missing action and the built-in role granting it; the UI already exposes the user's own actions through `hasPermission`, so this reveals nothing new; never other users' permissions.                                                                                                                                                                                   | SEC-FR-17           |
-| T10 | **Token leakage** in logs, traces or errors.                                                                                                                                                        | ID and service-account tokens never logged or put in spans or errors; authz client spans record host and path only.                                                                                                                                                                                                                                                                            | SEC-FR-17           |
-| T11 | **Resource exhaustion** through authz calls.                                                                                                                                                        | 5 s timeout, 16 in flight per process; refused body is never parsed (check first); draft-run answers cached.                                                                                                                                                                                                                                                                                   | SEC-FR-12           |
-| T13 | **Cross-replica lost update undoes a publish or delete** by a user without those actions.                                                                                                           | Partial-role writes refused until a compare-and-swap store exists (REG-FR-10); phase 4 lifts it with a two-backend test.                                                                                                                                                                                                                                                                       | SEC-FR-18           |
-| T14 | **Exfiltration through a draft**: an author redirects or reshapes a draft (new host, echoing path, `SELECT` of a secret, another driver) and runs it against a connection, with or without secrets. | Only draft queries byte-identical to the published query, with a byte-identical execution-relevant manifest, run with query access; anything else needs `datasources:write` on that connection, checked uncached before any request is built.                                                                                                                                                  | SEC-FR-19           |
-| T12 | **Lockout** (Enterprise/Cloud only: OSS can't change grants): every grant removed.                                                                                                                  | Org admins re-grant roles in Grafana's role UI; documented. No plugin-side override (it would be T2).                                                                                                                                                                                                                                                                                          | docs                |
+| #   | Threat                                                                                                                                                                                              | Mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Requirement         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| T1  | **Forged or mismatched identity**: a crafted token, or a valid token for another user or org than `PluginContext`.                                                                                  | Signature and expiry verified against Grafana's JWKS by authlib; only the `X-Grafana-Id` header is read; subject must match `PluginContext.User` and namespace `PluginContext.OrgID`, else refused.                                                                                                                                                                                                                                                        | SEC-FR-12           |
+| T2  | **Authz outage re-grants access** through a fallback.                                                                                                                                               | No fallback; every error, timeout or saturation is a refusal (`503`, value-free); tests inject each failure.                                                                                                                                                                                                                                                                                                                                               | SEC-FR-12           |
+| T3  | **Stale grants** after a role is revoked.                                                                                                                                                           | Uncached, uncoalesced checks for writes, core actions and the service-account actions (`drafts:read`, `registry:read`, `plugins.app:access`); 30 s cache per replica for `drafts:run`, its UI disagreement bounded and handled (§6.3).                                                                                                                                                                                                                     | SEC-FR-13           |
+| T4  | **Route without a check** added later.                                                                                                                                                              | Routes registered only from a table with a non-empty action; start-up panic otherwise; test walks the table.                                                                                                                                                                                                                                                                                                                                               | SEC-FR-11           |
+| T5  | **Draft runs from alerts or without a user** bypass review.                                                                                                                                         | `FromAlert` and missing user refused before the authz call (SEC-FR-09 unchanged).                                                                                                                                                                                                                                                                                                                                                                          | SEC-FR-14           |
+| T6  | **Direct settings writes** by `plugins:write` holders bypass validation and audit.                                                                                                                  | From phase 4 authors no longer need `plugins:write` (until then every writer holds it, SEC-FR-18, so the bypass population is unchanged); docs tell admins not to grant it for authoring after phase 4; runtime re-validates on resolve (unchanged); a publish digest binds the exact stored bytes, so an `etag`-preserving direct write can't ride a publish. Org admins remain trusted (§4).                                                             | SEC-FR-15, UI-FR-16 |
+| T7  | **Publisher writes unreviewed content**: `manifests:publish` used as a write.                                                                                                                       | Publish promotes the stored draft at an `etag`, or a history revision; it takes no manifest; it needs the `summaryDigest` of a preview over the exact stored bytes.                                                                                                                                                                                                                                                                                        | SEC-FR-11           |
+| T8  | **Over-privileged service accounts**: the datasource can write the registry; new permission-search permission.                                                                                      | Datasource drops `plugins:write` in phase 2 whatever the spike finds (read-only permission or the `registry:read` route first), before `drafts:read`; service-account roles have no grants and answer only service-account subjects; narrowest permission-search scope is a phase 0 gate; residual risk in README.                                                                                                                                         | SEC-FR-16           |
+| T9  | **Information disclosure** in refusals.                                                                                                                                                             | Messages name only the missing action and the built-in role granting it; the UI already exposes the user's own actions through `hasPermission`, so this reveals nothing new; never other users' permissions.                                                                                                                                                                                                                                               | SEC-FR-17           |
+| T10 | **Token leakage** in logs, traces or errors.                                                                                                                                                        | ID and service-account tokens never logged or put in spans or errors; authz client spans record host and path only.                                                                                                                                                                                                                                                                                                                                        | SEC-FR-17           |
+| T11 | **Resource exhaustion** through authz calls.                                                                                                                                                        | Token verified locally (signature, expiry, identity) before a slot is taken; 5 s timeout; 16 in flight per process, at most 2 per verified user (`429` beyond) and 12 for all end users together, 4 reserved for verified internal service-account calls (wait, then `503`); denials cached 5 s per org, user, action and scope; draft-run checks coalesced and cached; refused body is never parsed (check first). One end user can hold at most 2 slots. | SEC-FR-12           |
+| T13 | **Cross-replica lost update undoes a publish or delete** by a user without those actions.                                                                                                           | Partial-role writes refused until a compare-and-swap store exists (REG-FR-10); phase 4 lifts it with a two-backend test. The `AppAccessNoInput` migration write runs only under CAS or an exclusive migration barrier (§6.2), with interleaving tests.                                                                                                                                                                                                     | SEC-FR-18           |
+| T14 | **Exfiltration through a draft**: an author redirects or reshapes a draft (new host, echoing path, `SELECT` of a secret, another driver) and runs it against a connection, with or without secrets. | Only draft queries byte-identical to the published query, with a byte-identical execution-relevant manifest, run with query access; descriptive exemptions are exact schema paths, never key names; anything else needs `datasources:write` on that connection, checked uncached before any request is built.                                                                                                                                              | SEC-FR-19           |
+| T12 | **Lockout** (Enterprise/Cloud only: OSS can't change grants): every grant removed.                                                                                                                  | Org admins re-grant roles in Grafana's role UI; documented. No plugin-side override (it would be T2).                                                                                                                                                                                                                                                                                                                                                      | docs                |
 
 **Stricter-option decisions taken:** no org-role fallback (T2); writes never cached (T3); unmapped
 routes refused (T4); publish can't carry content (T7); the datasource loses write access it doesn't
-need if Grafana allows, and the permission-search scope is a gate, not a hope (T8); partial roles
-wait for a compare-and-swap store (T13); a draft can't move credentials without connection-edit rights (T14).
+need, before it may read drafts, whatever phase 0 finds, and the permission-search scope is a gate, not a hope (T8); partial roles
+wait for a compare-and-swap store, and so does a migration write triggered without write actions unless an exclusive barrier covers every writer (T13); a draft can't move credentials without connection-edit rights (T14).
 
 ## 8. UX
 
@@ -629,7 +767,8 @@ wait for a compare-and-swap store (T13); a draft can't move credentials without 
 - **Delete** lives in the History tab; its `ConfirmModal` "Delete anyway" (force) uses `canDelete`
   too, and a `403` inside the modal closes it and shows in the page `Alert`.
 - **Test tab:** connections the user can't run a changed draft on are
-  marked in the connection picker ("Needs edit permission for changed queries") instead of failing
+  marked in the connection picker ("Needs edit permission for changed queries"), from `capabilities`
+  `connectionEditScopes` (§6.6; every connection marked if that lookup failed), instead of failing
   only after **Run**; the server still decides.
 - Components: `@grafana/ui` `Button`, `Tooltip`, `Alert`, `ConfirmModal`; no custom components.
 
@@ -701,20 +840,20 @@ limit, Enterprise/Cloud assignment, lockout recovery, residual service-account r
 longer needs `plugins:write`; publish becomes a real review step; fixes the UI/server mismatch; gives RFC 0001's
 separation of duties a checkable model; zero change for default installs.
 
-**Cons:** delegating authoring separately from publishing waits for REG-FR-10 (§6.7); an authz call per write, per uncached draft request and two per registry page load (`capabilities`); depends on Grafana's ID forwarding
+**Cons:** delegating authoring separately from publishing waits for REG-FR-10 (§6.7); an authz call per write, per uncached draft request and three per registry page load (`capabilities`); depends on Grafana's ID forwarding
 and managed service accounts (the latter already required); custom assignment needs Enterprise or
 Cloud, so OSS gains only the corrected check and the publish change; adds a permission-search
 permission to both service accounts; the publish API changes shape (the editor is its only client).
 
 ## 12. Rollout
 
-| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Definition of done                                                                                                                                                                                                                                                       |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 0     | Spike on Grafana 13.2 and newest with `docker-compose.yaml`: `X-Grafana-Id` on app resource calls and datasource query and resource calls; which claim identifies the user; role `grants` effective on OSS; the datasource's service account can evaluate the app's actions; narrowest permission-search scope; that each plugin's core-action client works **with that plugin's own service account**: the app's evaluates `plugins:write` on the app and returns `datasources:read` scopes, the datasource's evaluates `datasources:write` on `datasources:uid:<uid>` (including wildcard grants); that `GET capabilities` agrees with the write routes for a user holding the three write actions and `plugins:write` only on another plugin; whether a read permission returns the app's `jsonData`. | Results table in this RFC; §14 decisions updated; no product code. **Gate:** if ID tokens aren't forwarded by default, no acceptable scope exists or either core-action check fails with its plugin's own service account, phase 1 doesn't start and the RFC is revised. |
-| 1     | Roles in `plugin.json`; `pkg/access.Checker` with two clients; route table; publish promotes drafts with server-side breaking-change confirmation; datasource draft check with credential binding (§6.8); partial-role rule (§6.9); the permission-search `iam` permission at the phase 0 scope on both plugins; frontend `Permissions` per action with accessible disabled states; metrics and logs; README and requirement rows of §6.9.                                                                                                                                                                                                                                                                                                                                                               | SEC-FR-11…15, SEC-FR-17…19, UI-FR-16 and the permission-search part of SEC-FR-16 done; OSS e2e (admin all including a draft run, editor and viewer read-only) green on the matrix; Go and Jest tests of §9.                                                              |
-| 2     | Datasource drops `plugins:write` on the app if phase 0 found a read permission that returns `jsonData`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | SEC-FR-16 done; registry reads and draft runs still green in e2e.                                                                                                                                                                                                        |
-| 3     | Optional Enterprise e2e workflow.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Runs when the licence secret exists, skips cleanly otherwise.                                                                                                                                                                                                            |
-| 4     | After REG-FR-10: lift the partial-role rule (§6.7).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | SEC-FR-18 lifted; two-backend integration test shows a stale draft save can't undo a publish or delete on another replica.                                                                                                                                               |
+| Phase | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Definition of done                                                                                                                                                                                                                                                                                                                                                                             |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0     | Spike on Grafana 13.2 and newest with `docker-compose.yaml`: `X-Grafana-Id` on app resource calls and datasource query and resource calls; which claim identifies the user; role `grants` effective on OSS; the datasource's service account can evaluate the app's actions; narrowest permission-search scope; that each plugin's core-action client works **with that plugin's own service account**: the app's evaluates `plugins:write` on the app and returns `datasources:read` scopes, the datasource's evaluates `datasources:write` on `datasources:uid:<uid>` (including wildcard grants); that `GET capabilities` agrees with the write routes for a user holding the three write actions and `plugins:write` only on another plugin; whether a read permission returns the app's `jsonData`; that the write and core-action path (§6.3) runs **uncached and uncoalesced** through authlib or, failing that, the direct permission API, including the service-account checks of `drafts:read`, `registry:read` and `plugins.app:access` (core-action client, the app's own service account); that a **validly signed token from another org** is refused by the identity binding. | Results table in this RFC; §14 decisions updated; no product code. **Gate:** if ID tokens aren't forwarded by default, no acceptable scope exists either core-action check (including `plugins.app:access`) fails with its plugin's own service account, or neither authlib nor the direct API meets the uncached, uncoalesced freshness policy, phase 1 doesn't start and the RFC is revised. |
+| 1     | Roles in `plugin.json`; `pkg/access.Checker` with two clients; route table; publish promotes drafts with server-side breaking-change confirmation; datasource draft check with credential binding (§6.8); partial-role rule (§6.9); the permission-search `iam` permission at the phase 0 scope on both plugins; frontend `Permissions` per action with accessible disabled states; metrics and logs; README and requirement rows of §6.9.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | SEC-FR-11…15, SEC-FR-17…19, UI-FR-16 and the permission-search part of SEC-FR-16 done; OSS e2e (admin all including a draft run, editor and viewer read-only) green on the matrix; Go and Jest tests of §9.                                                                                                                                                                                    |
+| 2     | Datasource drops `plugins:write` on the app **unconditionally**: if phase 0 found a read-only permission that returns `jsonData`, it switches to it; otherwise the app first ships `GET internal/manifests/{name}` (`registry:read`, service accounts only, uncached, internal pool; RFC 0005 §6.3, §6.5), the **Entire registry reader (service accounts)** role (no grants) and the datasource `iam` grant, and the datasource reads published manifests through it. `plugins:write` is removed only after published reads are verified. RFC 0005 phase 1 (`drafts:read`) starts after this phase.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | SEC-FR-16 done; registry reads, published queries and draft runs still green in e2e on the path phase 0 chose; packaging test pins the datasource `iam` without `plugins:write`.                                                                                                                                                                                                               |
+| 3     | Optional Enterprise e2e workflow.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Runs when the licence secret exists, skips cleanly otherwise.                                                                                                                                                                                                                                                                                                                                  |
+| 4     | After REG-FR-10: lift the partial-role rule (§6.7).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | SEC-FR-18 lifted; two-backend integration test shows a stale draft save can't undo a publish or delete on another replica.                                                                                                                                                                                                                                                                     |
 
 **No feature flag:** the default grants make phase 1 behaviour-identical for default installs (apart
 from the publish API, whose only client ships with it), and a flag back to the org-role check would be
@@ -837,3 +976,17 @@ Enterprise) but unused, and restores the org-role check; both directions keep de
 | 74  | Copilot round 6 PR comment (medium, security) | Preview digest doesn't bind content: an `etag`-preserving direct settings write with the same summary changes what is published                                           | Digest covers the exact stored bytes of the published content and the current manifest; test for that replacement (§6.2, T6, T7, SEC-FR-11). Thread left open for the reviewer or owner                                                                                                                                                                                                    |
 | 75  | RFC 0005 cross-check                          | RFC 0005 (#71) adds `drafts:read`, treats `drafts:run` (and `manifests:delete`) holders as draft readers and answers decision 6                                           | `drafts:read` in the closed action set as service-account-only, no grants (§1, §6.1, §6.3); §1 defers draft reading to RFC 0005; decision 6 points to RFC 0005                                                                                                                                                                                                                             |
 | 76  | RFC 0005 cross-check                          | RFC 0005 (#71) revision 5 adds a no-grant `registry:read` service-account action and the `ensure-migrated` route exception                                                | `registry:read` in the closed action set (now six); `access.AppAccessNoInput` as the second pinned exception class (§1, §6.2)                                                                                                                                                                                                                                                              |
+| 77  | Copilot round 7 (high, security)              | An `etag`-preserving replacement **before** the preview is bound by the digest without the publisher seeing it                                                            | Preview returns the exact candidate; confirmation shows the full diff; client compares the candidate with the saved or loaded draft or the normalized sample and reloads or skips on mismatch; before-preview tests for all three flows (§6.2, §6.6, SEC-FR-11). Thread left open for the reviewer or owner                                                                                |
+| 78  | Copilot round 7 (medium)                      | Discard that removes a never-published entry and one that keeps it are audited alike                                                                                      | Removal audited as `remove-unpublished`, a kept entry as `discard-draft` with `entryKept=true`; tests for both (§6.2, SEC-FR-11)                                                                                                                                                                                                                                                           |
+| 79  | Copilot round 7 (medium)                      | Full-set flags make a `drafts:write`-only user look like a user with no action                                                                                            | `capabilities` returns raw `held` actions and `effective` flags; hide only with no held action; test (§6.6, UI-FR-16)                                                                                                                                                                                                                                                                      |
+| 80  | Copilot round 7 (medium)                      | No source for scoped connection-edit rights for the picker and draft-definition mode                                                                                      | `capabilities` returns the caller's `datasources:write` scopes (`GrantedScopes`), matched locally, fail closed (all not editable); server still decides; one-of-two test (§6.3, §6.6, §8, UI-FR-16)                                                                                                                                                                                        |
+| 81  | Copilot round 7 (low)                         | The no-grant role still allows explicit assignment; fourth role unnamed and unphased                                                                                      | Two named service-account roles (`registry:read` phase 2 fallback, `drafts:read` with RFC 0005 phase 1), no `grants`; explicit assignment gives a user nothing (service-account subject required); packaging test (§1, §6.1, SEC-FR-15)                                                                                                                                                    |
+| 82  | Copilot round 7 (low)                         | T11 omits local verification, the per-user bound and the denial cache                                                                                                     | T11 rewritten with every control, including the internal pool (§7)                                                                                                                                                                                                                                                                                                                         |
+| 83  | Copilot round 7 (low)                         | Phase 0 omits the uncached, uncoalesced path and the cross-org token check                                                                                                | Both in phase 0 scope; gate if neither authlib nor the direct API meets the freshness policy (§12)                                                                                                                                                                                                                                                                                         |
+| 84  | Copilot round 7 (high, security)              | `AppAccessNoInput` lets an app-access-only caller trigger a whole-settings migration write that can undo another replica's write                                          | Only under CAS or an exclusive migration barrier (writes refused until marker + 30 s settle, fresh re-read under lock, 10 s `POST` deadline, abort if migrated, no trigger write while capacity-blocked); route not registered until RFC 0005 adopts it; interleaving tests (§6.2, T13, SEC-FR-18). RFC 0005 amendment needed. Thread left open for the reviewer or owner                  |
+| 85  | Copilot round 7 (high, security)              | Descriptive exemptions by key name could skip a `description` header or query key                                                                                         | Allow-list of exact schema paths from `pkg/manifest/manifest.go`; request maps always compared; header and query-key tests (§6.8, T14, SEC-FR-19). Thread left open for the reviewer or owner                                                                                                                                                                                              |
+| 86  | Copilot round 7 (medium, security)            | `drafts:read`, `registry:read` and `plugins.app:access` missing from the freshness policy and phase 0                                                                     | On the uncached, uncoalesced path (second uncached prefix client; core-action client for `plugins.app:access`); phase 0 verifies them (§6.3, §12, SEC-FR-13). Thread left open for the reviewer or owner                                                                                                                                                                                   |
+| 87  | Copilot round 7 (medium)                      | The per-user bound of 2 is shared by every user behind the datasource service account                                                                                     | Separate internal pool of 4 for verified service-account callers on internal routes, 12 for end users, global 16 kept; three-user test (§6.3, §6.4, T11, SEC-FR-12)                                                                                                                                                                                                                        |
+| 88  | Copilot round 7 (medium)                      | Fallback rollout keeps `plugins:write` though RFC 0005 needs it removed first                                                                                             | Phase 2 removes `plugins:write` unconditionally, shipping the `registry:read` route first when no read permission exists; RFC 0005 phase 1 after (§6.5, §12, T8, SEC-FR-16). RFC 0005 amendment needed (route ships in RFC 0004 phase 2)                                                                                                                                                   |
+| 89  | Copilot round 7 (low)                         | `registry:read` has no role registration or service-account grant                                                                                                         | Covered by row 81 and §6.5's table (§6.1, §6.5)                                                                                                                                                                                                                                                                                                                                            |
+| 90  | Copilot round 7 PR comment (low)              | Uncached `capabilities` can disagree with the cached draft-run decision after a grant change                                                                              | Bounded inconsistency stated in G3 and §6.3; draft-run `forbidden` shows a retry message and disables nothing; two-replica grant and revocation tests (§4, §6.3, §6.6, SEC-FR-13, UI-FR-16)                                                                                                                                                                                                |
