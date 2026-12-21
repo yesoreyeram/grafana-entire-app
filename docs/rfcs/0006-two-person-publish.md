@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 4)                                                                                                                                                                          |
+| Status         | Draft (revision 5)                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -250,16 +250,22 @@ can't revert:
         "candidateSha256": "…",
         "publisherHash": "ah1:b07c…",
         "contributorHashes": ["ah1:3c9e…"],
-        "complete": true
+        "complete": true,
+        "evidenceSha256": "…"
       }
     ]
-  }
+  },
+  "head": { "billing-api": { "seq": 42, "revision": 9, "candidateSha256": "…", "entryGen": "g-91a2…" } }
 }
 ```
 
 - **Written** only by the app backend: by `POST policy` (state, `policyEtag`, `baseline`) and by every
   publish or restore under the rule (`approved`: the last 11 approved revisions per manifest, with up to
-  5 contributor hashes each and `complete: false` when there were more). Phase 0 also confirms that a
+  5 contributor hashes each and `complete: false` when there were more; `evidenceSha256` is the
+  SHA-256 of the JCS encoding of the revision's whole public `approval` block, so approver, contributor
+  logins and `automationAck` are bound too). `head` is the latest **authorized** current state per
+  manifest — every publish, restore and delete through the backend updates it, with a `seq` that only
+  grows (a delete records `revision: 0`). Phase 0 also confirms that a
   `secureJsonData` write of one key keeps the other keys (RFC 0005's `registryDrafts`).
 - **Effective policy** is the witness's state. A `registryPolicy` whose `policyEtag` differs from the
   witness's, or a missing one, is a stale or replaced copy: the backend enforces the witness, logs
@@ -267,6 +273,11 @@ can't revert:
   the policy gauge to `required_inferred`, and rewrites `registryPolicy` on the next registry write. The
   `jsonData` markers and revision evidence above remain as a second line when the witness itself is
   missing (for example on an install where phase 0 finds provisioning drops it).
+- **No replay.** A current revision is authorized only if it equals the witness's `head` for that
+  manifest (revision, `candidateSha256`, entry generation). Writing back an older, genuinely approved
+  snapshot of `jsonData` — whose bytes, predecessor and audit line all match — therefore shows as
+  `stale_replay`, Not approved, however old it is. Reconciliation (§6.7) also checks that the latest
+  audit line per manifest matches `head`.
 - **Restore** is checked against `approved` (§6.4), not against the colocated `candidateSha256`, so
   rewriting a history revision together with its evidence in `jsonData` doesn't make it restorable.
 - **Inheritance** of authorship (§6.2) reads publisher and contributor hashes from `approved`, so
@@ -284,7 +295,16 @@ The draft (in `jsonData.registry` today, in RFC 0005's encrypted envelope once t
 server-written field:
 
 ```json
-"contributors": [{ "actorHash": "ah1:3c9e…", "login": "ana", "kind": "user", "at": "…" }]
+"contributors": [
+  {
+    "actorHash": "ah1:3c9e…",
+    "login": "ana",
+    "loginSha256": "…",
+    "emailSha256": "…",
+    "kind": "user",
+    "at": "…"
+  }
+]
 ```
 
 - **Content-changing draft writes** add the caller: `draft` (create and edit), `draft-from-revision`
@@ -364,8 +384,10 @@ inside the same write, the backend refuses — nothing is written — if:
 5. any contributor is a service account and the body lacks `automationAck: true`: `409`
    `automation_ack_required` (the UI then shows the confirmation of §8);
 6. the org's drafts aren't private yet (RFC 0005 migration incomplete): `409` `drafts_not_private`;
-7. **defence in depth (deny-only):** the caller's current login or email equals the login recorded for
-   any contributor: `403` `publisher_is_contributor`. This can only refuse, never allow, so it can't
+7. **defence in depth (deny-only):** the SHA-256 of the caller's full login, or of their email, after
+   Unicode NFC normalisation and lower-casing, equals a `loginSha256` or `emailSha256` recorded for any
+   contributor: `403` `publisher_is_contributor`. Contributors store these hashes of the **full**
+   values (the 64-character `login` is display-only), so a long login can't slip past by truncation. This can only refuse, never allow, so it can't
    weaken G2; it catches an author re-created under a new UID (T1b).
 
 The caller's own permissions come from their own ID token (RFC 0004's checker), so no third party's
@@ -473,12 +495,14 @@ Settings administrators can still write `jsonData.registry` directly. The app ma
   Evidence that doesn't match is treated as absent (`reason="evidence_mismatch"`).
 - **Classification**, in this order, under `required` (set or inferred): evidence `policy: "off"` →
   **Published while the rule was off** (`rule_off`), whatever the baseline; matching `satisfied: true`
-  evidence that the witness confirms (its `approved` list holds the revision with the same
-  `candidateSha256`) → approved; no evidence, and revision number, stored-byte SHA-256 and entry
+  evidence that the witness confirms — the current revision equals its `head`, and its `approved` list
+  holds the revision with the same `candidateSha256` and `evidenceSha256` (so approver, contributors
+  and `automationAck` shown in History are bound, not just the bytes) → approved; a current revision
+  older than `head` → `stale_replay`; no evidence, and revision number, stored-byte SHA-256 and entry
   generation all equal to the first-enable `baseline` → **Before approval rule** (`before_rule`); anything else → **Not approved**
   (`unapproved` or `evidence_mismatch`). Each registry load in each
   process recomputes
-  `entire_registry_current_revisions_outside_rule{reason="unapproved"|"evidence_mismatch"|"before_rule"|"rule_off"}`
+  `entire_registry_current_revisions_outside_rule{reason="unapproved"|"evidence_mismatch"|"stale_replay"|"before_rule"|"rule_off"}`
   (org namespace label only; aggregate with `max by (namespace)`, since every replica reports the same
   org) and logs one `warn` per entry per process per hour for `unapproved` and `evidence_mismatch`.
 - Forged evidence written directly can hide this. Only a settings administrator can write it, and the
@@ -530,6 +554,9 @@ accounts and whoever controls their input, viewers.
 | T14 | A stale whole-settings save from another replica writes an old `registryPolicy: off` back after the rule was enabled     | Authoritative state in the `secureJsonData` witness, which `jsonData` writes don't carry; mismatching `policyEtag` → witness enforced, `error` logged; policy writes share the registry's locked save path.                       | APR-FR-01             |
 | T15 | An old revision's text is pasted into an ordinary draft save to drop its author                                          | Byte matching on every draft write inherits the matching revision's authorship; `draft-from-revision` does it server-side.                                                                                                        | APR-FR-02             |
 | T16 | A direct write rewrites a grandfathered pre-rule revision, or deletes and recreates the entry                            | Baseline binds revision, stored-byte SHA-256 and entry generation; any mismatch is `evidence_mismatch`.                                                                                                                           | APR-FR-06             |
+| T18 | An older, genuinely approved `jsonData` snapshot is written back to undo later releases                                  | The witness's monotonic `head` per manifest is the latest authorized state; anything else is `stale_replay`.                                                                                                                      | APR-FR-06             |
+| T19 | Approval metadata (approver, contributors, `automationAck`) rewritten while bytes stay genuine                           | `evidenceSha256` in the witness binds the whole public evidence block; mismatch is `evidence_mismatch`.                                                                                                                           | APR-FR-06             |
+| T20 | An author re-created with the same long login evades a truncated comparison                                              | Deny-only check compares hashes of the full normalised login and email.                                                                                                                                                           | APR-SEC-01            |
 | T17 | Contributor data is published while an org's drafts are still in `jsonData` (RFC 0005 capacity-blocked)                  | `required` refused, and draft publishes refused, with `drafts_not_private` until the org's migration completes.                                                                                                                   | APR-SEC-03            |
 
 Nothing here weakens an existing control: the `off` path is RFC 0004's behaviour plus recording, and
@@ -606,6 +633,10 @@ names follow RFC 0005.
   deleted and recreated entry, is `evidence_mismatch`; a capacity-blocked RFC 0005 org refuses
   `required` and draft publishes; no `ah1:` value in `jsonData` or any response; the 60 s refresh
   flags a direct write without any request traffic.
+- Go (revision 5): writing back an older approved snapshot after two later publishes, and after the
+  30-day window, is `stale_replay`; rewriting only `approvedBy`, a contributor login or
+  `automationAck` is `evidence_mismatch`; a re-created user with a 100-character login matching a
+  contributor's is refused.
 - Fuzz: decoding `registryPolicy`, the witness, `contributors` and `approval` evidence from arbitrary JSON never
   panics and never yields an eligible publisher.
 - Budget: 200 manifests with full history and maximal evidence within REG-NFR-01; 100 drafts with 16
@@ -736,3 +767,6 @@ stored; the README tells operators to turn the rule off first so the change is a
 | 41  | Copilot (4996217316)                      | Detection runs only on writes; replicas hold stale gauge values.                                                                                                                             | 60 s refresh per process independent of traffic, freshness and failure metrics, two-minute detection bound (§6.7).                                                                                                                                                                                                                                                                      |
 | 42  | Copilot (4996217331)                      | Security: RFC 0005 phase 1 can leave capacity-blocked orgs with drafts in `jsonData`.                                                                                                        | `required` and draft publishes refused with `drafts_not_private` until the org's migration completes (§6.2, §12, T17).                                                                                                                                                                                                                                                                  |
 | 43  | Copilot (4996217362)                      | Evidence would take about 2.6 MiB at 200 manifests with history, over budget.                                                                                                                | Compact history evidence (~200 bytes); measured budget test; capacity stated lower if still over (§6.5).                                                                                                                                                                                                                                                                                |
+| 44  | Copilot (PR comment on 22d9cec, #1)       | Security: replaying an older genuinely approved snapshot reinstates an expired revision; reconciliation only finds a matching event.                                                         | Monotonic `head` per manifest in the witness; current must equal it, else `stale_replay`; reconciliation checks the latest event (§6.1a, §6.7, T18).                                                                                                                                                                                                                                    |
+| 45  | Copilot (PR comment on 22d9cec, #2)       | Security: approver, contributors or `automationAck` can be rewritten while bytes stay genuine.                                                                                               | `evidenceSha256` over the whole public block in the witness (§6.1a, §6.7, T19).                                                                                                                                                                                                                                                                                                         |
+| 46  | Copilot (PR comment on 22d9cec, #3)       | Truncated stored logins vs full-length comparison lets a long re-created login through.                                                                                                      | Contributors store hashes of the full normalised login and email; the deny-only check compares those (§6.2, §6.4, T20).                                                                                                                                                                                                                                                                 |
