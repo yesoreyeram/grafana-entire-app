@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 31)                                                                                                                                                          |
+| Status         | Draft (revision 32)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -300,19 +300,20 @@ returning empty text. Tests cover forbidden fields, partial values and JSON keys
 ```text
 deadline := now + connection timeout        (HTTP-NFR-01, whole query)
 budget   := connection response limit       (HTTP-NFR-02, sum of all pages)
-seen     := {canonical(page 1 request URL)}   (cursors and canonical next URLs)
+seenCursors := {}                              (cursor strategy: cursors only)
+seenURLs    := {canonical(page 1 URL)}         (link strategy only: requested and final response URLs)
 for page := 1; ; page++ {
     req  := page 1 or strategy == cursor/offset/page ? buildRequest(ctx, m, qt.Request, vars+pageState)
                                                      : buildNextRequest(ctx, m, nextURL, vars)   // §6.5
     res  := doJSON(client, req, budget.remaining)   // per-page read limited by what's left
     rows := toRows(qt.Frame, res.body)              // unwraps only collection selectors, never enumerating ones
     allRows = append(allRows, rows...)              // accumulated before the completion check; raw body dropped
-    items := count(pagination.items or frame.rows match, res.body) // raw items, before flattening
+    items := offset/page ? count(pagination.items or frame.rows match, res.body) : n/a // only offset/page need it
     budget.remaining -= res.bytes
     next, stop := strategy.advance(res, items)      // raw item count, never frame rows
     if stop == end                       -> done
     if next in seen                      -> error "loop" (the upstream repeated a page)
-    seen += next                                    // canonical form of the cursor or link
+    record next and the page's final response URL   // in the namespace of the strategy
     if page == maxPages                  -> truncated (§6.4)
     // doJSON returns errResponseTooLarge -> "bytes"; the derived deadline -> "time"
 }
@@ -330,12 +331,12 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   anything else is an error. **Missing is not empty**: the selector's parent must exist and, for a
   collection, be an array; a 200 response without it (`{"error":"rate limited"}`) fails the query instead of
   ending it, and only an existing empty array (or zero wildcard matches over an existing array) counts as
-  zero items. For `page`, **with or without** `totalPages`, a non-empty page shorter than `size` that is not the last page
-  is refused (a `totalPages` count can't prove the API didn't cap rows: 400 records, `size=200`, two capped
-  pages of 100 and `totalPages=2` would otherwise pass); a short last page is accepted only when an item
-  `total` is also declared and matches. Without `totalPages`, a non-empty page shorter than `size` makes advancement ambiguous
-  (the API may number pages by the requested width but cap rows), so the query **fails closed** with a
-  message to declare `totalPages` or lower `size`; `offset` has no such ambiguity because it advances by
+  zero items. For `page`, a non-empty page shorter than `size` is accepted **only** as the last page of a run that
+  starts at `firstPage` and declares an item `total` that the cumulative items received match exactly
+  (with or without `totalPages`; a 100/100/50 run with `total: 250` succeeds). Every other short page
+  fails closed, including any short page when `start` skips earlier pages (a skipped prefix can't prove
+  the effective page width: `size=200`, `start=2`, `total=300` capped at 100 would otherwise pass), with a
+  message to declare `total` or lower `size`; `offset` has no such ambiguity because it advances by
   items received. A short page (fewer items than
   `size`) does **not** end the loop: APIs silently cap `per_page`, and a short page then looks like the
   last one. Without `total`/`totalPages` the loop asks for one more page and ends on an empty one; with
@@ -365,6 +366,9 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
   can't allocate past the total (`readBody` already reads at most `limit+1`).
 - **Raw bodies** are dropped after rows are extracted, except page 1's and the last page's when the
   query is inspected (Test tab); their bytes count against the budget.
+- **Row and node bounds.** Independently of fields, a query retains at most 1 000 000 raw rows and visits
+  at most 10 000 000 decoded JSON nodes during selection, counted while selecting and before rows are
+  kept, so millions of `{}` records (zero inferred fields) can't hold hundreds of MiB.
 - **Frame size.** Bytes don't bound frame memory: a tiny first row with 10 000 keys and 500 000 empty
   rows would make 5 billion cells. The merged result is bounded **before allocation**: at most 1 000
   inferred fields (`MaxInferredFields`) and at most 5 000 000 cells (rows × fields, `MaxFrameCells`),
@@ -489,7 +493,9 @@ quote the link or a cursor.
    shared setter, so an echoed or stale key neither fails check 5a nor survives.
 6. **No connection secret** in the URL other than the API key query parameter: for a query-param API key
    (`apiKey.in: query`) the parameter named `apiKeyName(m)` is **removed** from the link and set again by
-   the runtime's own rule. Every other component (each path segment, each query key and value) is
+   the runtime's own rule. The check compares the raw secrets **and every form the runtime sends** (`sentCredentials()`, e.g. Basic's
+   `base64(username:password)`) against the complete decoded request target (path, `?` and query
+   together) as well as its components. Every other component (each path segment, each query key and value) is
    **percent-decoded** (any hex case, every byte, so `%73` for `s` counts) and compared with the
    connection's secrets, and so are the **fully decoded path and the fully decoded query string** as
    wholes (a secret like `abc/def` across two segments); a match, or a component that still holds a percent escape after one decode
@@ -514,7 +520,8 @@ would carry the token to a sibling prefix, because today's `redirectPolicy` keep
 same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time host policy
 (`pkg/netguard`) still apply.
 
-**Method and body on redirects.** A paginated `POST` (cursor in the body) may follow only `307`/`308`,
+**Method and body on redirects.** Any paginated request **with a body** (POST, or GET with a body, which
+the cursor, offset and page strategies allow) may follow only `307`/`308`,
 which keep the method and body; a `301`/`302`/`303`, which Go turns into a `GET` without the body, is
 refused, so a redirect can't drop the cursor and filters while keeping credentials. Phase-1 tests cover
 each status.
@@ -527,11 +534,13 @@ values) from the request context and applies today's policy when there is none, 
 middleware reads the same context value. A `-race` test runs paginated and non-paginated queries on one
 connection concurrently.
 
-**Strategy-owned keys on redirects.** For `cursor`, `offset` and `page`, the query keys whose values
+**Strategy-owned keys on redirects.** For every strategy, `link` included (its `continuationKeys`), the
+query keys whose values
 were rendered from page variables on the request being redirected (`offset`, `limit`, `cursor`, …) are
 **pinned**, not free: a redirect hop must keep each of them with exactly the value sent (order may
 change, since servers canonicalise query order), so the same page can be redirected but not moved to
-another one; every other key follows check 5a as usual.
+another one (a `link` page `?page=1` can't be redirected to `?page=5`: advancement happens only through
+next links); every other key follows check 5a as usual.
 
 **RFC 0009 (#78).** When it lands, its single send-site check (canonical API base with path prefix,
 positions) is **added to** these checks and runs on every page and every hop; this RFC's checks stay as
@@ -691,6 +700,12 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
 - **Definition tab.** The JSON editor's schema autocomplete (MAN-FR-10) offers `pagination` and its
   keys with descriptions; inline errors use the validators' messages (e.g. "`${__page.cursor}` can only
   be used in query values and the request body").
+- **Pagination approvals (phase 2).** The connection editor gets a **Pagination approvals** section: for
+  each paginated query that widens its scope or declares `continuationKeys`, it shows the query label,
+  the scope template and its rendering for this connection, the keys and their initial values, and an
+  **Approve** button; an approval that no longer matches the manifest shows as **Needs re-approval** with
+  the difference, and queries refused for a missing approval explain which query and what to approve.
+  RTL tests cover approve, changed scope and refused-query cases.
 - **Settings.** The app configuration page gets the **Allow pagination in manifests** switch (and in
   phase 2 **Allow link pagination**) as `Switch` fields in a `FieldSet` with a description of the
   replica requirement; the connection editor's request limits (`RequestLimits.tsx`) get a **Max pages**
@@ -990,3 +1005,16 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 146 | Copilot r11 (4998773723)                                                                                        | External cursor equal to a record ID masks the record                                                                                                                                                                                                 | A cursor whose value equals a row field on the same page isn't registered as a frame token; fixture                                                                                                                          |
 | 147 | Copilot r11 (4998773772)                                                                                        | HTTP-PAG-16 lacks the second switch; link parts not split                                                                                                                                                                                             | Requirement covers both switches; rollout table splits link parts of HTTP-PAG-01/02/16 into phase 2                                                                                                                          |
 | 148 | Copilot r12 (comment 7906697691)                                                                                | A literal `page: "1"` can't be a continuation key                                                                                                                                                                                                     | Literal values allowed as initial values of approved continuation keys; `${config.*}`-bound keys still excluded; `page=1` → `page=2` fixture validates                                                                       |
+| 149 | Copilot r13 (4999005811)                                                                                        | Short last page with a non-default start                                                                                                                                                                                                              | Short pages accepted only for runs starting at `firstPage` with a matching item `total`; skipped-prefix case fails; HTTP-PAG-11                                                                                              |
+| 150 | Copilot r13 (4999005877)                                                                                        | `{}` rows bypass the cell bound                                                                                                                                                                                                                       | 1 000 000 raw rows and 10 000 000 decoded nodes per query, counted during selection                                                                                                                                          |
+| 151 | Copilot r13 (4999005936)                                                                                        | Derived credential forms and secrets across `?`                                                                                                                                                                                                       | Step 6 compares raw and sent credential forms against the complete decoded target and components                                                                                                                             |
+| 152 | Copilot r13 (4999005977)                                                                                        | GET bodies dropped on 301/302/303                                                                                                                                                                                                                     | Body-preservation rule for every body-bearing request                                                                                                                                                                        |
+| 153 | Copilot r13 (4999006039)                                                                                        | `link` redirects can move to another page                                                                                                                                                                                                             | Continuation keys pinned on redirects for `link` too                                                                                                                                                                         |
+| 154 | Copilot r13 (4999006103)                                                                                        | Matcher bounds                                                                                                                                                                                                                                        | Already fixed in revision 30 (rows 136–137)                                                                                                                                                                                  |
+| 155 | Copilot r13 (4999006152)                                                                                        | Cursor and URL histories share a namespace                                                                                                                                                                                                            | Separate histories; URL history seeded only for `link`                                                                                                                                                                       |
+| 156 | Copilot r13 (4999006213)                                                                                        | Final response URLs not recorded                                                                                                                                                                                                                      | Final URLs recorded before accepting the next link; redirect-to-self-next test                                                                                                                                               |
+| 157 | Copilot r13 (4999006265)                                                                                        | Item count required for cursor/link                                                                                                                                                                                                                   | Raw item count only for `offset`/`page`                                                                                                                                                                                      |
+| 158 | Copilot r13 (4999006310)                                                                                        | Total-only page runs rejected                                                                                                                                                                                                                         | Short last page accepted with a matching `total`, `totalPages` optional; total-only fixture; error message says `total`                                                                                                      |
+| 159 | Copilot r13 (4999006376)                                                                                        | Per-query approvals                                                                                                                                                                                                                                   | Already fixed in revision 30 (row 145)                                                                                                                                                                                       |
+| 160 | Copilot r13 (4999006442)                                                                                        | Root-object envelope                                                                                                                                                                                                                                  | Already fixed in revision 30 (row 135)                                                                                                                                                                                       |
+| 161 | Copilot r13 (4999006508)                                                                                        | No approval UX                                                                                                                                                                                                                                        | §8 Pagination approvals section; RTL tests                                                                                                                                                                                   |
