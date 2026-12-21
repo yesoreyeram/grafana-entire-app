@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 33)                                                                                                                                                          |
+| Status         | Draft (revision 34)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -64,7 +64,7 @@ reasons in the bundled dashboard.
 | Page variable | A reserved template variable `${__page.*}` that the runtime sets per page (§6.2).                                                                                                                                                                 |
 | Next link     | An absolute or relative URL that the upstream names as the next page, from the `Link` header (RFC 8288, `rel="next"`) or from the body.                                                                                                           |
 | API base      | The connection's resolved base URL (`baseURL`, `pkg/plugin/urlbuild.go:21-44`): scheme, host, port and path prefix. Same meaning as RFC 0009's `apiBase` before that RFC's canonicalisation lands.                                                |
-| Stop reason   | Why the loop ended: `end` (no next page), `max_pages`, `bytes`, `time`, `loop`, `refused` (next link failed the destination check), `error` (a page failed), `cancelled`.                                                                         |
+| Stop reason   | Why the loop ended: `end` (no next page), `max_pages`, `bytes`, `time`, `budget` (a call budget ran out), `loop`, `refused` (next link failed the destination check), `error` (a page failed), `cancelled`.                                       |
 | Truncated     | The loop stopped for `max_pages` without confirmed completion: the upstream announced a next page, or (offset/page without totals) the last page was non-empty, so more data **may** exist. `bytes` and `time` are errors, not truncation (§6.4). |
 
 ## 3. Motivation
@@ -199,8 +199,9 @@ Validation rules (both validators, same messages, fixtures in `pkg/manifest/test
   `url.Values` and `RenderJSONBody` (SEC-FR-10).
 - Only the variables of the declared strategy are allowed (`${__page.cursor}` with `type: offset` is an
   error).
-- A change to a query's `scope` or `continuationKeys` that its connections' approvals no longer cover
-  is listed in `ChangeSummary.Breaking` (connections fail before page 2 until re-approved), in Go and
+- A change to a query's `scope`, `continuationKeys` or a continuation key's initial value that its
+  connections' approvals no longer cover
+  is listed in `ChangeSummary.Breaking` (connections fail before page 1 until re-approved), in Go and
   TypeScript, with comparison fixtures; HTTP-PAG-14 says so.
 - `compare.go` lists every other addition, removal or change of `pagination` in `ChangeSummary.Changes`
   (`pkg/manifest/compare.go:13-16`) with a fixed message ("query X: pagination changed, row counts may
@@ -302,10 +303,15 @@ deadline := now + connection timeout        (HTTP-NFR-01, whole query)
 budget   := connection response limit       (HTTP-NFR-02, sum of all pages)
 seenCursors := {}                              (cursor strategy: cursors only)
 seenURLs    := {canonical(page 1 URL)}         (link strategy only: requested and final response URLs)
+check approvals (scope, keys, initial values) -> refused before page 1 on mismatch
 for page := 1; ; page++ {
     req  := page 1 or strategy == cursor/offset/page ? buildRequest(ctx, m, qt.Request, vars+pageState)
                                                      : buildNextRequest(ctx, m, nextURL, vars)   // §6.5
     res  := doJSON(client, req, budget.remaining)   // per-page read limited by what's left
+    if link && final(res) != requested(req) {       // a redirect landed elsewhere
+        if final(res) in seenURLs        -> error "loop"
+        record final(res) in seenURLs               // before the next link is looked at
+    }
     rows := toRows(qt.Frame, res.body)              // unwraps only collection selectors, never enumerating ones
     allRows = append(allRows, rows...)              // accumulated before the completion check; raw body dropped
     items := offset/page ? count(pagination.items or frame.rows match, res.body) : n/a // only offset/page need it
@@ -313,7 +319,8 @@ for page := 1; ; page++ {
     next, stop := strategy.advance(res, items)      // raw item count, never frame rows
     if stop == end                       -> done
     if next in seen                      -> error "loop" (the upstream repeated a page)
-    record next and the page's final response URL   // in the namespace of the strategy
+    record next                                     // seenCursors or seenURLs, by strategy
+    if budget exhausted (§6.3 call budgets)  -> budget (429), before the next page is sent
     if page == maxPages                  -> truncated (§6.4)
     // doJSON returns errResponseTooLarge -> "bytes"; the derived deadline -> "time"
 }
@@ -397,6 +404,7 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 | `max_pages` with `error`           | 400                                                                                         | downstream            |                                                                                                              |
 | `bytes`                            | 400                                                                                         | downstream            | Wraps `errResponseTooLarge`, names the total budget.                                                         |
 | `time`                             | 504 (`StatusTimeout`)                                                                       | downstream            | Derived deadline; never reported as `cancelled`, since `callerCancelled` looks at the caller's context only. |
+| `budget`                           | 429 (`StatusTooManyRequests`)                                                               | downstream            | A per-request, concurrency or pages-per-minute budget (§6.3) ran out before the next page.                   |
 | `loop`, `refused`, totals disagree | 502 (`StatusBadGateway`)                                                                    | downstream            | The upstream sent something unusable; messages never quote the cursor or link.                               |
 | `error` (a page failed)            | today's mapping: 502 for a non-2xx response, 504 for a timeout, 403 for a host-policy block | as today (downstream) | Message names the page number.                                                                               |
 | `cancelled`                        | 499                                                                                         | downstream            | `cancelledResponse` with the meta frame of the pages sent so far.                                            |
@@ -466,12 +474,14 @@ quote the link or a cursor.
    1's rendered path is a widening that the **connection** must approve, **per query**, and so is any
    non-empty `continuationKeys`: the connection editor lists each paginated query's scope template (and
    its rendering for this connection) and its continuation keys, and stores the approved values in
-   `jsonData.paginationApprovals[<queryId>] = {scope, continuationKeys}`; a query whose scope or keys
-   differ from its approval, or that widens without one, is refused before page 2 with an actionable
-   error. `continuationKeys` may not name a key that `request.query` binds to a `${config.*}` value (a
+   `jsonData.paginationApprovals[<queryId>] = {scope, continuationKeys: {<key>: <initial value>}}`, the
+   initial value being the key's manifest template or literal exactly as shown; a query whose scope, keys
+   or initial values differ from its approval, or that widens without one, is refused **before page 1**
+   (nothing is sent) with an actionable error. `continuationKeys` may not name a key that `request.query` binds to a `${config.*}` value (a
    connection-bound `tenant` can never become mutable); a key with a **literal** value (`page: "1"`) may be
    listed, the literal being only its initial value on page 1, because the per-query approval shows the
-   connection owner every mutable key and its initial value. Multi-query and
+   connection owner every mutable key and its initial value and stores that value, so a republish that
+   changes `tenant=acme` to `tenant=victim` needs re-approval (fixture). Multi-query and
    sibling-tenant (`tenant` listed as a continuation key, not approved) fixtures.
    Without a declared scope, links must keep page 1's exact path. Literal-tenant trap test
    (`/api/tenants/a/items`, scope `/api/tenants/`, link to `/api/tenants/b/export`, not approved). Validation fixture and a broad-scope sibling-tenant trap test. Every
@@ -645,7 +655,7 @@ type Pagination struct {
 // QueryType gains: Pagination *Pagination `json:"pagination,omitempty"`
 
 // pkg/plugin
-type pageStop string // end, max_pages, bytes, time, loop, refused, error, cancelled
+type pageStop string // end, max_pages, bytes, time, budget, loop, refused, error, cancelled
 type pageResult struct {
     rows      []any
     pages     []exchange // summaries; bodies only for page 1 and the last page when inspected
@@ -759,7 +769,7 @@ limit and timeout all still apply, and the limit and timeout become **stricter**
   page 2, cancellation mid-loop, `maxPages` with `warn`, `error` and the alert header (also on the
   draft path). Also: a valid link answering `302` to a sibling prefix (T13), `..;`, `..%3B`, `..%3b`, `%252e%252e`,
   `/v1%2Fx`, a changed base query value, a secret echoed as `%73…` or double-encoded, a redirect followed
-  by a relative link (resolved against the final URL), tenant swapped in the rendered path and in a declared query value, a dropped declared query key, a
+  by a relative link (resolved against the final URL), `/a` redirecting to `/b` whose page links to `/b` (a `loop` error, never duplicate rows), tenant swapped in the rendered path and in a declared query value, a dropped declared query key, a
   link under and outside a declared `scope`, 100 refs × 100 pages against the request budget, budget exhaustion through redirect hops, concurrent
   requests against the semaphore, the token bucket on a fake clock, `$.items` array with exactly `size` and with
   fewer items than `size` (loop continues to the empty page), 10 000 inferred keys × 500 000 rows
@@ -1020,3 +1030,7 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 160 | Copilot r13 (4999006442)                                                                                        | Root-object envelope                                                                                                                                                                                                                                  | Already fixed in revision 30 (row 135)                                                                                                                                                                                       |
 | 161 | Copilot r13 (4999006508)                                                                                        | No approval UX                                                                                                                                                                                                                                        | §8 Pagination approvals section; RTL tests                                                                                                                                                                                   |
 | 162 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4999031996))          | Cursor equal to the next page's first record ID still masked                                                                                                                                                                                          | Collision check runs across the merged result before frame redaction; fixture where a page's cursor is the next page's first record ID                                                                                       |
+| 163 | Copilot r14 (comment 7907224511, #1)                                                                            | Approvals store key names, not initial values; checked only before page 2                                                                                                                                                                             | Approvals store each continuation key's initial value; scope, keys or values that differ refuse the query before page 1; value change is `Breaking`; `tenant=acme` → `tenant=victim` fixture                                 |
+| 164 | Copilot r14 (comment 7907224511, #2)                                                                            | Pseudocode checks `next` before recording the final response URL                                                                                                                                                                                      | A redirected final URL is checked and recorded before the next link is looked at; `/a` → `/b`, `/b` links `/b` fixture                                                                                                       |
+| 165 | Copilot r14 (comment 7907224511, #3)                                                                            | HTTP-PAG-02 limits the secret-field rule to `link` query params                                                                                                                                                                                       | HTTP-PAG-02 now rejects secret fields in `request.path`, `request.query` and `scope` for every strategy, as §6.1 says                                                                                                        |
+| 166 | Copilot r14 (comment 7907224511, #4)                                                                            | `budget` stop reason missing from `pageStop` and the status table                                                                                                                                                                                     | Added to `pageStop`, the glossary and the status table (429, downstream)                                                                                                                                                     |
