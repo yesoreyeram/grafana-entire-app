@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 12)                                                                                                                                                                         |
+| Status         | Draft (revision 13)                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
@@ -242,6 +242,18 @@ the org-readable `jsonData` (row 68):
   pasting old text can't launder its author. When **several** revisions match the same manifest hash,
   the draft inherits the **union** of all their publishers and contributors, and `"unknown"` if any
   match has incomplete or missing provenance; it never picks one match (row 82).
+- **Authorship index that never forgets (phase 2).** History rings evict, so matching alone can't
+  catch text pasted back after its revision rolled out of every history. The server-owned store also
+  keeps a per-org **authorship filter**: a Bloom filter of `(manifestHash, actorHash)` pairs, plus
+  `(manifestHash, loginHash)` and `(manifestHash, emailHash)` pairs under their key IDs, added for
+  every contributor and publisher of every draft write and publish and never removed. At publish the
+  backend also refuses (`publisher_is_contributor`) when the caller's pairs for the candidate's
+  manifest hash are in the filter. A Bloom filter has false positives but no false negatives, so it only
+  ever refuses more: a false positive means another eligible publisher must publish. Each filter is
+  64 KiB with a 1 % false-positive target at about 50,000 pairs; when one fills, a new one is started
+  and the old ones are kept and checked too (about 1.3 MiB per million pairs), counted against the S4
+  budget. A test pastes revision text back after both the approval ring and the document history have
+  rolled over and asserts the original author can't publish it (row 98).
 - **Bounds.** At most 16 stored contributors; logins stored truncated to 64 characters (comparisons use
   `loginHash`/`emailHash` of the full values). Under `required` a 17th distinct actor is refused (`409`
   `too_many_contributors`); under `off` the save succeeds and the draft becomes sticky `"unknown"`.
@@ -589,3 +601,4 @@ backlog` item "App Platform registry store" (#70).
 | 95  | Copilot (4996598528)                                                                                            | "Approved by" shown for attribution-only and off-policy publishes.                                                                                                                               | "Published by" from phase 1; "Approved by" only for evidence that satisfies the rule (§8).                                                                                                                                                                                                                                                                                              |
 | 96  | Copilot (4996598552)                                                                                            | The review log lost its header and rows 1–61 in revision 8.                                                                                                                                      | Restored from 58b5eb3 (a shell redirect truncated the file during the revision-8 rewrite).                                                                                                                                                                                                                                                                                              |
 | 97  | Copilot (4996598476, 4996598504, review of 6c7140f)                                                             | Identity-key lifecycle; approved predecessor on restore.                                                                                                                                         | Already fixed in f7c992e (rows 85, 86).                                                                                                                                                                                                                                                                                                                                                 |
+| 98  | Copilot (PR comment on f7c992e)                                                                                 | Security: once a revision is evicted from every bounded history, pasting its text back lets the original author publish it.                                                                      | Per-org authorship Bloom filter of (manifest hash, actor/login/email hash) pairs, never evicted; false positives only refuse more; bounded growth counted against S4; roll-over test (§6.2).                                                                                                                                                                                            |
