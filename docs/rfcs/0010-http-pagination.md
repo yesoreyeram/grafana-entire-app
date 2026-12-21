@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 24)                                                                                                                                                          |
+| Status         | Draft (revision 25)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -502,7 +502,10 @@ that can't be sanitized is withheld; continuation values never reach returned fr
 is an opaque token (a string of at least 8 characters) **outside** the records `frame.rows` selects (so
 `frame.rows: "$"` with inferred fields shows `<continuation>`); a cursor that is part of a record,
 such as `next: "$.items[-1].id"`, is result data and stays intact, as do numeric and short cursors, and `frameRedactor` also masks
-continuation **tokens** seen in the query. To avoid altering ordinary data, frame masking applies to
+continuation **tokens** seen in the query. A cursor whose `next` node lies inside a record selected by
+`frame.rows` (a record ID such as a UUID) is result data: it is **not registered** as a frame token, so
+merged-frame redaction leaves it and the joins built on it intact (it is still masked in URLs, summaries,
+traces and logs); a fixture uses a UUID record ID as the cursor. To avoid altering ordinary data, frame masking applies to
 opaque tokens only: string cursors of at least 8 characters and next-link URLs; page numbers, offsets,
 numeric cursors and shorter strings are counters, are not treated as secrets in frames (they stay masked
 structurally in URLs, summaries and logs), and a short-token collision test (`page=2` vs a cell
@@ -892,3 +895,4 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 111 | Copilot r8 (comment 7905620603)                                                                                 | A scope can drop a literal tenant segment                                                                                                                                                                                                             | Any widening scope needs the connection's approval of its rendered value (`jsonData.paginationScope`); literal-tenant trap test                                                                                              |
 | 112 | Copilot r8 (comment 7905620603)                                                                                 | HTTP-PAG-20 contradicts `continuationKeys`                                                                                                                                                                                                            | Requirement aligned; page-1 `page=1` → `page=2` case                                                                                                                                                                         |
 | 113 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998413677))          | Pre-mapping `next` replacement erases a record's numeric ID used as cursor                                                                                                                                                                            | Replacement only for opaque tokens outside the records `frame.rows` selects; record fields, numeric and short cursors stay intact; fixture with a numeric record ID as cursor                                                |
+| 114 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r4998434335))          | Merged-frame redaction still masks long record-backed string cursors                                                                                                                                                                                  | Record-backed cursors are not registered as frame tokens; still masked in URLs, summaries, traces, logs; UUID record-ID fixture                                                                                              |
