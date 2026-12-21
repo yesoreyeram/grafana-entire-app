@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                                                            |
+| Status         | Draft (revision 15)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -194,8 +194,13 @@ OAuth2-only fields:
 "postgres://db.internal:5432"` and `"tlsMode": "verify-full"` instead of `apiBase`, `tlsSkipVerify` and
 `serverName`.
 
-**Required key sets** (exactly these, no more, no fewer; the parser picks the set from the key name and
-the connection's manifest kind):
+**Required key sets** (exactly these, no more, no fewer). `LoadPluginSettings` has no manifest (the
+manifest is resolved per run, `pkg/plugin/datasource.go:108-118`), so the parser picks the set from the
+envelope alone: the key name (`oauth2Client` or `bound.*`) and, for `bound.*`, which of the mutually
+exclusive destination keys is present (`apiBase` → HTTP, `sqlTarget` → SQL; both or neither is invalid).
+Whether that kind fits the manifest **actually run** is checked later, in the preflight and at the send
+site, and a mismatch is refused there (`credential_kind_changed`), so a temporary kind change that is
+reverted needs no settings reload:
 
 | Envelope                                    | Keys                                                                                                                                                      |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -410,7 +415,8 @@ resource `GET credential-status` renders the current destination with the **stor
 returns, per key, `{key, states, boundAddress, boundTransport, currentTransport}`. `states` is the list of
 **every** mismatch found, or `["ok"]`, from the full reason set: `credential_unbound`,
 `legacy_credentials_present`, `api_address_changed`, `config_changed`, `tls_changed`, `ca_changed`,
-`proxy_changed`, `credential_position_changed`, `sql_target_changed`. `boundTransport` and
+`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`.
+`boundTransport` and
 `currentTransport` are the non-secret transport values (`scheme`, `tlsSkipVerify`, `serverName`,
 `caDigest`, `proxy`, or `tlsMode` for SQL), so the editor can show and confirm a downgrade from the
 backend's authoritative comparison even after a reload (§8)
@@ -833,3 +839,4 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 62  | Copilot round 3 ([4997176096](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176096), [4997176152](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997176152))                                                                                                 | Repeated base-query keys; missing status states (reviewed 555c10b)                                                                                                                         | Already fixed in a56613b (rows 54, 56)                                                                                                                                                        |
 | 63  | Copilot re-review of revision 13, item 1                                                                                                                                                                                                                                                                         | Glossary says bound values drop the query; §6.1 keeps it in `apiBase`                                                                                                                      | Glossary states credential envelopes keep the canonical base-URL query (RFC 0008's mode drops it)                                                                                             |
 | 64  | Copilot re-review of revision 13, items 2–3                                                                                                                                                                                                                                                                      | AUTH-BIND-02 and AUTH-BIND-11 acceptance criteria miss exact repeated query values, `Referer` removal and connection-string password redaction                                             | Added to both rows with their regression tests                                                                                                                                                |
+| 65  | Copilot round 4 ([4997224425](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997224425))                                                                                                                                                                                                 | `LoadPluginSettings` has no manifest, so the parser can't pick a schema from the manifest kind                                                                                             | Schema chosen from the envelope (`apiBase` xor `sqlTarget`); kind compatibility checked against the manifest run, in the preflight and at the send site (`credential_kind_changed`) (§6.1)    |
