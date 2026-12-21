@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 6)                                                                                                                                                                                             |
+| Status         | Draft (revision 7)                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -417,7 +417,10 @@ Grafana's authorization API as RFC 0004 does (fail closed: no ID token or no ans
   `PUT /api/datasources/uid/:uid` (dry run by default, prints connection UIDs and key names only, never
   values); (3) Save & test warns while any old key is stored ("Old credentials are still stored on this
   connection; save it or run the purge"). The release notes make the purge the documented upgrade step
-  and a **prerequisite for rollback**: an older build sends stored old keys unchecked. A rollback test
+  and a **prerequisite for rollback**, run as the **last step immediately before** the rollback with
+  datasource writes frozen (provisioning paused, no API or UI edits), because a provisioning file or API
+  write can add an old key after an earlier purge; the runbook's final step is a dry run that must report
+  zero old keys: an older build sends stored old keys unchecked. A rollback test
   runs the previous build against a connection with retained old keys and a moved URL and expects the
   trap server to be reached before the purge and not after it, including a connection whose URL was
   changed through the API **without** a migration (the URL-only edit case).
@@ -597,6 +600,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   health check with a moved URL.
 - SQL: a warmed pool (a query without secret parameters opens it after the password was re-entered for a
   new host) followed by a query binding an old `secret` field is refused before execution.
+- Rollback: an old key re-added by provisioning after an earlier purge is caught by the final dry run.
 - Rollback: previous build plus retained old keys and a moved URL (also after a URL-only API edit of an
   unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
   no values; the new build refuses a connection holding old keys next to valid envelopes.
@@ -717,6 +721,12 @@ Decided in this draft (stricter option on security; the owner may revisit):
     stays least-privilege: old keys refuse the connection on the new build, the purge is the documented
     upgrade step and rollback prerequisite, and automated purging is rejected (§10 alternative 9). If
     the owner prefers to grant the app `datasources:write` for an automatic purge, §6.7 changes.
+12. **Publisher changes within the bound base** (R3: a publisher can change request paths and query
+    values under the bound `apiBase` without re-entry). **Owner decision**, as in RFC 0008. This draft
+    takes the stricter option available without binding every request: `Compare` already marks as
+    breaking every change to a `secret` field's positions and to the base URL; path and query changes
+    that use no secret stay non-breaking, because binding every rendered request would make every
+    query edit a credential re-entry. RFC 0004 §6.8 still gates such changes in drafts.
 
 ## 15. Review log
 
@@ -768,3 +778,5 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 44  | Copilot ([4997068281](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068281))           | HTTP editor has no CA controls                                                                                                                                                             | HTTP TLS section in phase 1 (§6.6)                                                                                                                                                            |
 | 45  | Copilot ([4997068299](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068299))           | `boundAddress` lacks the scheme                                                                                                                                                            | Complete canonical `apiBase` returned (§6.6)                                                                                                                                                  |
 | 46  | Copilot ([4997068328](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068328))           | `sql/effective` is admin-only and string connections are read-only                                                                                                                         | String-provisioned credentials are provisioning-only (§6.9)                                                                                                                                   |
+| 47  | Copilot (PR summary of round 1, item 7, security)                                                                  | An old key can be re-added by provisioning or the API after a one-time purge                                                                                                               | The purge runs as the last step immediately before rollback with datasource writes frozen, then a dry run must report zero old keys; test for a re-added key (§6.7)                           |
+| 48  | Copilot (PR summary of round 1, item 10)                                                                           | R3 needs an explicit owner decision, as in RFC 0008                                                                                                                                        | Recorded as §14 Q12 with the draft's position; items 1–9 of the summary are rows 29–46                                                                                                        |
