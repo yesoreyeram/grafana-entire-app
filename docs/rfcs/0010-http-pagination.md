@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                        |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 21)                                                                                                                                                          |
+| Status         | Draft (revision 22)                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                   |
 | Area           | manifest, http, security, observability, ui                                                                                                                                  |
@@ -152,20 +152,21 @@ checked at validation time like `frame.rows` (MAN-FR-21).
 }
 ```
 
-| Key          | Strategies              | Type          | Default                | Meaning                                                                                                                                                                                                               |
-| ------------ | ----------------------- | ------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`       | all                     | enum          | (required)             | `cursor`, `offset`, `page`, `link`.                                                                                                                                                                                   |
-| `maxPages`   | all                     | integer       | 10                     | Pages fetched at most, 1 to 100 (hard cap `MaxPages = 100`).                                                                                                                                                          |
-| `size`       | all (optional for link) | integer       | none                   | Value of `${__page.size}`, 1 to 10 000. Required for `offset` and `page`, which must send it; also the short-page rule and the offset step (§6.3).                                                                    |
-| `next`       | `cursor`, `link` (body) | JSONPath      | (required)             | Where the next cursor or next URL is in the response body. Missing, `null` or empty means `end`; a non-scalar or several matches is an **error**.                                                                     |
-| `start`      | `offset`, `page`        | integer       | 0 / 1                  | First offset or page number, 0 to 1 000 000.                                                                                                                                                                          |
-| `items`      | `offset`, `page`        | JSONPath      | `frame.rows`           | Raw items of a page, counted for the short-page rule before any frame flattening (§6.3).                                                                                                                              |
-| `firstPage`  | `page`                  | integer       | 1                      | The API's page numbering base, 0 or 1; `totalPages` is a count of pages starting there. `start` defaults to it and may not be lower.                                                                                  |
-| `totalPages` | `page`                  | JSONPath      | none                   | Optional stop: total number of pages in the response.                                                                                                                                                                 |
-| `total`      | `offset`                | JSONPath      | none                   | Optional stop: total number of items in the response.                                                                                                                                                                 |
-| `source`     | `link`                  | enum          | `header`               | `header` reads the `Link` header (RFC 8288, `rel="next"`, first match); `body` reads `next`.                                                                                                                          |
-| `scope`      | `link`                  | path template | page 1's rendered path | Optional continuation scope: next links must start with this rendered path (segment-wise); without it they must keep page 1's path exactly (§6.5 check 5a). Same template rules as `request.path`, no page variables. |
-| `onTruncate` | all                     | enum          | `warn`                 | `warn`: dashboards get the rows and a warning notice; `error`: the query fails. Alert evaluation **always** fails on truncation, whatever this says (§6.4, decision D3).                                              |
+| Key                | Strategies              | Type          | Default                | Meaning                                                                                                                                                                                                                                |
+| ------------------ | ----------------------- | ------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`             | all                     | enum          | (required)             | `cursor`, `offset`, `page`, `link`.                                                                                                                                                                                                    |
+| `maxPages`         | all                     | integer       | 10                     | Pages fetched at most, 1 to 100 (hard cap `MaxPages = 100`).                                                                                                                                                                           |
+| `size`             | all (optional for link) | integer       | none                   | Value of `${__page.size}`, 1 to 10 000. Required for `offset` and `page`, which must send it; also the short-page rule and the offset step (§6.3).                                                                                     |
+| `next`             | `cursor`, `link` (body) | JSONPath      | (required)             | Where the next cursor or next URL is in the response body. Missing, `null` or empty means `end`; a non-scalar or several matches is an **error**.                                                                                      |
+| `start`            | `offset`, `page`        | integer       | 0 / 1                  | First offset or page number, 0 to 1 000 000.                                                                                                                                                                                           |
+| `items`            | `offset`, `page`        | JSONPath      | `frame.rows`           | Raw items of a page, counted for the short-page rule before any frame flattening (§6.3).                                                                                                                                               |
+| `firstPage`        | `page`                  | integer       | 1                      | The API's page numbering base, 0 or 1; `totalPages` is a count of pages starting there. `start` defaults to it and may not be lower.                                                                                                   |
+| `totalPages`       | `page`                  | JSONPath      | none                   | Optional stop: total number of pages in the response.                                                                                                                                                                                  |
+| `total`            | `offset`                | JSONPath      | none                   | Optional stop: total number of items in the response.                                                                                                                                                                                  |
+| `source`           | `link`                  | enum          | `header`               | `header` reads the `Link` header (RFC 8288, `rel="next"`, first match); `body` reads `next`.                                                                                                                                           |
+| `scope`            | `link`                  | path template | page 1's rendered path | Optional continuation scope: next links must start with this rendered path (segment-wise); without it they must keep page 1's path exactly (§6.5 check 5a). Same template rules as `request.path`, no page variables.                  |
+| `continuationKeys` | `link`                  | string array  | `[]`                   | Query keys a next link may add or change (at most 10, unique, valid query names); may not name a base-URL query key or the API key parameter. U4 uses `["page"]`, U5 `["$skiptoken"]`; without it a link that adds any key is refused. |
+| `onTruncate`       | all                     | enum          | `warn`                 | `warn`: dashboards get the rows and a warning notice; `error`: the query fails. Alert evaluation **always** fails on truncation, whatever this says (§6.4, decision D3).                                                               |
 
 Validation rules (both validators, same messages, fixtures in `pkg/manifest/testdata/validation.json`):
 
@@ -241,6 +242,13 @@ body with `json.Number` (`UseNumber`), never through `float64`, so `900719925474
 exactly; until HTTP-FR-13 (#68) makes `UseNumber` the default decoder, the paging loop decodes with it
 for the cursor lookup. A test covers a cursor above 2^53.
 
+**Every rebuilt request is checked like a link.** Before each page of any strategy is sent, its final
+URL passes step 6 (no connection secret in any decoded component or in the decoded path and query as a
+whole), so an upstream that returns the bearer token as the next cursor can't move it into a URL, and
+its base-URL query keys must still hold their exact values (check 5); validation rejects a page variable
+in a `request.query` key that the base URL already sets (`tenant` in `?tenant=a`). Trap tests: echoed
+bearer token as cursor, cursor aimed at a base key.
+
 **Placement is enforced at runtime too, not only by the validators.** `pageState` is set only on the
 `vars` passed to `addQueryValue` and `renderBody`; the path, header, base-URL and health renderers get
 `vars` without it and fail on any `__page.*` reference, so a manifest that slipped past validation (a
@@ -288,7 +296,9 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 - **End of data.** `cursor`: `next` missing, `null` or empty (a non-scalar or multiple matches is an
   error, not an end). `offset`/`page`: a page whose **raw item count** is **zero**, or `total`/`totalPages`
   reached. The raw item count is defined syntactically by the
-  selector (default `frame.rows`): an **enumerating** selector, ending in `[*]` (`$.items[*]`), counts
+  selector (default `frame.rows`): an **enumerating** selector, whose last **parsed** segment is a wildcard
+  (`[*]`, `[ * ]`, `.*`, `['*']`; classified from `pkg/manifest/jsonpath.go`'s parser in both validators
+  and the runtime, never by spelling), counts
   its matches, so an item that is itself an array counts as one; a **collection** selector, without a
   trailing wildcard (`$.items`, `$`), must match exactly one array and counts its elements, and
   anything else (no match is zero; an object or several matches) is an error. A short page (fewer items than
@@ -300,7 +310,8 @@ frame := buildFrame(qt.Frame, allRows)              // inferred fields from the 
 - **Totals that disagree.** When `total` or `totalPages` is declared and the loop ends with fewer items
   or pages than it said **counted from the requested start** (expected items = `max(0, total - start)`
   for `offset`; expected pages = `max(0, totalPages - (start - firstPage))` for `page`, where `firstPage` (0 or 1,
-  default 1) is the API's numbering base and `start` defaults to `firstPage`), and not by `max_pages`, the query fails: the API capped `per_page` below
+  default 1) is the API's numbering base and `start` defaults to `firstPage`), and not by `max_pages`, the query fails; so does a count **above** the start-adjusted total at
+  any point (`total: 0` with a non-empty page): the API capped `per_page` below
   `size` or changed underneath, and the result is partial.
 - **Call budgets beyond one query.** `maxPages` bounds one query, but one `QueryData` request can carry
   many refs and many requests can run at once. Phase 1 therefore adds, per replica: a **per-request
@@ -398,8 +409,11 @@ quote the link or a cursor.
    `/api/tenants/${config.tenant}/`) that the link's path must then start with segment by segment. The
    scope must be a segment prefix of `request.path`'s **template** that keeps every templated segment
    (so `/api/tenants/` is invalid for `/api/tenants/${config.tenant}/items`): a scope can widen the static
-   tail, never drop a tenant-bearing segment. Validation fixture and a broad-scope sibling-tenant trap test. Every
-   query key declared in `request.query` (other than page variables) keeps its **presence and ordered
+   tail, never drop a tenant-bearing segment. At runtime the rendered scope must also contain page 1's
+   rendered path segment-wise (page 1's path starts with it), and the scope's own segments pass the same
+   allow-list as an upstream suffix, so a scope like `/v1/..;` can't grant an exemption. Validation fixture and a broad-scope sibling-tenant trap test. Every
+   query key declared in `request.query` (other than page variables **and keys listed in
+   `continuationKeys`**, which may change even if page 1 sent them, e.g. `page=1` → `page=2`) keeps its **presence and ordered
    values** from page 1: sent keys must appear with exactly the rendered values, and declared keys that
    page 1 omitted (an empty optional value) must stay absent, so `tenant=b` can't be introduced. Before
    page 1, a `request.query` key that would override a base-URL query key with a different value is
@@ -409,6 +423,11 @@ quote the link or a cursor.
    other added key (`all_tenants=true`) is refused, and a declared `request.query` key can only be a
    continuation key if it isn't otherwise bound. An upstream that drops or changes bound keys is
    refused; the author can't loosen this except through `scope` for the path and `continuationKeys`.
+   **Order and parsing.** Before checks 5 and 5a, the query string is parsed **strictly**: any parse
+   error, a `;` separator or an ambiguous pair refuses the link (`url.Values` silently drops malformed
+   pairs), and only the validated pairs are re-encoded and sent. The runtime-owned API key parameter is
+   removed first and excluded from the compared key sets of checks 5 and 5a, then set again only by the
+   shared setter, so an echoed or stale key neither fails check 5a nor survives.
 6. **No connection secret** in the URL other than the API key query parameter: for a query-param API key
    (`apiKey.in: query`) the parameter named `apiKeyName(m)` is **removed** from the link and set again by
    the runtime's own rule. Every other component (each path segment, each query key and value) is
@@ -436,6 +455,19 @@ would carry the token to a sibling prefix, because today's `redirectPolicy` keep
 same-origin hop (`pkg/plugin/redirect.go:33-35`). The 3-hop limit and dial-time host policy
 (`pkg/netguard`) still apply.
 
+**Method and body on redirects.** A paginated `POST` (cursor in the body) may follow only `307`/`308`,
+which keep the method and body; a `301`/`302`/`303`, which Go turns into a `GET` without the body, is
+refused, so a redirect can't drop the cursor and filters while keeping credentials. Phase-1 tests cover
+each status.
+
+**Per-query state without shared mutation.** The redirect policy and the continuation sanitiser need
+per-query state, but the connection's `http.Client` and tracing middleware are shared
+(`pkg/plugin/httpclient.go:80-82`, `tracing.go:54-76`). They are never mutated per query: the client
+keeps one `CheckRedirect` that reads the query's `pageGuard` (scope, pinned keys, seen continuation
+values) from the request context and applies today's policy when there is none, and the tracing
+middleware reads the same context value. A `-race` test runs paginated and non-paginated queries on one
+connection concurrently.
+
 **Strategy-owned keys on redirects.** For `cursor`, `offset` and `page`, the query keys whose values
 were rendered from page variables on the request being redirected (`offset`, `limit`, `cursor`, …) are
 **pinned**, not free: a redirect hop must keep each of them with exactly the value sent (order may
@@ -461,8 +493,14 @@ value seen so far in the query** (all cursors and links, raw and in any escaped 
 appear, e.g. a `previous_cursor` echo) is replaced by `<continuation>` before truncation, and a preview
 that can't be sanitized is withheld; continuation values never reach returned frames: the node at the
 `next` JSONPath is replaced by `<continuation>` in the decoded body **before** frame mapping (so
-`frame.rows: "$"` with inferred fields shows `<continuation>`), and `frameRedactor` also masks every
-continuation value seen in the query; and transport errors for pages after the first name the
+`frame.rows: "$"` with inferred fields shows `<continuation>`), and `frameRedactor` also masks
+continuation **tokens** seen in the query. To avoid altering ordinary data, frame masking applies to
+opaque tokens only: string cursors of at least 8 characters and next-link URLs; page numbers, offsets,
+numeric cursors and shorter strings are counters, are not treated as secrets in frames (they stay masked
+structurally in URLs, summaries and logs), and a short-token collision test (`page=2` vs a cell
+`item-2`) asserts the cell is untouched. Matching uses one precomputed, bounded matcher (all spellings
+built once, at most 100 tokens) and checks the query context every 10 000 cells, so redaction can't run
+past the deadline or a cancellation; and transport errors for pages after the first name the
 host and page number only, never the URL (HTTP-PAG-18). The same pagination-aware sanitiser runs
 on every redirect hop's `http.url` span attribute and on exception messages recorded on spans.
 
@@ -828,3 +866,18 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 93  | Copilot r5 (4998211270)                                                                                         | MAN-FR-13 doesn't point at the design                                                                                                                                                                                                                 | Pointer added in manifest.md                                                                                                                                                                                                 |
 | 94  | Copilot r5 (4998211301)                                                                                         | T4 still refuses all `__` params                                                                                                                                                                                                                      | T4 aligned with §6.2                                                                                                                                                                                                         |
 | 95  | Copilot r6 (comment 7905196726)                                                                                 | HTTP-PAG-11 still counts elements of a single matched array                                                                                                                                                                                           | Requirement aligned with §6.3 (enumerating vs collection selectors); tuple and empty array-valued record tests                                                                                                               |
+| 96  | Copilot r7 (4998371292)                                                                                         | Bearer token returned as a cursor lands in a URL                                                                                                                                                                                                      | Every rebuilt page URL passes step 6; echoed-bearer trap test                                                                                                                                                                |
+| 97  | Copilot r7 (4998371338)                                                                                         | Page variable can overwrite a base-query key                                                                                                                                                                                                          | Check 5 on every send; validation rejects page variables in base-set keys; trap test                                                                                                                                         |
+| 98  | Copilot r7 (4998371376)                                                                                         | Wildcards classified by spelling                                                                                                                                                                                                                      | Last parsed segment classified from the parser in both validators and runtime                                                                                                                                                |
+| 99  | Copilot r7 (4998371407)                                                                                         | Counts above the total pass                                                                                                                                                                                                                           | Counts above the start-adjusted total fail; zero-total case                                                                                                                                                                  |
+| 100 | Copilot r7 (4998371438)                                                                                         | Independent scope can exempt `/v1/..;`                                                                                                                                                                                                                | Rendered scope must contain page 1's path; scope segments pass the allow-list; gateway trap test                                                                                                                             |
+| 101 | Copilot r7 (4998371489)                                                                                         | Lenient query parsing hides `;all_tenants=true`                                                                                                                                                                                                       | Strict parsing, `;` and parse errors refused, only validated pairs re-encoded                                                                                                                                                |
+| 102 | Copilot r7 (4998371519)                                                                                         | Shared client mutated per query                                                                                                                                                                                                                       | Context-carried `pageGuard`, no shared mutation; mixed `-race` test                                                                                                                                                          |
+| 103 | Copilot r7 (4998371555)                                                                                         | POST redirects 301/302/303 drop the body                                                                                                                                                                                                              | Only 307/308 followed for paginated POST; tests per status                                                                                                                                                                   |
+| 104 | Copilot r7 (4998371586)                                                                                         | Numeric cursor echoes in numeric columns                                                                                                                                                                                                              | Frame masking limited to opaque tokens (strings ≥ 8 chars, links); numeric cursors are counters, masked structurally elsewhere; **owner to confirm**                                                                         |
+| 105 | Copilot r7 (4998371621)                                                                                         | Masking counters alters ordinary cells                                                                                                                                                                                                                | Same rule; short-token collision test                                                                                                                                                                                        |
+| 106 | Copilot r7 (4998371658)                                                                                         | Redactor unbounded on large frames                                                                                                                                                                                                                    | Precomputed bounded matcher; context checks every 10 000 cells                                                                                                                                                               |
+| 107 | Copilot r7 (4998371695)                                                                                         | Echoed API key fails check 5a before step 6                                                                                                                                                                                                           | API key normalized first and excluded from checks 5/5a                                                                                                                                                                       |
+| 108 | Copilot r7 (4998371741)                                                                                         | Continuation keys present on page 1 stay bound                                                                                                                                                                                                        | `continuationKeys` excluded from binding; page-1 key case                                                                                                                                                                    |
+| 109 | Copilot r7 (4998371787)                                                                                         | `continuationKeys` undefined in the format table                                                                                                                                                                                                      | Row added (type, strategy, default, bounds, reserved names); U4/U5 examples                                                                                                                                                  |
+| 110 | Copilot r7 (4998371826)                                                                                         | Phase mapping for HTTP-PAG-07/20                                                                                                                                                                                                                      | Already split in revision 20 (row 89)                                                                                                                                                                                        |
