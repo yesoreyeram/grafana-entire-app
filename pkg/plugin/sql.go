@@ -81,7 +81,7 @@ func (d *Datasource) closeSQL() {
 func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolved, qt *manifest.QueryType, v vars, draft bool) backend.DataResponse {
 	m := r.Manifest
 	v.manifest = m
-	if err := checkRequiredFields(m, v); err != nil {
+	if err := checkConnectionFields(m, v); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
 	stmt, err := compileSQL(m.Driver, qt, v, q.Interval)
@@ -200,6 +200,9 @@ func (d *Datasource) poolFailure(err error) backend.DataResponse {
 // SELECT 1 and reports the server version.
 func (d *Datasource) sqlHealth(ctx context.Context, m *manifest.Manifest) (*backend.CheckHealthResult, error) {
 	if err := checkRuntime(m); err != nil {
+		return d.unhealthy(err)
+	}
+	if err := checkConnectionFields(m, vars{settings: d.settings, manifest: m}); err != nil {
 		return d.unhealthy(err)
 	}
 	db, err := d.sqlDB(m)

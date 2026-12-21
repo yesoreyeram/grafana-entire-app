@@ -1,7 +1,7 @@
 import type { ScopedVars } from '@grafana/data';
 import type { TemplateSrv } from '@grafana/runtime';
 
-import type { ParamValue } from './queryParams';
+import { isVariableRef, type ParamValue } from './queryParams';
 
 type Replace = TemplateSrv['replace'];
 
@@ -49,4 +49,14 @@ export function resolveParams(
       : replace(value, scopedVars, 'csv');
   }
   return resolved;
+}
+
+/**
+ * The keys of the params whose stored value refers to a dashboard variable (MAN-FR-19). The backend
+ * skips their options check, since a variable can hold any value; numbers are still checked.
+ */
+export function variableParamKeys(params: Record<string, ParamValue>): string[] {
+  return Object.entries(params)
+    .filter(([, value]) => [value].flat().some(isVariableRef))
+    .map(([key]) => key);
 }

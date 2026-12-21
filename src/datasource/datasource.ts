@@ -3,7 +3,7 @@ import { DataSourceWithBackend, getTemplateSrv } from '@grafana/runtime';
 
 import { Manifest } from '../shared/manifest';
 import { manifestNameOf } from '../shared/registry';
-import { resolveParams } from './templateVariables';
+import { resolveParams, variableParamKeys } from './templateVariables';
 import { MyDataSourceOptions, MyQuery } from './types';
 
 export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptions> {
@@ -32,9 +32,16 @@ export class DataSource extends DataSourceWithBackend<MyQuery, MyDataSourceOptio
 
   // Dashboard variables are resolved here, so the backend (and alerting) always
   // receives concrete values. Array params keep values that contain commas (UI-FR-15).
+  // The params that used a variable are listed for the backend's options check (MAN-FR-19).
   applyTemplateVariables(query: MyQuery, scopedVars: ScopedVars): MyQuery {
     const srv = getTemplateSrv();
-    return { ...query, params: resolveParams(query.params ?? {}, scopedVars, srv.replace.bind(srv)) };
+    const params = query.params ?? {};
+    const variableParams = variableParamKeys(params);
+    return {
+      ...query,
+      params: resolveParams(params, scopedVars, srv.replace.bind(srv)),
+      variableParams: variableParams.length > 0 ? variableParams : undefined,
+    };
   }
 
   filterQuery(query: MyQuery): boolean {

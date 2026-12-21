@@ -200,6 +200,8 @@ editor shows exactly what publishing would report:
   // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
   // required: queries and "Save & test" fail until the field has a value or a default.
   // A secret can't have a default; a select default must be one of its options.
+  // The backend refuses queries and "Save & test" while a number field's value isn't a JSON number
+  // or a select field's value isn't one of its options (a manifest can drop an option in use).
   "connection": {
     "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "required": true }],
   },
@@ -220,6 +222,9 @@ editor shows exactly what publishing would report:
       // required: the query editor flags it and the backend refuses the query while it is empty.
       // Every param also accepts a dashboard variable ($var). Declared options restrict select and
       // multiselect values to those options (or a variable); without options any value is allowed.
+      // The backend checks values too, whoever sends the query: a number must be a JSON number
+      // (12, -3.5, 1e3), even from a variable; a value from a dashboard variable skips the options
+      // check, so options are an editor aid, not an allow-list for what reaches the API.
       // In a multiselect, an entry that is only a variable ($var, ${var}, [[var]]) adds one value
       // per selected option, commas included; text around a variable makes one value.
       "params": [

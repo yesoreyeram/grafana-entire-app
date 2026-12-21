@@ -103,17 +103,10 @@ func typed(kind string, x any) any {
 	if !ok || kind != "number" {
 		return x
 	}
-	if n := strings.TrimSpace(s); isJSONNumber(n) {
-		return json.Number(n)
+	if manifest.IsNumberText(s) {
+		return json.Number(manifest.TrimNumberText(s))
 	}
 	return x
-}
-
-func isJSONNumber(s string) bool {
-	if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) {
-		return false
-	}
-	return json.Valid([]byte(s))
 }
 
 // renderBody renders a JSON body template by position (SEC-FR-10).
@@ -158,7 +151,7 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	if err := checkAuthType(m, v.settings.AuthType); err != nil {
 		return nil, err
 	}
-	if err := checkRequiredFields(m, v); err != nil {
+	if err := checkConnectionFields(m, v); err != nil {
 		return nil, err
 	}
 	if err := manifest.CheckMethod(r.Method); err != nil {

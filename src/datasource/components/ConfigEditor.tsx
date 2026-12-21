@@ -12,7 +12,15 @@ import {
   TextLink,
   useStyles2,
 } from '@grafana/ui';
-import { AUTH_LABELS, AuthType, isEmptyValue, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
+import {
+  AUTH_LABELS,
+  AuthType,
+  fieldValueError,
+  isEmptyValue,
+  ManifestInput,
+  resolveBaseUrl,
+  urlType,
+} from '../../shared/manifest';
 import { APP_ID, loadRegistry, manifestNameOf, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
 import { RequestLimits } from './RequestLimits';
@@ -96,10 +104,14 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       return secretField(`config.${f.key}`, label, f.description, f.required);
     }
     const value = jsonData.config?.[f.key] ?? '';
+    const required = requiredProps(label, f.required, isEmptyValue(value) && isEmptyValue(f.default));
+    const valueError = fieldValueError(f, value);
     const fieldProps = {
       label,
       description: f.description,
-      ...requiredProps(label, f.required, isEmptyValue(value) && isEmptyValue(f.default)),
+      ...required,
+      invalid: required.invalid || !!valueError,
+      error: required.error ?? valueError,
     };
     const setValue = (v: string) => setJsonData({ config: { ...jsonData.config, [f.key]: v } });
     if (f.type === 'select') {

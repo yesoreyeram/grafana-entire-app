@@ -580,6 +580,34 @@ export function isEmptyValue(value: unknown): boolean {
   return String(value) === '';
 }
 
+// The JSON number grammar, as jsonNumber in pkg/manifest/input_values.go (MAN-FR-19).
+const JSON_NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
+
+/** Whether text, trimmed of JSON whitespace, is a JSON number, as IsNumberText in pkg/manifest/input_values.go. */
+export function isNumberText(text: string): boolean {
+  return JSON_NUMBER.test(text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+}
+
+/**
+ * Why a connection field's stored value doesn't fit its type, or undefined when it fits (MAN-FR-19).
+ * The backend refuses queries and Save & test with such a value (checkFieldValues in
+ * pkg/plugin/values.go); a manifest can drop an option a connection still uses.
+ */
+export function fieldValueError(field: ManifestInput, value: string | undefined): string | undefined {
+  if (value === undefined || value === '' || field.type === 'secret') {
+    return undefined;
+  }
+  const label = field.label ?? field.key;
+  if (field.type === 'number' && !isNumberText(value)) {
+    return `${label} must be a number`;
+  }
+  const options = field.options ?? [];
+  if (field.type === 'select' && options.length > 0 && !options.includes(value)) {
+    return `${label}: "${value}" is no longer one of the options; choose another`;
+  }
+  return undefined;
+}
+
 /** Mirrors the constants in pkg/manifest/format_rules.go (MAN-FR-15, MAN-FR-16, MAN-NFR-01). */
 export const SCHEMA_VERSION = 1;
 export const MANIFEST_KINDS: ManifestKind[] = ['http', 'sql'];

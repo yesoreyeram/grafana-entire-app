@@ -282,3 +282,34 @@ describe('ConfigEditor select connection field (MAN-FR-03)', () => {
     expect(lastChange(onOptionsChange).jsonData.config).toEqual({ tenant: 'acme', tier: 'pro' });
   });
 });
+
+describe('ConfigEditor connection field values (MAN-FR-19)', () => {
+  const typed: Manifest = {
+    name: 'demo',
+    connection: {
+      fields: [
+        { key: 'region', label: 'Region', type: 'select', options: ['eu', 'us'] },
+        { key: 'pageSize', label: 'Page size', type: 'number' },
+      ],
+    },
+    queries: [{ id: 'items', request: { path: '/items' } }],
+  };
+
+  beforeEach(() => {
+    jest.mocked(loadRegistry).mockResolvedValue(registryOf(typed));
+  });
+
+  it('flags a saved option the manifest no longer offers and a saved value that is not a number', async () => {
+    renderEditor(settings({ region: 'apac', pageSize: 'many' }));
+    expect(
+      await screen.findByText('Region: "apac" is no longer one of the options; choose another')
+    ).toBeInTheDocument();
+    expect(screen.getByText('Page size must be a number')).toBeInTheDocument();
+  });
+
+  it('accepts values that fit their field', async () => {
+    renderEditor(settings({ region: 'us', pageSize: '50' }));
+    expect(await screen.findByDisplayValue('50')).toBeInTheDocument();
+    expect(screen.queryByText(/must be a number|no longer one of the options/)).not.toBeInTheDocument();
+  });
+});

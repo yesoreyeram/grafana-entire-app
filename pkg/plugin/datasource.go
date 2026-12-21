@@ -167,6 +167,11 @@ type queryModel struct {
 	// body (the Test tab's response details, OBS-FR-05). Every query a user
 	// can run may set it; it only keeps other frames small.
 	Inspect bool `json:"inspect"`
+	// VariableParams lists the params whose value came from a dashboard
+	// variable (set by the frontend when it resolves them). They skip only the
+	// options check (MAN-FR-19): a variable can hold any value, so options are
+	// never an allow-list.
+	VariableParams []string `json:"variableParams"`
 }
 
 // QueryData runs every query. Panels, alert rules and recorded queries all
@@ -226,6 +231,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 		return userError(backend.StatusBadRequest, err.Error())
 	}
 	if err := checkRequiredParams(qt, params); err != nil {
+		return userError(backend.StatusBadRequest, err.Error())
+	}
+	if err := checkParamValues(qt, params, qm.VariableParams); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
 	v := vars{params: params, settings: d.settings, query: qt, from: q.TimeRange.From, to: q.TimeRange.To}

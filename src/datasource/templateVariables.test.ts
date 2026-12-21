@@ -1,7 +1,7 @@
 import type { ScopedVars } from '@grafana/data';
 import type { TemplateSrv } from '@grafana/runtime';
 
-import { expandArrayElement, isSingleVariableRef, resolveParams } from './templateVariables';
+import { expandArrayElement, isSingleVariableRef, resolveParams, variableParamKeys } from './templateVariables';
 
 type Format = Parameters<TemplateSrv['replace']>[2];
 
@@ -103,5 +103,23 @@ describe('resolveParams', () => {
     const scoped: ScopedVars = { region: { text: 'eu', value: 'eu' } };
     resolveParams({ a: 'x', b: ['y'] }, scoped, spy);
     expect(spy.mock.calls.every(([, vars]) => vars === scoped)).toBe(true);
+  });
+});
+
+describe('variableParamKeys (MAN-FR-19)', () => {
+  it('lists the params whose value or any element refers to a dashboard variable', () => {
+    expect(
+      variableParamKeys({
+        status: '$status',
+        tags: ['a', '${tags:csv}'],
+        path: 'x-[[env]]',
+        plain: 'open',
+        list: ['a'],
+      })
+    ).toEqual(['status', 'tags', 'path']);
+  });
+
+  it('is empty when no param uses a variable', () => {
+    expect(variableParamKeys({ status: 'open', tags: ['a', 'b'], price: '5' })).toEqual([]);
   });
 });

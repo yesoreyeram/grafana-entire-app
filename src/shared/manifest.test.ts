@@ -4,7 +4,10 @@ import { join } from 'path';
 import {
   checkJsonPath,
   compareManifests,
+  fieldValueError,
+  isNumberText,
   Manifest,
+  ManifestInput,
   parseManifest,
   resolveBaseUrl,
   resolveSqlTarget,
@@ -309,5 +312,46 @@ describe('checkJsonPath', () => {
     ['$a', 'path "$a": expected . or [ at "a"'],
   ])('rejects %p', (path, error) => {
     expect(checkJsonPath(path)).toBe(error);
+  });
+});
+
+describe('isNumberText (MAN-FR-19)', () => {
+  it.each([
+    ['0', true],
+    ['-3.5', true],
+    ['2.5E-4', true],
+    [' 42 ', true],
+    ['\t5\n', true],
+    ['\u00a05', false],
+    ['', false],
+    ['01', false],
+    ['.5', false],
+    ['5.', false],
+    ['+1', false],
+    ['0x10', false],
+    ['Infinity', false],
+    ['$limit', false],
+  ])('%p -> %p', (text, expected) => {
+    expect(isNumberText(text)).toBe(expected);
+  });
+});
+
+describe('fieldValueError (MAN-FR-19)', () => {
+  it.each<[string, ManifestInput, string | undefined, string | undefined]>([
+    ['empty', { key: 'n', type: 'number' }, '', undefined],
+    ['unset', { key: 'n', type: 'number' }, undefined, undefined],
+    ['number', { key: 'n', type: 'number' }, '50', undefined],
+    ['not a number', { key: 'n', label: 'Page size', type: 'number' }, 'many', 'Page size must be a number'],
+    ['option', { key: 'r', type: 'select', options: ['eu', 'us'] }, 'us', undefined],
+    [
+      'dropped option',
+      { key: 'r', label: 'Region', type: 'select', options: ['eu', 'us'] },
+      'apac',
+      'Region: "apac" is no longer one of the options; choose another',
+    ],
+    ['select without options', { key: 'r', type: 'select' }, 'any', undefined],
+    ['text', { key: 't' }, 'anything', undefined],
+  ])('%s', (_, field, value, expected) => {
+    expect(fieldValueError(field, value)).toBe(expected);
   });
 });
