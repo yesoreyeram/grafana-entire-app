@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 5)                                                                                                                                                                                             |
+| Status         | Draft (revision 6)                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -131,9 +131,9 @@ fixes a raw-secret storage format that would later need a migration. The plugin 
   (AUTH-NFR-07, done in #65); RFC 0004 §6.8 covers changed drafts.
 - Binding `database` or `username` for SQL: they don't change which server receives the password
   (§14 Q2).
-- The secure SOCKS proxy: it's configured by the server admin, not per connection.
-- OAuth2's own envelope (RFC 0008 owns `oauth2Client`) and SQL connection strings (RFC 0002: the string
-  carries host and password together, so it is already bound, §6.9).
+- The secure SOCKS proxy's own configuration (server admin). Whether a connection **uses** it is per
+  connection and is bound (`proxy`, §6.1).
+- OAuth2's own envelope (RFC 0008 owns `oauth2Client`).
 - A connections-list badge. `GET /api/datasources` doesn't return `secureJsonFields`
   (`src/shared/registry.ts:212-216`), so a list can't tell unbound or moved credentials apart without one
   request per connection; the editor and Save & test are where the state is shown (§8).
@@ -181,19 +181,38 @@ OAuth2-only fields:
   "v": 1,
   "secret": "s3cr3t",
   "apiBase": "https://api.billing.example.com/v2",
+  "configDigest": "sha256:…",
   "caDigest": "none",
   "tlsSkipVerify": false,
   "serverName": "",
-  "positions": ["authorization"]
+  "positions": ["authorization"],
+  "proxy": false
 }
 ```
 
-SQL credentials use `"sqlTarget": "postgres://db.internal:5432"` and `"tlsMode": "verify-full"` instead
-of `apiBase`, `tlsSkipVerify` and `serverName`.
+(Shown unsorted for reading; stored JCS-sorted.) SQL credentials use `"sqlTarget":
+"postgres://db.internal:5432"` and `"tlsMode": "verify-full"` instead of `apiBase`, `tlsSkipVerify` and
+`serverName`.
 
-- `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer, "bound value" mode: no
-  query or fragment), so non-secret `template` fields such as a tenant are included. A base URL can't
-  contain a secret (§6.2).
+**Required key sets** (exactly these, no more, no fewer; the parser picks the set from the key name and
+the connection's manifest kind):
+
+| Envelope                                    | Keys                                                                                                                                    |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `caDigest`, `tlsSkipVerify`, `serverName`, `positions`, `proxy`                               |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `caDigest`, `tlsMode`, `positions`, `proxy`                                                 |
+| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`), unchanged by this RFC |
+
+- `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
+  fields such as a tenant are included. A base URL can't contain a secret (§6.2). **A base-URL query is
+  kept, not dropped**: base URLs may carry routing parameters today (`?tenant=a` is kept by
+  `joinPath`, `pkg/plugin/urlbuild_test.go:53`), so for credential envelopes the bound value includes
+  the base URL's query, canonicalised (keys sorted, each value percent-encoded once, upper-case hex), and
+  a changed tenant in the base-URL query is a changed `apiBase`.
+- `configDigest`: RFC 0008's digest (§6.3 there), the same bytes: SHA-256 over the JCS form of every
+  non-secret connection field value, defaults included. It binds tenants routed through **request**
+  templates (`request.query`, headers, bodies built from `${config.tenant}`), which `apiBase` can't see;
+  changing any non-secret connection field therefore needs the credentials re-entered (§14 Q10).
 - `sqlTarget`: the driver, the lower-case IDNA host and the port with the driver's default filled in
   (`defaultPorts`, `endpoint.go:38`). For a connection string (RFC 0002) it's the string's effective
   target (§6.9).
@@ -202,9 +221,14 @@ of `apiBase`, `tlsSkipVerify` and `serverName`.
   settings use a custom CA; `tlsSkipVerify` and `serverName` are the values `HTTPClientOptions` puts
   into `opts.TLS` (`pkg/plugin/httpclient.go:44`). The backend compares the resolved options, not the
   raw keys.
-- `positions`: the sorted list of positions this credential may fill. `["authorization"]` for Basic and
-  Bearer; `["header:<lower-case name>"]` or `["query:<name>"]` for the API key, from the manifest's
-  `auth.apiKey`; for a `secret` field, every position the **published** manifest uses it in when the
+- `proxy`: whether the connection uses Grafana's secure SOCKS proxy (`jsonData.enableSecureSocksProxy`,
+  which a datasource writer can change per connection). Through the proxy the destination resolves on
+  another network and only the hostname check applies (`httpclient.go` comment above `clientOptions`),
+  so switching it changes where an unchanged name leads; a change is refused (`proxy_changed`).
+- `positions`: the sorted list of positions this credential may fill. Header names are always
+  lower-case. `["authorization"]` for Basic and Bearer; `["header:<name>"]` or `["query:<name>"]` for the
+  API key, from the manifest's `auth.apiKey`; `["sql-login"]` for the SQL password (the driver's login
+  handshake); for a `secret` field, every position the **published** manifest uses it in when the
   secret is entered (`header:<name>`, `query:<name>`, `body`, `sql`), computed by one shared function
   `secretPositions(manifest, key)` in Go (`pkg/manifest`) and TypeScript (`src/shared`) with shared
   fixtures. Once RFC 0008's declared `placement` lands, `secretPositions` returns the declared placement
@@ -213,10 +237,12 @@ of `apiBase`, `tlsSkipVerify` and `serverName`.
   input must already be RFC 8785 (JCS) canonical, at most 8 KiB, `v: 1`, every field present. Errors
   are fixed, value-free strings ("not a bound secret"), never a `json.SyntaxError` that quotes a byte of
   the input. The editor and the generator write JCS.
-- **One schema, two users.** RFC 0008's `oauth2Client` uses the same parser with its extra fields
-  (`tokenUrl`, `clientId`, `authDigest`) and its stricter transport rule (it refuses `serverName`,
-  `http` and skip-verify outright instead of binding them, §6.9). One parser, one fuzz target, one
-  redaction rule.
+- **One parser, three key sets.** RFC 0008's `oauth2Client` uses the same strict parser with its own key
+  set (above) and its stricter transport rule (it refuses `serverName`, `http` and skip-verify outright
+  instead of binding them, §6.9). JCS input is required for all three; RFC 0008 shows its example in
+  non-JCS order, so its amendment (§6.9) makes the editor and helper write JCS. Nothing has shipped, so no
+  stored envelope needs migrating; the documented examples become parser test vectors either way. One
+  parser, one fuzz target, one redaction rule.
 
 ### 6.2 Secrets never in a base URL or path (AUTH-BIND-02)
 
@@ -233,15 +259,26 @@ changed as RFC 0008 describes.
 - `LoadPluginSettings` parses each `bound.*` key into a `models.BoundSecret` value and **removes** the
   plain `Password`, `Token`, `APIKey` and `SecretConfig` string fields, so every existing reader
   (`runtime.go:42,223,264-269`, `sql.go:160`, `endpoint.go:106`, `redact.go:33,45-48`) fails to compile
-  until it is rewritten. `BoundSecret` has no exported string accessor; its value is reachable only
-  through `use(ctx, position) (string, error)`, which records (key, position) in the request's **used
-  set** (a value in the request context) and fails if the position isn't in `positions`.
-- Every reader calls `use`: `setAuth`, `requestURL`'s API key, `vars.lookup` (header and query
+  until it is rewritten. `BoundSecret` has a **closed interface**, the only operations on a stored
+  credential:
+  - `Use(ctx, position) (string, error)`: returns the value for sending, records (key, position) in the
+    request's **used set** (a value in the request context) and fails if the position isn't in
+    `positions`;
+  - `Present() bool`: whether a valid envelope is stored, for required-field checks
+    (`checkRequiredFields`, `pkg/plugin/required.go:13`), recording nothing;
+  - `Binding() Binding`: the non-secret bound values, for the checks and `credential-status`.
+
+  Redaction doesn't read values either: `models.Settings.Redactor()` returns a redactor built inside
+  `pkg/models` from every envelope's secret, raw envelope string and old raw key, and
+  `ContainsCredential(s string) bool` serves the redirect guard. Nothing else returns a value.
+
+- Every reader calls `Use`: `setAuth`, `requestURL`'s API key, `vars.lookup` (header and query
   rendering), `configValue` (bodies), `sqlValue` (SQL parameters) and `sqlconn.FromSettings`.
 - A lint test (like RFC 0008's T16) fails CI if code outside `pkg/models` reads
-  `DecryptedSecureJSONData` or if `BoundSecret` gains a method returning the raw value.
-- `secrets()` (`redact.go:29`) returns each envelope's `secret`, each raw envelope string and the old
-  raw keys; Basic redaction uses the parsed secret.
+  `DecryptedSecureJSONData`, or if `BoundSecret`'s method set differs from the closed interface above
+  (`Use` is the one method returning a value, and only `pkg/plugin` and `pkg/sqlconn` may call it).
+- `secrets()` (`redact.go:29`) becomes a call to the model-owned redactor; Basic redaction uses the
+  parsed secret inside it.
 
 ### 6.4 HTTP check at the send site (AUTH-BIND-02, AUTH-BIND-03, AUTH-BIND-04)
 
@@ -249,12 +286,22 @@ changed as RFC 0008 describes.
 queries and the health check (`datasource.go:318`) both use, immediately before `client.Do`. For every
 credential in the request's used set:
 
-1. `apiBase`: the request's canonical URL (RFC 0008 "actual destination" mode: query kept, fragment
-   dropped, path checked) must have the same origin and start with `apiBase`'s path at a `/` boundary,
-   else `api_address_changed`. An https→http change is a different origin.
-2. Transport: the resolved `tlsSkipVerify`, `serverName` and CA digest must equal the envelope's, else
-   `tls_changed` or `ca_changed`.
-3. Positions were already enforced by `use` (`credential_position_changed`).
+1. **Configured base, exactly.** The currently rendered base URL, canonicalised as above, must **equal**
+   `apiBase` (origin, path and base query), and the current `configDigest` must equal the envelope's,
+   else `api_address_changed` or `config_changed`. Equality, not a prefix: a base changed from `/api` to
+   `/api/other` stops the credential even though its requests would still start with `/api`.
+2. **Each request within it.** The request's URL must have `apiBase`'s origin, its path must start with
+   `apiBase`'s path at a `/` boundary, and every base-URL query parameter must be present unchanged, else
+   `api_address_changed`. An https→http change is a different origin. **Path rule for credential-bearing
+   requests:** within the prefix, the path must equal the bound path byte for byte; after it, a
+   dot-segment in any spelling (`.`, `..`, `%2e`, `%2E`, `%252e`, mixed) is refused, while encoded
+   separators (`%2F`, `%5C`) are **allowed**, because today a parameter value `a/b` is sent as one
+   segment `a%2Fb` (`pkg/plugin/urlbuild_test.go:55`) and decoding it can only go deeper, never above the
+   prefix. RFC 0008's stricter "refuse encoded separators everywhere" stays for `oauth2` connections;
+   applying it here would break existing requests for no gain.
+3. **Transport.** The resolved `tlsSkipVerify`, `serverName`, CA digest and `proxy` must equal the
+   envelope's, else `tls_changed`, `ca_changed` or `proxy_changed`.
+4. Positions were already enforced by `Use` (`credential_position_changed`).
 
 Both destination and positions come from the **manifest object passed to `buildRequest`**, the draft
 included, never from the published revision, so a draft that moves the API key to the query is refused
@@ -265,14 +312,28 @@ dial. An unparseable `bound.*` value or a credential the auth type needs with on
 **Redirects.** `redirectPolicy` is set once per client (`datasource.go:94`), so it reads the used set
 from the redirected request's context (Go copies the context to each hop). When the set is non-empty:
 
-- every hop's canonical URL is checked against each used credential's `apiBase` (origin and path prefix)
-  and a hop outside it is **refused** (`redirect_outside_api_base`, RFC 0008's reason), same origin or
-  not, instead of followed without credentials;
+- every hop's canonical URL is checked against each used credential's `apiBase` (rule 2 above) and a hop
+  outside it is **refused** (`redirect_outside_api_base`, RFC 0008's reason), same origin or not,
+  instead of followed without credentials;
+- every hop's URL, **inside** the prefix too, goes through RFC 0008's bounded layer-by-layer decoding
+  guard (§6.1 there; whichever RFC lands first builds it, so it's a phase 1 deliverable here): a used
+  credential found in the hop's path, a query name, or a query value other than a bound `query:<name>`
+  position is refused (`secret_in_redirect`), so a same-prefix redirect can't move a header-only secret
+  into the URL;
 - a `307`/`308` to another origin whose request had a body is refused unconditionally, because Go
   re-sends the body (`GetBody`) and a body may carry a secret field (as RFC 0008 §6.1 does).
 
 Today's cross-origin stripping (`redirect.go:36-41`) stays as a second layer, and requests with an empty
 used set behave as today.
+
+**Save & test preflight** (AUTH-BIND-01). `CheckHealth` returns success without any request when the
+manifest declares no health request (`pkg/plugin/datasource.go:310-314`), and a health request can omit
+`secret` fields queries use. Before any health result or network call, Save & test therefore runs a
+**binding preflight**: the active auth type's credential and every `secret` field the manifest uses
+anywhere (`secretPositions` non-empty) must have a valid envelope whose `apiBase`, `configDigest`,
+transport and positions match the current settings and manifest; otherwise Save & test fails with the
+value-free reason. Tests cover a manifest without a health request and a health request that doesn't use
+a moved secret field.
 
 **Drafts** (SEC-FR-09, AUTH-BIND-06). Draft runs get no exemption: a draft whose base URL, API key
 position or secret-field positions differ from what a credential was entered for is refused with the
@@ -289,7 +350,16 @@ cover pool reuse: `sqlDB` returns an open same-driver pool without calling `From
 a secret field that wasn't used, and so wasn't checked, when the pool was opened. Every SQL query
 therefore checks **its own used set** (the password and every `secret` parameter it binds) against the
 instance's endpoint (computed once per settings version) **before execution**, whether the pool is new
-or reused; the pool-open check stays as the first layer. A warmed-pool negative test covers it (§9). `tlsMode` must match exactly; a `disable` binding is possible only when the admin entered the
+or reused; the pool-open check stays as the first layer. A warmed-pool negative test covers it (§9).
+
+**Every actual dial is checked too.** The endpoint check approves the configured target, but a driver can
+dial elsewhere afterwards: SQL Server login routing (Azure SQL redirect) makes go-mssqldb reconnect to
+the host and port the server names, and every driver reconnects when a pooled connection drops. Each
+driver's dialer (`mssqlDialer.DialContext`, `pkg/sqlrun/mssql.go:82`, and the matching dial hooks of the
+other drivers, which today apply only the host policy) therefore compares every dial's host and port
+with `sqlTarget` and refuses a different one (`sql_target_changed`) before connecting. A routed-login
+trap test (a fake TDS server that answers with a routing token to another port, on which a trap listener
+fails the test) and a reconnect test cover it. `tlsMode` must match exactly; a `disable` binding is possible only when the admin entered the
 password with TLS disabled.
 
 ### 6.6 How the editor writes it (AUTH-BIND-07)
@@ -308,6 +378,11 @@ renderer.
   auth type) rebuilds the session's envelopes through `updateBound`. `bindingKeys(manifest)` (shared with
   RFC 0008) lists those fields.
 - `SecretInput` shows only the envelope's `secret` (`ConfigEditor.tsx:86` binds the raw value today).
+- **HTTP TLS controls.** The HTTP connection editor has no TLS fields today, so a CA, skip-verify or server
+  name set through the API couldn't be re-entered or reset. Phase 1 adds a "TLS" section for HTTP
+  connections, with the same components as `SqlConnection.tsx` (a `Field` + `TextArea` for the CA with
+  configured/Reset, a `Switch` for skip-verify with the existing warning, an `Input` for server name)
+  writing the same `jsonData`/`secureJsonData` keys the SDK reads, and a stored-CA rebinding test.
 - **Stored CA.** Grafana never returns `tlsCACert`, so the editor can't hash a CA saved earlier. When a
   secret is entered on a connection with a configured custom CA that wasn't retyped in this session, the
   editor **requires the CA to be re-entered or reset in the same save** (RFC 0008 §6.3's rule, now for
@@ -319,8 +394,9 @@ renderer.
 whether a stored credential still matches: a writer could forge it to hide the warning. A datasource
 resource `GET credential-status` renders the current destination with the **stored** envelopes and
 returns, per key, `{key, state: ok|credential_unbound|api_address_changed|tls_changed|ca_changed|credential_position_changed|sql_target_changed, boundAddress}`
-where `boundAddress` is the envelope's `apiBase` or `sqlTarget` host, port and path prefix, never the
-secret. It answers only callers that hold `datasources:write` on that connection, checked through
+where `boundAddress` is the envelope's **complete** canonical `apiBase` (scheme included, so `http` and
+`https` bindings differ and Restore can rebuild the exact URL) or `sqlTarget`, never the secret; the UI
+may omit the scheme in its label. It answers only callers that hold `datasources:write` on that connection, checked through
 Grafana's authorization API as RFC 0004 does (fail closed: no ID token or no answer is `403`), because
 `boundAddress` may name a tenant path the connection's viewers needn't see.
 
@@ -343,7 +419,17 @@ Grafana's authorization API as RFC 0004 does (fail closed: no ID token or no ans
   connection; save it or run the purge"). The release notes make the purge the documented upgrade step
   and a **prerequisite for rollback**: an older build sends stored old keys unchecked. A rollback test
   runs the previous build against a connection with retained old keys and a moved URL and expects the
-  trap server to be reached before the purge and not after it.
+  trap server to be reached before the purge and not after it, including a connection whose URL was
+  changed through the API **without** a migration (the URL-only edit case).
+- **Old keys refuse the connection.** While any old credential key is stored, the new build refuses every
+  query and Save & test on that connection (`legacy_credentials_present`), even when valid `bound.*`
+  envelopes exist. So every connection that works after the upgrade has no old keys, and the only
+  connections an unpurged rollback could revive are ones that never worked on the new build. This is as
+  far as enforcement reaches: the new build can't write settings, and a rolled-back build can't be
+  changed. Automating the purge from the app backend was considered and rejected: it would need
+  `datasources:write` on the app's managed service account for every datasource in the org, a standing
+  privilege far larger than the risk window (§10 alternative 9). The remaining gap is R6, an owner
+  decision recorded in §14 Q11.
 - Provisioning: `scripts/provisioning.mjs` writes JCS envelopes for the sample connections. The docs
   show the shape and warn that a secret interpolated with `$__env{…}` into the JSON string isn't
   escaped: put the **whole envelope** in one environment variable (the generator can print it), never
@@ -359,8 +445,10 @@ that would make bound credentials stop:
 
 - a `static` base URL whose canonical origin or path prefix changed (so a change of host case alone is
   not breaking; today a same-type URL change is only listed under `Changes`, `compare.go:167-171`);
-- **any** change to a `template` base URL string, or to the `default` of a field it uses, because its
-  origin and path depend on connection values and can't be judged at publish time;
+- **any** change to a `template` base URL string, because its origin and path depend on connection values
+  and can't be judged at publish time;
+- a change to the `default` of **any** non-secret connection field, or adding or removing one, because
+  defaults feed `configDigest` (§6.1);
 - a change of URL type;
 - a changed `auth.apiKey.in` or `name` (`compareAuth`, `compare.go:32`, compares only types today);
 - a change in `secretPositions(manifest, key)` for any `secret` field (U4);
@@ -373,24 +461,33 @@ host and path changes for non-OAuth2 credentials (§6.9).
 
 ### 6.9 Interaction with other RFCs
 
-- **RFC 0008 (#74).** Shares the envelope schema and field names, the strict parser, `caDigest`, the
+- **RFC 0008 (#74).** Shares the field names, `configDigest`, the strict parser (one parser, three key
+  sets, §6.1), `caDigest`, the
   canonical renderer, `bindingKeys`, the reason vocabulary (`api_address_changed`, `ca_changed`,
   `redirect_outside_api_base`, plus this RFC's `credential_unbound`, `tls_changed`,
-  `credential_position_changed`, `sql_target_changed`; RFC 0008's `client_secret_unbound` stays for
+  `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
+  `secret_in_redirect`, `legacy_credentials_present`; RFC 0008's `client_secret_unbound` stays for
   OAuth2) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
   are deliberate: OAuth2 refuses `serverName`, `http` and skip-verify outright, other credentials bind
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
   digest of its auth block, other credentials bind their positions. Amendments RFC 0008 needs: classify
-  host and path changes as breaking for every credential (§6.8), adopt the strict parser (§6.1), and
-  answer §7 R1 and §14 Q5 by reference to this RFC. They're recorded here for the next run to post on #74.
+  host and path changes as breaking for every credential (§6.8); adopt the strict parser and write its
+  envelope in JCS (§6.1); bind `proxy` for OAuth2 too; and answer §7 R1 and §14 Q5 by reference to this
+  RFC. They're recorded here for the next run to post on #74.
 - **RFC 0001 (#61).** Its per-service binding in `jsonData` protects against **registry editors**
   (who lack `datasources:write`). Envelopes protect against **datasource writers** too. Per-service keys
   (`services.<svc>.bound.password`) are envelopes with the service's own destination; the two compose.
-- **RFC 0002 (#62).** `connectionString` already carries host and password together and is exempt. A
-  separately stored password next to a string is `bound.password` with `sqlTarget` set to the string's
-  **effective** target: the editor reads it from RFC 0002's `GET sql/effective`, the provisioning
-  generator from the documented string shape with RFC 0002's parser fixtures. This closes the retargeting
-  gap §4.6 there accepts. A cross-RFC note is left on #62.
+- **RFC 0002 (#62).** A connection string carries host and password together, but **not** the CA, which
+  stays a separately writable `secureJsonData` key: a writer with a network position could swap the CA
+  and impersonate the unchanged host. So a credential-bearing string is **not exempt**: it is stored as
+  `bound.connectionString`, a SQL envelope whose `secret` is the string, `sqlTarget` its effective
+  target, and `tlsMode`, `caDigest` and `proxy` the transport it was provisioned with; a CA-only change is
+  refused (`ca_changed`), tested. A separately stored password next to a string is `bound.password` with
+  the same `sqlTarget`. String-provisioned connections are read-only in the editor (RFC 0002 §4.6) and
+  `GET sql/effective` is org-admin-only, so both are **provisioning-only**: the generator computes the
+  envelopes from the string with RFC 0002's parser fixtures; the editor offers no re-entry for them and
+  says "This connection is provisioned; change its provisioning file". This closes the retargeting gap
+  §4.6 there accepts. A cross-RFC note is left on #62.
 - **RFC 0004 (#69).** §6.8's draft gate stays; binding is an extra, independent check. RFC 0004's
   statement that `manifests:publish` is credential-bearing becomes narrower: a publisher can still change
   what a query sends **within** the bound destination and positions, not where it goes.
@@ -433,9 +530,10 @@ upstream API or database, network observer, an older plugin build during rollbac
   query sends (RFC 0004 §6.8). Responses that echo credentials are redacted (AUTH-NFR-07).
 - R4: The canonical renderer is shared with RFC 0008; a bug there affects both. Fuzzing and shared
   fixtures are the control.
-- R6: Rolling back **without** running the purge sends old stored keys as the previous build always did.
-  The release notes and the rollback runbook make the purge a prerequisite; nothing in a rolled-back
-  build can enforce it.
+- R6: Rolling back **without** running the purge sends old stored keys as the previous build always did,
+  for connections that never worked on the new build (working ones hold no old keys, §6.7). The release
+  notes and the rollback runbook make the purge a prerequisite; nothing in a rolled-back build can
+  enforce it (§14 Q11, owner decision).
 - R5: Until RFC 0008's declared placements land (phase 3), a secret field's positions are those the
   published manifest used when the secret was entered: a later publish that adds a new position is
   refused at run time, but the positions bound at entry were never reviewed as "allowed", only observed.
@@ -477,7 +575,8 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 
 - `entire_secret_refused_total{manifest, reason}` (RFC 0008's counter, introduced here if this lands
   first) with reasons `credential_unbound`, `api_address_changed`, `tls_changed`, `ca_changed`,
-  `credential_position_changed`, `sql_target_changed`, `redirect_outside_api_base`. Draft runs aren't
+  `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
+  `secret_in_redirect`, `legacy_credentials_present`, `redirect_outside_api_base`. Draft runs aren't
   counted (`observeQuery` already skips them).
 - One `warn` log line per connection instance and reason, with `datasourceUid`, manifest, key name and
   reason; never the secret, envelope, URL path or host. The query span gets a `credential_refused`
@@ -498,8 +597,15 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   health check with a moved URL.
 - SQL: a warmed pool (a query without secret parameters opens it after the password was re-entered for a
   new host) followed by a query binding an old `secret` field is refused before execution.
-- Rollback: previous build plus retained old keys and a moved URL reaches the trap server before the
-  purge, not after; the purge's dry run prints no values.
+- Rollback: previous build plus retained old keys and a moved URL (also after a URL-only API edit of an
+  unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
+  no values; the new build refuses a connection holding old keys next to valid envelopes.
+- Binding details: base-URL query tenant changed; base changed from `/api` to `/api/other`; a non-secret
+  request-routing field changed (`config_changed`); proxy switched on; same-prefix redirect putting a
+  header-only secret into the path or a query value; `a%2Fb` after the prefix passes and `%2e%2e` is
+  refused; Save & test with no health request and with a health request that skips a moved secret field;
+  SQL Server routed login and a reconnect to another port refused; a CA-only change on a string-provisioned
+  connection refused; header positions compared case-insensitively (stored lower-case).
 - SQL: host, port, driver and `tlsMode` changes refused with a TCP trap listener on the original and new
   addresses that fails the test on any accept (the drivers don't all take an injected dialer);
   integration tests per driver behind the existing tags.
@@ -538,8 +644,12 @@ they're re-entered.
 8. **Check inside the template accessor only.** Rejected after review: bodies, SQL parameters, the auth
    header, the query-string API key and the SQL endpoint don't go through `vars.lookup`, and the accessor
    can't see the final URL (§6.3).
-9. **Do nothing; document the Grafana-wide behaviour.** Rejected: Entire's generic, live connections
-   make the move cheap for two actors instead of one (§3.2).
+9. **Purge old keys automatically from the app backend.** Rejected: needs `datasources:write` on every
+   datasource in the org for the app's managed service account, a standing privilege the plugin
+   otherwise avoids (least privilege), to close a window the manual purge and the refusal of §6.7 already
+   narrow to connections that never worked.
+10. **Do nothing; document the Grafana-wide behaviour.** Rejected: Entire's generic, live connections
+    make the move cheap for two actors instead of one (§3.2).
 
 ## 11. Pros and cons
 
@@ -600,36 +710,61 @@ Decided in this draft (stricter option on security; the owner may revisit):
    warning; the editor asks the backend (`credential-status`).
 9. **Bind secret-field positions before RFC 0008's placements?** **Yes**, as observed positions
    (`secretPositions`), with R5 recorded.
+10. **Bind every non-secret connection field (`configDigest`) or only the base URL?** **Every field**, as
+    RFC 0008: tenants are also routed through request query values, headers and bodies, which the base
+    URL can't show. Cost: any field change needs credentials re-entered.
+11. **Rollback without the purge** (R6). **Owner decision.** This draft takes the strongest option that
+    stays least-privilege: old keys refuse the connection on the new build, the purge is the documented
+    upgrade step and rollback prerequisite, and automated purging is rejected (§10 alternative 9). If
+    the owner prefers to grant the app `datasources:write` for an automatic purge, §6.7 changes.
 
 ## 15. Review log
 
-| #   | Reviewer                                     | Finding                                                                                                                                                                                    | Resolution                                                                                                                                                                                    |
-| --- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | security-architect (H1)                      | A check inside `vars.lookup` misses bodies, SQL parameters, `setAuth`, the query-string API key, the SQL endpoint and the health check; it can't see the final URL                         | Plain fields removed; opaque `BoundSecret` with one recording accessor; one check at `doJSON`; SQL check in `FromSettings`; lint test (§6.3–§6.5, T8)                                         |
-| 2   | security-architect (H2)                      | Secret fields can still appear in a template base URL or path, putting the secret into the binding and letting a publisher pick the host                                                   | Secret references in `url.value` and `path` refused in phase 1 (§6.2, T9)                                                                                                                     |
-| 3   | security-architect (H3)                      | Cross-origin `307`/`308` re-sends a body; `CheckRedirect` can't know which credentials a request carries                                                                                   | Used set in the request context; outside hops refused; cross-origin `307`/`308` with a body refused (§6.4, T10, gate e)                                                                       |
-| 4   | security-architect (M1)                      | "The manifest's current position" is ambiguous for drafts                                                                                                                                  | Destination and positions come from the manifest passed to `buildRequest` (§6.4, T13)                                                                                                         |
-| 5   | security-architect (M2)                      | The `jsonData` display copy can be forged; the copy trained admins to re-bind to the attacker's host                                                                                       | Display copy dropped; `credential-status` resource for writers; Restore address as primary action; move confirmation (§6.6, §8, T11, T12, Q8)                                                 |
-| 6   | security-architect (M3), system-design (H1)  | The editor can't hash a stored CA; transport must be what the SDK resolves                                                                                                                 | RFC 0008's CA re-entry rule for every credential; transport from resolved options and `tlsAuthWithCACert` (§6.1, §6.6)                                                                        |
-| 7   | security-architect (M4), system-design (L14) | `position: any` for secret fields lets a publisher move them into the query string                                                                                                         | Observed positions bound via `secretPositions`; `Compare` marks changes breaking; R5 (§6.1, §6.8, Q9)                                                                                         |
-| 8   | security-architect (M5), system-design (H3)  | Template URLs can't be judged at publish; `compareAuth` ignores `apiKey.in`/`name`; no TS twin; defaults; conflict with RFC 0008's classification                                          | Any template string or used default change breaking; canonical static comparison; apiKey comparator; Go/TS parity; supersedes RFC 0008 here (§6.8, §6.9)                                      |
-| 9   | security-architect (L1)                      | Go's `encoding/json` is case-insensitive, keeps the last duplicate, ignores unknown keys; syntax errors echo bytes                                                                         | Strict parser, JCS input only, fixed errors, differential fuzzing (§6.1, T15)                                                                                                                 |
-| 10  | security-architect (L2), system-design (L12) | `$__env{…}` inside the JSON string isn't escaped                                                                                                                                           | Whole envelope in one variable; generator prints it; duplicate-key rejection (§6.7)                                                                                                           |
-| 11  | security-architect (L3), system-design (L11) | Query errors shown to viewers quote bound addresses                                                                                                                                        | Query errors give key and reason only (§8, T18)                                                                                                                                               |
-| 12  | security-architect (L4), system-design (M6)  | `SecretInput` would show the envelope; `setJsonData`/`setSecret` lose updates                                                                                                              | `SecretInput` shows `secret` only; `updateBound` single update (§6.6)                                                                                                                         |
-| 13  | security-architect (L5), system-design (H2)  | Envelope shape and reason names differ from RFC 0008; RFC 0008 refuses what this RFC binds                                                                                                 | Same flat schema and field names; shared vocabulary; differences documented as deliberate; amendments listed for #74 (§6.1, §6.9)                                                             |
-| 14  | system-design (H4)                           | Phase 1 HTTP-only breaks SQL because `password` is shared                                                                                                                                  | HTTP and SQL ship together in phase 1 (§12)                                                                                                                                                   |
-| 15  | system-design (H5)                           | Raw string fields still feed readers that would send the whole envelope                                                                                                                    | Same fix as row 1                                                                                                                                                                             |
-| 16  | system-design (M8)                           | The connections-list badge can't see `secureJsonFields`                                                                                                                                    | Badge dropped; non-goal (§4)                                                                                                                                                                  |
-| 17  | system-design (M9)                           | Rollback: an older build reads an envelope under the old key as a raw secret                                                                                                               | New `bound.*` keys; release note (§6.1, T17, Q5)                                                                                                                                              |
-| 18  | system-design (M10)                          | Connection strings: the target is only known after parsing                                                                                                                                 | Editor uses RFC 0002's `sql/effective`; generator uses its parser fixtures (§6.9)                                                                                                             |
-| 19  | system-design (L13)                          | The alert has no causing field after a publish; the info line repeats "Calls"                                                                                                              | `Alert` at the top of the fieldset; "Calls" line becomes the destination line (§8)                                                                                                            |
-| 20  | system-design (L15)                          | Tests: single update, CA re-entry, no raw reads, SQL "no dial" needs a TCP trap                                                                                                            | Added (§9)                                                                                                                                                                                    |
-| 21  | system-design (M7)                           | Secret fields in URL templates make `apiBase` uncomputable in the browser                                                                                                                  | Same fix as row 2                                                                                                                                                                             |
-| 22  | rfc-consistency-reviewer                     | "phase 4" left over after phases were renumbered; AUTH-BIND-10 in phase 2 while phase 1 refuses raw sample secrets                                                                         | Phase 3 in §6.1 and R5; generator part of AUTH-BIND-10 in phase 1, docs in phase 2 (§12)                                                                                                      |
-| 23  | rfc-consistency-reviewer                     | `unbound` state vs `credential_unbound`; U1 and §8 Save & test copy differ; glossary canonical URL vs §6.4 query                                                                           | Unified names and copy; glossary names both modes                                                                                                                                             |
-| 24  | rfc-consistency-reviewer                     | Off-by-one citations (`httpclient.go`, `endpoint.go`, `ConfigEditor.tsx`), missing path for `settingsUpdaters.ts`; T2 and §6.3 requirement IDs; `header:<lower-case name>` in AUTH-BIND-04 | Fixed                                                                                                                                                                                         |
-| 25  | rfc-consistency-reviewer                     | Restore address can't tell a writer's edit from a publish, nor recover template field values from `apiBase`                                                                                | Restore offered only for `input`-URL connections; otherwise Re-enter (§8)                                                                                                                     |
-| 26  | Codex (P1)                                   | A reused SQL pool skips `FromSettings`, so a later query can bind a `secret` field never checked against the destination                                                                   | Every SQL query checks its own used set against the instance endpoint before execution; warmed-pool test (§6.5, §9)                                                                           |
-| 27  | Codex (P1)                                   | Old keys are kept, so a rolled-back build sends them unchecked to a moved destination; the rollback-safety claim was wrong                                                                 | Old keys reset by the editor on any save and by a purge tool; purge is the upgrade step and a rollback prerequisite with a test; claim corrected; R6 (§6.1, §6.7, T17)                        |
-| 28  | Codex (P2)                                   | Save & test is callable with `datasources:query` and `CheckHealth` doesn't authorize further, so address-bearing health messages leak bound tenant paths                                   | Save & test messages are value-free like query errors; addresses only from `credential-status`; query-only health test (§8, T18, §9). Also repaired U1–U3 text damaged by the revision 3 edit |
+| #   | Reviewer                                                                                                           | Finding                                                                                                                                                                                    | Resolution                                                                                                                                                                                    |
+| --- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | security-architect (H1)                                                                                            | A check inside `vars.lookup` misses bodies, SQL parameters, `setAuth`, the query-string API key, the SQL endpoint and the health check; it can't see the final URL                         | Plain fields removed; opaque `BoundSecret` with one recording accessor; one check at `doJSON`; SQL check in `FromSettings`; lint test (§6.3–§6.5, T8)                                         |
+| 2   | security-architect (H2)                                                                                            | Secret fields can still appear in a template base URL or path, putting the secret into the binding and letting a publisher pick the host                                                   | Secret references in `url.value` and `path` refused in phase 1 (§6.2, T9)                                                                                                                     |
+| 3   | security-architect (H3)                                                                                            | Cross-origin `307`/`308` re-sends a body; `CheckRedirect` can't know which credentials a request carries                                                                                   | Used set in the request context; outside hops refused; cross-origin `307`/`308` with a body refused (§6.4, T10, gate e)                                                                       |
+| 4   | security-architect (M1)                                                                                            | "The manifest's current position" is ambiguous for drafts                                                                                                                                  | Destination and positions come from the manifest passed to `buildRequest` (§6.4, T13)                                                                                                         |
+| 5   | security-architect (M2)                                                                                            | The `jsonData` display copy can be forged; the copy trained admins to re-bind to the attacker's host                                                                                       | Display copy dropped; `credential-status` resource for writers; Restore address as primary action; move confirmation (§6.6, §8, T11, T12, Q8)                                                 |
+| 6   | security-architect (M3), system-design (H1)                                                                        | The editor can't hash a stored CA; transport must be what the SDK resolves                                                                                                                 | RFC 0008's CA re-entry rule for every credential; transport from resolved options and `tlsAuthWithCACert` (§6.1, §6.6)                                                                        |
+| 7   | security-architect (M4), system-design (L14)                                                                       | `position: any` for secret fields lets a publisher move them into the query string                                                                                                         | Observed positions bound via `secretPositions`; `Compare` marks changes breaking; R5 (§6.1, §6.8, Q9)                                                                                         |
+| 8   | security-architect (M5), system-design (H3)                                                                        | Template URLs can't be judged at publish; `compareAuth` ignores `apiKey.in`/`name`; no TS twin; defaults; conflict with RFC 0008's classification                                          | Any template string or used default change breaking; canonical static comparison; apiKey comparator; Go/TS parity; supersedes RFC 0008 here (§6.8, §6.9)                                      |
+| 9   | security-architect (L1)                                                                                            | Go's `encoding/json` is case-insensitive, keeps the last duplicate, ignores unknown keys; syntax errors echo bytes                                                                         | Strict parser, JCS input only, fixed errors, differential fuzzing (§6.1, T15)                                                                                                                 |
+| 10  | security-architect (L2), system-design (L12)                                                                       | `$__env{…}` inside the JSON string isn't escaped                                                                                                                                           | Whole envelope in one variable; generator prints it; duplicate-key rejection (§6.7)                                                                                                           |
+| 11  | security-architect (L3), system-design (L11)                                                                       | Query errors shown to viewers quote bound addresses                                                                                                                                        | Query errors give key and reason only (§8, T18)                                                                                                                                               |
+| 12  | security-architect (L4), system-design (M6)                                                                        | `SecretInput` would show the envelope; `setJsonData`/`setSecret` lose updates                                                                                                              | `SecretInput` shows `secret` only; `updateBound` single update (§6.6)                                                                                                                         |
+| 13  | security-architect (L5), system-design (H2)                                                                        | Envelope shape and reason names differ from RFC 0008; RFC 0008 refuses what this RFC binds                                                                                                 | Same flat schema and field names; shared vocabulary; differences documented as deliberate; amendments listed for #74 (§6.1, §6.9)                                                             |
+| 14  | system-design (H4)                                                                                                 | Phase 1 HTTP-only breaks SQL because `password` is shared                                                                                                                                  | HTTP and SQL ship together in phase 1 (§12)                                                                                                                                                   |
+| 15  | system-design (H5)                                                                                                 | Raw string fields still feed readers that would send the whole envelope                                                                                                                    | Same fix as row 1                                                                                                                                                                             |
+| 16  | system-design (M8)                                                                                                 | The connections-list badge can't see `secureJsonFields`                                                                                                                                    | Badge dropped; non-goal (§4)                                                                                                                                                                  |
+| 17  | system-design (M9)                                                                                                 | Rollback: an older build reads an envelope under the old key as a raw secret                                                                                                               | New `bound.*` keys; release note (§6.1, T17, Q5)                                                                                                                                              |
+| 18  | system-design (M10)                                                                                                | Connection strings: the target is only known after parsing                                                                                                                                 | Editor uses RFC 0002's `sql/effective`; generator uses its parser fixtures (§6.9)                                                                                                             |
+| 19  | system-design (L13)                                                                                                | The alert has no causing field after a publish; the info line repeats "Calls"                                                                                                              | `Alert` at the top of the fieldset; "Calls" line becomes the destination line (§8)                                                                                                            |
+| 20  | system-design (L15)                                                                                                | Tests: single update, CA re-entry, no raw reads, SQL "no dial" needs a TCP trap                                                                                                            | Added (§9)                                                                                                                                                                                    |
+| 21  | system-design (M7)                                                                                                 | Secret fields in URL templates make `apiBase` uncomputable in the browser                                                                                                                  | Same fix as row 2                                                                                                                                                                             |
+| 22  | rfc-consistency-reviewer                                                                                           | "phase 4" left over after phases were renumbered; AUTH-BIND-10 in phase 2 while phase 1 refuses raw sample secrets                                                                         | Phase 3 in §6.1 and R5; generator part of AUTH-BIND-10 in phase 1, docs in phase 2 (§12)                                                                                                      |
+| 23  | rfc-consistency-reviewer                                                                                           | `unbound` state vs `credential_unbound`; U1 and §8 Save & test copy differ; glossary canonical URL vs §6.4 query                                                                           | Unified names and copy; glossary names both modes                                                                                                                                             |
+| 24  | rfc-consistency-reviewer                                                                                           | Off-by-one citations (`httpclient.go`, `endpoint.go`, `ConfigEditor.tsx`), missing path for `settingsUpdaters.ts`; T2 and §6.3 requirement IDs; `header:<lower-case name>` in AUTH-BIND-04 | Fixed                                                                                                                                                                                         |
+| 25  | rfc-consistency-reviewer                                                                                           | Restore address can't tell a writer's edit from a publish, nor recover template field values from `apiBase`                                                                                | Restore offered only for `input`-URL connections; otherwise Re-enter (§8)                                                                                                                     |
+| 26  | Codex (P1)                                                                                                         | A reused SQL pool skips `FromSettings`, so a later query can bind a `secret` field never checked against the destination                                                                   | Every SQL query checks its own used set against the instance endpoint before execution; warmed-pool test (§6.5, §9)                                                                           |
+| 27  | Codex (P1)                                                                                                         | Old keys are kept, so a rolled-back build sends them unchecked to a moved destination; the rollback-safety claim was wrong                                                                 | Old keys reset by the editor on any save and by a purge tool; purge is the upgrade step and a rollback prerequisite with a test; claim corrected; R6 (§6.1, §6.7, T17)                        |
+| 28  | Codex (P2)                                                                                                         | Save & test is callable with `datasources:query` and `CheckHealth` doesn't authorize further, so address-bearing health messages leak bound tenant paths                                   | Save & test messages are value-free like query errors; addresses only from `credential-status`; query-only health test (§8, T18, §9). Also repaired U1–U3 text damaged by the revision 3 edit |
+| 29  | Copilot ([4997067936](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997067936), security) | Per-connection SOCKS proxy enablement is writer-controlled                                                                                                                                 | `proxy` bound in the transport; `proxy_changed` (§4, §6.1, §6.4)                                                                                                                              |
+| 30  | Copilot ([4997067960](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997067960), security) | Retained old keys make rollback unsafe after a URL-only edit                                                                                                                               | 852907b purge plus, now, old keys refuse the connection on the new build; automated purge rejected (least privilege); R6 left for the owner (§6.7, §14 Q11)                                   |
+| 31  | Copilot ([4997067986](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997067986), security) | Base-URL query routing parameters were dropped from the binding                                                                                                                            | Base query kept and canonicalised in `apiBase`; `configDigest` binds request-routed tenants (§6.1, §6.4, Q10)                                                                                 |
+| 32  | Copilot ([4997068008](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068008))           | Prefix match lets `/api` → `/api/other` keep working                                                                                                                                       | Rendered base must equal `apiBase` exactly; requests then checked against it (§6.4 rule 1)                                                                                                    |
+| 33  | Copilot ([4997068037](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068037), security) | Same-prefix redirect can move a header-only secret into the URL                                                                                                                            | RFC 0008's bounded decoding guard on every hop, in phase 1 (§6.4, `secret_in_redirect`)                                                                                                       |
+| 34  | Copilot ([4997068064](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068064), security) | SQL Server login routing and reconnects dial outside `sqlTarget`                                                                                                                           | Every driver dial compared with `sqlTarget`; routed-login and reconnect trap tests (§6.5)                                                                                                     |
+| 35  | Copilot ([4997068082](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068082), security) | Reused SQL pool skips the check                                                                                                                                                            | Already fixed in 852907b (row 26)                                                                                                                                                             |
+| 36  | Copilot ([4997068104](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068104), security) | Connection-string passwords aren't bound to the separately writable CA                                                                                                                     | Strings no longer exempt: `bound.connectionString` envelope with transport; CA-only change test (§4, §6.9)                                                                                    |
+| 37  | Copilot ([4997068120](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068120), security) | Save & test exposes bound addresses to query-only callers                                                                                                                                  | Already fixed in 6ee9b47 (row 28)                                                                                                                                                             |
+| 38  | Copilot ([4997068143](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068143))           | No position for the SQL password; header case not normalised                                                                                                                               | `sql-login` position; all header positions lower-case (§6.1)                                                                                                                                  |
+| 39  | Copilot ([4997068161](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068161))           | JCS-only parser rejects RFC 0008's documented non-JCS example                                                                                                                              | Amendment: RFC 0008 writes JCS; nothing shipped, so no migration; examples become vectors (§6.1, §6.9)                                                                                        |
+| 40  | Copilot ([4997068184](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068184))           | Key sets differ between HTTP, SQL and OAuth2 envelopes                                                                                                                                     | Explicit required key sets table (§6.1)                                                                                                                                                       |
+| 41  | Copilot ([4997068204](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068204))           | Unexported `use` is unusable across packages; presence and redaction need value-free operations                                                                                            | Closed interface: `Use`, `Present`, `Binding`; model-owned redactor and `ContainsCredential`; lint pins the method set (§6.3)                                                                 |
+| 42  | Copilot ([4997068224](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068224), security) | Save & test succeeds without reaching `doJSON`                                                                                                                                             | Binding preflight before any health result (§6.4)                                                                                                                                             |
+| 43  | Copilot ([4997068256](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068256))           | RFC 0008's path rule breaks `a%2Fb` requests                                                                                                                                               | Credential path rule: exact prefix, dot-segments refused in any spelling, encoded separators allowed after the prefix; OAuth2 keeps its stricter rule (§6.4)                                  |
+| 44  | Copilot ([4997068281](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068281))           | HTTP editor has no CA controls                                                                                                                                                             | HTTP TLS section in phase 1 (§6.6)                                                                                                                                                            |
+| 45  | Copilot ([4997068299](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068299))           | `boundAddress` lacks the scheme                                                                                                                                                            | Complete canonical `apiBase` returned (§6.6)                                                                                                                                                  |
+| 46  | Copilot ([4997068328](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4997068328))           | `sql/effective` is admin-only and string connections are read-only                                                                                                                         | String-provisioned credentials are provisioning-only (§6.9)                                                                                                                                   |
