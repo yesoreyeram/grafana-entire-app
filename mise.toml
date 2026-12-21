@@ -114,8 +114,8 @@ description = "pnpm audit for high and critical production advisories (exception
 run = "pnpm run audit"
 
 [tasks.gosec]
-description = "gosec static security scan"
-run = "gosec -quiet ./pkg/..."
+description = "gosec static security scan; -nosec ignores #nosec comments, as the Grafana plugin validator does (CI-FR-07)"
+run = "gosec -quiet -nosec ./pkg/..."
 
 [tasks.govulncheck]
 description = "Known Go vulnerabilities reachable from our code"

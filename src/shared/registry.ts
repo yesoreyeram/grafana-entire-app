@@ -228,6 +228,7 @@ export async function listConnections(): Promise<Connection[]> {
             host: d.jsonData.host,
             port: d.jsonData.port,
             database: d.jsonData.database,
+            tlsMode: d.jsonData.tlsMode,
             username: d.jsonData.username,
           }
         : undefined,

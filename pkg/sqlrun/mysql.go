@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net"
 	"reflect"
 	"strconv"
 	"sync/atomic"
@@ -39,7 +38,7 @@ func openMySQL(ep *sqlconn.Endpoint, opts Options) (*sql.DB, error) {
 func mysqlConfig(ep *sqlconn.Endpoint, opts Options) *mysql.Config {
 	cfg := mysql.NewConfig()
 	cfg.Net = "tcp"
-	cfg.Addr = net.JoinHostPort(ep.Host, strconv.Itoa(ep.Port))
+	cfg.Addr = ep.Address()
 	cfg.DBName = ep.Database
 	cfg.User = ep.Username
 	cfg.Passwd = ep.Password

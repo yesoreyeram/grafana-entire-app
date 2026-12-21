@@ -3,7 +3,6 @@ package sqlrun
 import (
 	"context"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,10 +26,7 @@ func mysqlTestEndpoint(t *testing.T) *sqlconn.Endpoint {
 	if host == "" {
 		t.Skip("ENTIRE_TEST_MYSQL_HOST is not set")
 	}
-	port, err := strconv.Atoi(os.Getenv("ENTIRE_TEST_MYSQL_PORT"))
-	if err != nil {
-		port = 3306
-	}
+	port := testPort("ENTIRE_TEST_MYSQL_PORT", 3306)
 	return &sqlconn.Endpoint{
 		Driver:   manifest.DriverMySQL,
 		Host:     host,

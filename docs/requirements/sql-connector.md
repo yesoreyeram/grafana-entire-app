@@ -35,7 +35,7 @@ excluded: it reads files on the Grafana server.
 | SQL-FR-11 | A sql query's statement is compiled for its driver when the manifest is validated, so quoted references, typed driver placeholders and malformed macros fail at publish (both validators), not first when a query runs. | P1       | Todo                                                                                                                                                                                   |
 | SQL-FR-12 | A sql query is refused when it declares `frame`: its fields come from the column metadata, so a JSON mapping would be silently ignored.                                                                                 | P1       | Todo                                                                                                                                                                                   |
 | SQL-FR-13 | `$__timeGroup` on SQL Server works for times after 2038 (bucket from a day offset plus seconds, not one `DATEADD` of int seconds since 1970).                                                                           | P1       | Todo                                                                                                                                                                                   |
-| SQL-FR-14 | ClickHouse connections with TLS default to the secure native port 9440 when the port is empty (9000 without TLS), in the backend and the editor placeholder.                                                            | P1       | Todo                                                                                                                                                                                   |
+| SQL-FR-14 | ClickHouse connections with TLS default to the secure native port 9440 when the port is empty (9000 without TLS), in the backend and the editor placeholder.                                                            | P1       | Done (#92)                                                                                                                                                                             |
 
 ## Manifest shape
 
@@ -69,7 +69,7 @@ their configuration from, never from a DSN string a user typed:
 
 - Host: a DNS name, IPv4 address or IPv6 address without brackets. URLs, `host:port`, host lists,
   credentials and whitespace are refused, so a value can't smuggle driver options.
-- Port: 1–65535; empty uses the driver's standard port (5432, 3306, 1433, 9000).
+- Port: 1–65535; empty uses the driver's standard port (5432, 3306, 1433, 9000; ClickHouse with TLS uses its secure native port 9440).
 - Database: required for postgres and mysql; mssql and clickhouse fall back to the user's default.
   Database and user names are at most 128 characters without control characters.
 - TLS: `verify-full` (default) checks the certificate chain against the custom CA or the system

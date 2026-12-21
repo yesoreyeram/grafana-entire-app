@@ -1,7 +1,7 @@
 import React from 'react';
 import { DataSourceSettings } from '@grafana/data';
 import { Alert, Field, FieldSet, Input, RadioButtonGroup, SecretInput, SecretTextArea } from '@grafana/ui';
-import { SQL_DEFAULT_PORTS, SqlDriver } from '../../shared/manifest';
+import { defaultSqlPort, SqlDriver } from '../../shared/manifest';
 import { MyDataSourceOptions, MySecureJsonData, SqlTlsMode } from '../types';
 import { requiredProps, settingsUpdaters } from './settingsUpdaters';
 
@@ -76,7 +76,12 @@ export function SqlConnection({ driver, options, onOptionsChange }: Props) {
     <>
       <FieldSet label="Database server">
         {textField('host', 'Host', 'Name or IP address of the database server, without a port or scheme', true)}
-        <Field label="Port" description="Empty uses the driver's standard port" invalid={!!port} error={port}>
+        <Field
+          label="Port"
+          description="Empty uses the driver's standard port for the TLS mode"
+          invalid={!!port}
+          error={port}
+        >
           <Input
             id="entire-sql-port"
             data-testid="entire-sql-port"
@@ -85,7 +90,7 @@ export function SqlConnection({ driver, options, onOptionsChange }: Props) {
             min={1}
             max={65535}
             step={1}
-            placeholder={String(SQL_DEFAULT_PORTS[driver])}
+            placeholder={String(defaultSqlPort(driver, tlsMode))}
             value={jsonData.port ?? ''}
             onChange={(e) => {
               const text = e.currentTarget.value.trim();

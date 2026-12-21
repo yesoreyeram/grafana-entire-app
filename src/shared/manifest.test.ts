@@ -130,6 +130,9 @@ describe('resolveSqlTarget (UI-FR-14)', () => {
     ['the standard port when none is set', 'mysql', { host: 'db', database: 'shop' }, 'db:3306/shop'],
     ['an empty port as unset', 'mssql', { host: 'db', port: '' }, 'db:1433'],
     ['IPv6 hosts in brackets', 'clickhouse', { host: '::1', port: 9440 }, '[::1]:9440'],
+    ['the ClickHouse secure port when TLS is on (SQL-FR-14)', 'clickhouse', { host: 'ch' }, 'ch:9440'],
+    ['the ClickHouse plain port when TLS is off', 'clickhouse', { host: 'ch', tlsMode: 'disable' }, 'ch:9000'],
+    ['one port for both TLS modes on postgres', 'postgres', { host: 'db', tlsMode: 'verify-full' }, 'db:5432'],
     ['nothing without a host', 'postgres', { database: 'shop' }, ''],
     ['nothing for a blank host', 'postgres', { host: '  ' }, ''],
   ] as const)('shows %s', (_label, driver, target, want) => {

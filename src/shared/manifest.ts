@@ -111,23 +111,38 @@ export const SQL_DEFAULT_PORTS: Record<SqlDriver, number> = {
   clickhouse: 9000,
 };
 
-/** Where a sql connection points: its host, port and database settings (SQL-FR-02). */
+/**
+ * Ports that replace SQL_DEFAULT_PORTS when TLS is on, as defaultTLSPorts in
+ * pkg/sqlconn/endpoint.go (SQL-FR-14): ClickHouse serves TLS on its secure native port.
+ */
+export const SQL_DEFAULT_TLS_PORTS: Partial<Record<SqlDriver, number>> = {
+  clickhouse: 9440,
+};
+
+/** The port a sql connection uses when it sets none: TLS is on unless the mode is `disable`. */
+export function defaultSqlPort(driver: SqlDriver, tlsMode?: string): number {
+  const tlsPort = tlsMode === 'disable' ? undefined : SQL_DEFAULT_TLS_PORTS[driver];
+  return tlsPort ?? SQL_DEFAULT_PORTS[driver];
+}
+
+/** Where a sql connection points: its host, port, database and TLS settings (SQL-FR-02). */
 export interface SqlTarget {
   host?: string;
   port?: number | string;
   database?: string;
+  tlsMode?: string;
 }
 
 /**
  * The database a sql connection reaches, for display: host:port/database, with the driver's
- * standard port when none is set and IPv6 hosts in brackets. Empty when the host isn't set.
+ * standard port for the TLS mode when none is set and IPv6 hosts in brackets. Empty when the host isn't set.
  */
 export function resolveSqlTarget(driver: SqlDriver, target: SqlTarget = {}) {
   const host = target.host?.trim();
   if (!host) {
     return '';
   }
-  const port = String(target.port ?? '').trim() || String(SQL_DEFAULT_PORTS[driver]);
+  const port = String(target.port ?? '').trim() || String(defaultSqlPort(driver, target.tlsMode));
   const address = `${host.includes(':') ? `[${host}]` : host}:${port}`;
   return target.database ? `${address}/${target.database}` : address;
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +27,7 @@ func mssqlTestEndpoint(t *testing.T) *sqlconn.Endpoint {
 	if host == "" {
 		t.Skip("ENTIRE_TEST_MSSQL_HOST is not set")
 	}
-	port, err := strconv.Atoi(os.Getenv("ENTIRE_TEST_MSSQL_PORT"))
-	if err != nil {
-		port = 1433
-	}
+	port := testPort("ENTIRE_TEST_MSSQL_PORT", 1433)
 	return &sqlconn.Endpoint{
 		Driver:   manifest.DriverMSSQL,
 		Host:     host,
