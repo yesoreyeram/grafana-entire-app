@@ -29,6 +29,12 @@ Without mise, run the commands in `mise.toml` directly. Go is 1.27.5 with `grafa
 v0.303. Without mise, `GOTOOLCHAIN=go1.27.5` downloads the toolchain through the Go module proxy.
 Set `PLAYWRIGHT_CHANNEL=chrome` to run e2e with an installed Google Chrome.
 
+Unit tests inject their dependencies instead of changing package state (TST-NFR-02). A connection
+takes its manifest source, host policy, DNS resolver, logger, metrics, clock and connection set from
+`deps` (`pkg/plugin/deps.go`): tests build one with `testDeps(t)` (plain http to loopback allowed) and
+`newTestDatasource`, and swap single fields, such as `withPolicy` or a fake resolver. The app takes its
+registry and logger through `app.NewAppFactory`. `NewDatasource` and `NewApp` use the process defaults.
+
 SQL integration tests (`pkg/sqlrun`, `pkg/plugin`) run when a test database is configured, and are
 skipped otherwise. CI runs them against PostgreSQL, MySQL, SQL Server and ClickHouse service
 containers; they include every sql sample manifest end to end (Save & test and each query with its

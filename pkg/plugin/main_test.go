@@ -1,23 +1,19 @@
 package plugin
 
 import (
-	"os"
+	"context"
+	"encoding/json"
+	"net"
 	"testing"
+	"time"
 
+	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/netguard"
 )
 
-// TestMain lets tests reach plain-http httptest servers on loopback, which the
-// default host policy refuses (SEC-FR-01, SEC-FR-02). Tests of the policy
-// itself swap it out.
-func TestMain(m *testing.M) {
-	p, err := netguard.Parse(netguard.Config{AllowedInternalNetworks: "127.0.0.0/8, ::1", AllowHTTP: true})
-	if err != nil {
-		panic(err)
-	}
-	HostPolicy = p
-	os.Exit(m.Run())
-}
+// loopbackHTTP lets tests reach plain-http httptest servers on loopback,
+// which the default host policy refuses (SEC-FR-01, SEC-FR-02).
+var loopbackHTTP = netguard.Config{AllowedInternalNetworks: "127.0.0.0/8, ::1", AllowHTTP: true}
 
 func testPolicy(t *testing.T, c netguard.Config) *netguard.Policy {
 	t.Helper()
@@ -28,10 +24,38 @@ func testPolicy(t *testing.T, c netguard.Config) *netguard.Policy {
 	return p
 }
 
-// withHostPolicy replaces the package policy for one test.
-func withHostPolicy(t *testing.T, p *netguard.Policy) {
+// testDeps are a connection's dependencies in tests (TST-NFR-02): the
+// loopback policy, no metrics, and the process connection set, which
+// withConnections swaps for tests of Shutdown.
+func testDeps(t *testing.T) deps {
 	t.Helper()
-	prev := HostPolicy
-	HostPolicy = p
-	t.Cleanup(func() { HostPolicy = prev })
+	return deps{
+		policy:   testPolicy(t, loopbackHTTP),
+		resolver: net.DefaultResolver,
+		logger:   backend.Logger,
+		tracker:  connections,
+		now:      time.Now,
+	}
+}
+
+// withPolicy returns d with the host policy c.
+func (d deps) withPolicy(t *testing.T, c netguard.Config) deps {
+	t.Helper()
+	d.policy = testPolicy(t, c)
+	return d
+}
+
+// newTestDatasource creates a connection with d from the instance URL, JSON
+// settings and secrets.
+func newTestDatasource(t *testing.T, d deps, url string, jsonData map[string]any, secure map[string]string) *Datasource {
+	t.Helper()
+	b, err := json.Marshal(jsonData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := newDatasourceFactory(d)(context.Background(), backend.DataSourceInstanceSettings{URL: url, JSONData: b, DecryptedSecureJSONData: secure})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inst.(*Datasource)
 }

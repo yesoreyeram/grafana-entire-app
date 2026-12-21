@@ -36,12 +36,12 @@ type sqlPool struct {
 
 // sqlOptions are the connection's limits (SQL-NFR-02) and its dialer, which
 // applies the host policy to every database address (SQL-NFR-06).
-func sqlOptions(s *models.PluginSettings, timeout time.Duration, policy *netguard.Policy) (sqlrun.Options, error) {
+func sqlOptions(s *models.PluginSettings, timeout time.Duration, policy *netguard.Policy, resolver netguard.Resolver) (sqlrun.Options, error) {
 	rowLimit, err := s.RowLimit()
 	if err != nil {
 		return sqlrun.Options{}, err
 	}
-	dialer := netguard.NewDialer(policy, net.DefaultResolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
+	dialer := netguard.NewDialer(policy, resolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
 	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: dialer.DialContext}, nil
 }
 
