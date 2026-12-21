@@ -98,3 +98,12 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   real databases: a fuzz target that re-lexes with our own lexer can't find a shared misunderstanding.
 - **Anything a caller can make the plugin re-read is throttled per key**, not only single-flighted
   (RFC 0012 §6.4): random values otherwise cost one backend read each.
+
+- **A shared cache keys on what is sent, never on a list of inputs** (RFC 0013, #84): key results on the
+  rendered request (HTTP method, URL, headers, body digest with credentials masked; compiled SQL and
+  bound args) plus a floor of org, UID, an HMAC digest of the **whole** instance settings (unparsed:
+  top-level `URL`, basic-auth fields, raw `jsonData`, every secret), plugin build and manifest revision.
+  Never cache anything user-scoped (allow-list of auth types, checked on the built client options, fail
+  closed), drafts, alert evaluations, errors or partial results. A client-settable flag (`inspect`) is
+  never a cache bypass for ordinary viewers. Budgets nest per org and per connection, so one tenant can't
+  evict another; coalesced followers share the leader's result instead of retrying in a burst.
