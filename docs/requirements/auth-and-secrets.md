@@ -2,17 +2,18 @@
 
 ## Functional requirements
 
-| ID         | Requirement                                                                                            | Priority | Status                                                                          |
-| ---------- | ------------------------------------------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------- |
-| AUTH-FR-01 | Auth types: none, basic, bearer, API key in header or query.                                           | P0       | Done                                                                            |
-| AUTH-FR-02 | A connection can only choose auth types its manifest allows.                                           | P0       | Done                                                                            |
-| AUTH-FR-03 | Secrets (`password`, `token`, `apiKey`, secret connection fields) are stored only in `secureJsonData`. | P0       | Done                                                                            |
-| AUTH-FR-04 | Secrets are never returned to the browser; the UI shows "configured" with Reset.                       | P0       | Done                                                                            |
-| AUTH-FR-05 | Custom headers with secret values (`secureJsonData`).                                                  | P1       | Todo                                                                            |
-| AUTH-FR-06 | OAuth2 client credentials with token caching and refresh.                                              | P1       | Todo                                                                            |
-| AUTH-FR-07 | Forward the signed-in user's OAuth token (`oauthPassThru`) where the manifest allows it.               | P2       | Todo                                                                            |
-| AUTH-FR-08 | TLS: custom CA, client certificate and key, skip-verify (off by default, with warning).                | P1       | Partial (backend applies Grafana TLS settings via the SDK client; no editor UI) |
-| AUTH-FR-09 | SQL auth: username/password, TLS modes; cloud IAM auth later.                                          | P1       | Todo                                                                            |
+| ID         | Requirement                                                                                                                                                                                      | Priority | Status                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------- |
+| AUTH-FR-01 | Auth types: none, basic, bearer, API key in header or query.                                                                                                                                     | P0       | Done                                                                            |
+| AUTH-FR-02 | A connection can only choose auth types its manifest allows.                                                                                                                                     | P0       | Done                                                                            |
+| AUTH-FR-03 | Secrets (`password`, `token`, `apiKey`, secret connection fields) are stored only in `secureJsonData`; the runtime ignores a readable `jsonData.config` copy of a secret field.                  | P0       | Done (readable copies ignored, logged by key and flagged by Save & test, #77)   |
+| AUTH-FR-04 | Secrets are never returned to the browser; the UI shows "configured" with Reset.                                                                                                                 | P0       | Done                                                                            |
+| AUTH-FR-05 | Custom headers with secret values (`secureJsonData`).                                                                                                                                            | P1       | Todo                                                                            |
+| AUTH-FR-06 | OAuth2 client credentials with token caching and refresh.                                                                                                                                        | P1       | Todo                                                                            |
+| AUTH-FR-07 | Forward the signed-in user's OAuth token (`oauthPassThru`) where the manifest allows it.                                                                                                         | P2       | Todo                                                                            |
+| AUTH-FR-08 | TLS: custom CA, client certificate and key, skip-verify (off by default, with warning).                                                                                                          | P1       | Partial (backend applies Grafana TLS settings via the SDK client; no editor UI) |
+| AUTH-FR-09 | SQL auth: username/password, TLS modes; cloud IAM auth later.                                                                                                                                    | P1       | Todo                                                                            |
+| AUTH-FR-17 | The connection editor removes a readable `jsonData.config` value under a secret field's key when the connection is saved (left behind when a field became `secret`, or written through the API). | P1       | Todo                                                                            |
 
 ## Non-functional requirements
 
@@ -43,3 +44,12 @@ fields) and replaces them, raw and URL-escaped, with `***` in:
   the raw transport error (which repeats the URL). The other SDK middlewares are kept.
 
 Backend log lines never include request URLs, settings or upstream bodies.
+
+## Secret connection fields
+
+A connection field the published manifest declares `secret` is read only from `secureJsonData`
+(`config.<key>`), through the one accessor every substitution path uses (URL, headers, JSON body,
+SQL binds and the required-field check). A value under the same key in `jsonData.config`, which
+everyone who can read the datasource sees, is never sent and never falls back to: the connection
+logs a warning once with the field's key (never its value), Save & test adds a warning naming the
+field, and a required secret field fails with a message that says to enter it again (AUTH-FR-03).

@@ -154,23 +154,6 @@ func (v vars) sqlValue(qt *manifest.QueryType) func(string) (any, bool) {
 	}
 }
 
-// configValue is a connection field's value: the secret, the stored value or
-// the manifest's default, in that order; nil when none is set.
-func (v vars) configValue(key string) any {
-	if s, ok := v.settings.SecretConfig[key]; ok && s != "" {
-		return s
-	}
-	if x, ok := v.settings.Config[key]; ok && x != nil && x != "" {
-		return x
-	}
-	if v.manifest != nil {
-		if s := v.manifest.FieldDefault(key); s != "" {
-			return s
-		}
-	}
-	return nil
-}
-
 // sqlMeta shows the compiled statement, with its placeholders, in the query
 // inspector; bound values are not part of it.
 func sqlMeta(o origin, sql string) *data.FrameMeta {

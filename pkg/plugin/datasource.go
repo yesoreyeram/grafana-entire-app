@@ -66,6 +66,8 @@ type Datasource struct {
 	err           error
 	tracker       *connectionSet // live connections of the process, for Shutdown
 	disposeOnce   sync.Once
+	// ignoredSecrets holds the secret fields already logged as ignored (AUTH-FR-03).
+	ignoredSecrets sync.Map
 }
 
 // configure loads the settings and builds the connection's HTTP client with
@@ -218,6 +220,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	m := r.Manifest
 	rec.manifest, rec.revision, rec.kind = m.Name, r.Revision, m.Kind
+	d.noteIgnoredSecrets(ctx, m)
 	qt, ok := m.Query(qm.QueryID)
 	if !ok {
 		return userError(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
@@ -294,14 +297,23 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 	return res, err
 }
 
-// checkHealth parses the manifest and, if the manifest declares a health
-// request, sends it; sql connections run SELECT 1.
+// checkHealth resolves the published manifest, checks the connection against
+// it and warns about secret fields whose readable values are ignored
+// (AUTH-FR-03).
 func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResult, error) {
 	r, err := d.manifest(ctx, false)
 	if err != nil {
 		return d.unhealthy(err)
 	}
-	m := r.Manifest
+	ignored := d.noteIgnoredSecrets(ctx, r.Manifest)
+	res, err := d.checkManifestHealth(ctx, r.Manifest)
+	warnIgnoredSecrets(res, ignored)
+	return res, err
+}
+
+// checkManifestHealth sends the manifest's health request, if it declares
+// one; sql connections run SELECT 1.
+func (d *Datasource) checkManifestHealth(ctx context.Context, m *manifest.Manifest) (*backend.CheckHealthResult, error) {
 	if m.Kind == manifest.KindSQL {
 		return d.sqlHealth(ctx, m)
 	}

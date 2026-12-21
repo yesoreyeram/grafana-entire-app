@@ -39,16 +39,7 @@ func (v vars) lookup(name string) string {
 		return strconv.FormatInt(v.to.UnixMilli(), 10)
 	}
 	if key, ok := strings.CutPrefix(name, "config."); ok {
-		if s, ok := v.settings.SecretConfig[key]; ok && s != "" {
-			return s
-		}
-		if s := stringify(v.settings.Config[key]); s != "" {
-			return s
-		}
-		if v.manifest != nil {
-			return v.manifest.FieldDefault(key)
-		}
-		return ""
+		return stringify(v.configValue(key))
 	}
 	return stringify(v.params[name])
 }
