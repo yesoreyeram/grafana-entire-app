@@ -58,6 +58,58 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   its canonical destination (full URL, API base with path prefix, client ID, auth digest) in **one**
   `secureJsonData` value, so no one can move it without re-entering it. Origins alone are too weak on
   shared IdP or gateway hosts. Unbound values fail closed.
+- **Every credential has one door** (RFC 0009, #78): parse credentials once into an opaque type with no
+  raw-string accessor, record which (key, position) a request used, and check the binding at the single
+  send site (and before a SQL driver dials), so the compiler finds every reader; a check inside one
+  template accessor misses bodies, SQL parameters, auth headers and the final URL. Never trust a
+  `jsonData` copy of security state for a decision or a warning: a datasource writer can forge it; serve
+  status from the backend. Renaming a key whose format changes keeps rolled-back builds from sending the
+  new format raw.
 - **Wrap third-party auth libraries so their defaults are unreachable** (RFC 0008 §6.4): x/oauth2 falls
   back to `http.DefaultClient` without a context client, follows redirects, echoes error bodies and treats
   a missing expiry as forever. One call site, a trap-transport test and a CI grep for forbidden calls.
+- **An upstream-named URL is checked like a redirect, and more strictly** (RFC 0010, #79): next links,
+  `Location` headers and any URL the response chooses are untrusted. Follow them only on the API base's
+  canonical origin, its **escaped** path prefix compared byte for byte per segment (refuse `;`, `%25`,
+  encoded dots and slashes after it) and its base query values; refuse rather than strip credentials and
+  follow. A same-origin hop is not enough on a shared gateway host.
+- **Budgets apply to the whole operation, not to each request** (RFC 0010 D1/D2): a loop of requests gets
+  one byte budget and one deadline, otherwise `N ×` limits hide from operators. Alert evaluation never
+  gets silently partial data: truncation is an error there.
+- **A header that grants must be unforgeable** (RFC 0011 §6.3): `FromAlert` may deny (drafts) on its own,
+  but before it grants priority, slots or exemptions, a phase 0 gate shows a browser can't send it, or a
+  second, non-browser signal is required; a forged signal gains at most a bounded share.
+- **Protection state outside the instance** (RFC 0011 §6.1): rate buckets, retry budgets and breakers
+  must survive a settings save and a delete-and-recreate of the connection, and aggregate per destination
+  so more connections don't multiply limits; a full state registry fails closed instead of evicting live
+  state.
+- **Retries never cross a control** (RFC 0011 §6.4): only idempotent requests, only before the request is
+  written or on 429/502/503/504; policy, binding, redirect and size refusals are never retried; each retry
+  is a clone of the original request through the same send path.
+- **Names that become SQL text are scoped, refused rather than escaped, and qualified** (RFC 0012, #82):
+  an identifier comes only from a declared scope (allow-list or catalog inside the manifest's `browse`
+  schemas), is emitted from the canonical name, always schema-qualified (search paths put `pg_catalog`
+  first), with quote, bracket, backslash and comma characters refused; system schemas are compared
+  case-folded; foreign, external and remote-engine tables are never eligible (they dial around the host
+  policy).
+- **The compiler's lexer must match the database's** (RFC 0012 §6.2): pin the session settings that
+  change lexing (MySQL `sql_mode` `ANSI_QUOTES`/`NO_BACKSLASH_ESCAPES`, PostgreSQL
+  `standard_conforming_strings`, SQL Server `QUOTED_IDENTIFIER`) before every statement, and test against
+  real databases: a fuzz target that re-lexes with our own lexer can't find a shared misunderstanding.
+- **Anything a caller can make the plugin re-read is throttled per key**, not only single-flighted
+  (RFC 0012 §6.4): random values otherwise cost one backend read each.
+
+- **A shared cache keys on what is sent, never on a list of inputs** (RFC 0013, #84): key results on the
+  rendered request (HTTP method, URL, headers, body digest with credentials masked; compiled SQL and
+  bound args) plus a floor of org, UID, an HMAC digest of the **whole** instance settings (unparsed:
+  top-level `URL`, basic-auth fields, raw `jsonData`, every secret), plugin build and manifest revision.
+  Never cache anything user-scoped (allow-list of auth types, checked on the built client options, fail
+  closed), drafts, alert evaluations, errors or partial results. A client-settable flag (`inspect`) is
+  never a cache bypass for ordinary viewers. Budgets nest per org and per connection, so one tenant can't
+  evict another; coalesced followers share the leader's result instead of retrying in a burst.
+- **Recognise safe syntax positively; never enumerate dangerous ones** (RFC 0012 rows 34–89): when a
+  value is placed into a language the plugin only lexes (SQL), accept it only in an explicit allow-list
+  of neighbouring-token pairs and refuse everything else. Each review round of a deny-list found another
+  keyword (`IN`, `TABLE`, `NEXT VALUE FOR`, field notation, executable comments) that changed meaning.
+- **Verify a dependency's behaviour in its pinned source before accepting or rejecting a finding**
+  (`go mod download` and read it; RFC 0012 row 97/98 checked clickhouse-go 2.53 `bind.go`).

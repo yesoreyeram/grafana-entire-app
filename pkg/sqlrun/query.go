@@ -74,9 +74,9 @@ func (d *DB) readOnly(ctx context.Context, fn func(context.Context, queryer) err
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if d.driver.prepareSession != nil {
-		if ctx, err = d.driver.prepareSession(ctx, conn, d.limits); err != nil {
-			return fmt.Errorf("could not make the session read-only: %w", err)
+	if d.session != nil {
+		if ctx, err = d.session(ctx, conn, d.limits); err != nil {
+			return fmt.Errorf("could not prepare the session: %w", err)
 		}
 	}
 	if d.driver.noTransactions {

@@ -81,17 +81,20 @@ description = "Go unit tests with the race detector and coverage"
 run = "go test -race -count=1 -coverprofile=coverage.out ./pkg/..."
 
 [tasks."test:fuzz"]
-description = "Short fuzz run for parsers, template references, the manifest schema, message quoting, JSON request bodies, the URL builder, time parsing, body previews, the host policy, the SQL template compiler and redaction of JSON values (FUZZTIME per target, default 30s)"
+description = "Short fuzz run for parsers, template references, the manifest schema, message quoting, number text, JSON request bodies, the URL builder, time parsing (detected and with an epoch unit), body previews and error quotes, the host policy, the SQL template compiler and redaction of JSON values (FUZZTIME per target, default 30s)"
 run = [
   "go test -run='^$' -fuzz=FuzzEval -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzReferences -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzCheckSchema -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzQuote -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
+  "go test -run='^$' -fuzz=FuzzIsNumberText -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzRenderJSONBody -fuzztime=${FUZZTIME:-30s} ./pkg/manifest",
   "go test -run='^$' -fuzz=FuzzRequestURL -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzFrameRedactorJSON -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
-  "go test -run='^$' -fuzz=FuzzParseTime -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
+  "go test -run='^$' -fuzz='^FuzzParseTime$' -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
+  "go test -run='^$' -fuzz=FuzzParseTimeIn -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzPreview -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
+  "go test -run='^$' -fuzz=FuzzRedactThenCut -fuzztime=${FUZZTIME:-30s} ./pkg/plugin",
   "go test -run='^$' -fuzz=FuzzParse -fuzztime=${FUZZTIME:-30s} ./pkg/netguard",
   "go test -run='^$' -fuzz=FuzzCompile -fuzztime=${FUZZTIME:-30s} ./pkg/sqltemplate",
 ]
@@ -111,8 +114,8 @@ description = "pnpm audit for high and critical production advisories (exception
 run = "pnpm run audit"
 
 [tasks.gosec]
-description = "gosec static security scan"
-run = "gosec -quiet ./pkg/..."
+description = "gosec static security scan; -nosec ignores #nosec comments, as the Grafana plugin validator does (CI-FR-07)"
+run = "gosec -quiet -nosec ./pkg/..."
 
 [tasks.govulncheck]
 description = "Known Go vulnerabilities reachable from our code"

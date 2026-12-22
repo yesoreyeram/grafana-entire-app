@@ -21,7 +21,7 @@ The app must look and behave like the rest of Grafana: `@grafana/ui` components,
 | UI-FR-12 | Write actions are gated on the scoped permission (`plugins:write` on `plugins:id:yesoreyeram-entire-app`), not the action alone, so a user who can write another plugin's settings stays read-only here.                              | P1       | Todo       |
 | UI-FR-13 | Test: show the raw upstream response (status, headers, start of the body; secrets redacted) next to the table, so a frame mapping can be debugged against what the API returned.                                                      | P1       | Done (#53) |
 | UI-FR-14 | sql manifests and connections read as databases: the manifest grid shows the driver instead of the URL mode and auth types, and the connections list shows `host:port/database` and the database user instead of a URL and auth type. | P1       | Done (#45) |
-| UI-FR-15 | Array params keep values that contain commas: dashboard variables are collected with a formatter, not split on commas.                                                                                                                | P1       | Todo (#64) |
+| UI-FR-15 | Array params keep values that contain commas: dashboard variables are collected with a formatter, not split on commas.                                                                                                                | P1       | Done (#64) |
 
 ## Non-functional requirements
 

@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +17,11 @@ func TestDecodeJSON(t *testing.T) {
 		want              any
 		wantErr           string
 	}{
-		"object":                       {body: `{"a":1}`, contentType: "application/json", want: map[string]any{"a": 1.0}},
-		"array with charset":           {body: `[1]`, contentType: "application/json; charset=utf-8", want: []any{1.0}},
-		"JSON labelled as text":        {body: `{"a":1}`, contentType: "text/plain", want: map[string]any{"a": 1.0}},
+		"object":                       {body: `{"a":1}`, contentType: "application/json", want: map[string]any{"a": json.Number("1")}},
+		"array with charset":           {body: `[1]`, contentType: "application/json; charset=utf-8", want: []any{json.Number("1")}},
+		"JSON labelled as text":        {body: `{"a":1}`, contentType: "text/plain", want: map[string]any{"a": json.Number("1")}},
 		"JSON without a content type":  {body: `"x"`, want: "x"},
-		"byte order mark":              {body: "\uFEFF{\"a\":1}", contentType: "application/json", want: map[string]any{"a": 1.0}},
+		"byte order mark":              {body: "\uFEFF{\"a\":1}", contentType: "application/json", want: map[string]any{"a": json.Number("1")}},
 		"empty body":                   {body: "", contentType: "application/json", want: nil},
 		"whitespace body":              {body: " \n", contentType: "text/html", want: nil},
 		"HTML page":                    {body: "<html><body>Sign in</body></html>", contentType: "text/html; charset=utf-8", wantErr: `expected a JSON response but got content type "text/html": <html><body>Sign in</body></html>`},
@@ -34,7 +35,7 @@ func TestDecodeJSON(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := decodeJSON([]byte(c.body), c.contentType)
+			got, err := decodeJSON([]byte(c.body), c.contentType, redactWords("s3cret"))
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, c.wantErr)

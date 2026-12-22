@@ -151,7 +151,8 @@ jobs:
       - run: mise run audit:frontend
       - run: mise run govulncheck
       - name: gosec
-        run: gosec -quiet -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
+        # -nosec: the Grafana plugin validator ignores #nosec comments, so CI does too (CI-FR-07).
+        run: gosec -quiet -nosec -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
       - uses: github/codeql-action/upload-sarif@v4
         if: always() && hashFiles('gosec.sarif') != ''
         with:

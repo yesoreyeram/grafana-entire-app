@@ -3,9 +3,14 @@ package sqlrun
 import (
 	"context"
 	"database/sql"
+	sqldriver "database/sql/driver"
+	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
@@ -129,6 +134,114 @@ func TestIsTimeoutMySQLErrors(t *testing.T) {
 		err := fmt.Errorf("query: %w", &mysql.MySQLError{Number: tt.number, Message: "x"})
 		if got := IsTimeout(err); got != tt.want {
 			t.Errorf("IsTimeout(error %d) = %v, want %v", tt.number, got, tt.want)
+		}
+	}
+}
+
+// fakeExecer records statements and answers each with the error its
+// matching rule gives, if any.
+type fakeExecer struct {
+	failures map[string]error // statement prefix → error
+	ran      []string
+}
+
+func (f *fakeExecer) ExecContext(_ context.Context, query string, _ ...any) (sql.Result, error) {
+	f.ran = append(f.ran, query)
+	for prefix, err := range f.failures {
+		if strings.HasPrefix(query, prefix) {
+			return nil, err
+		}
+	}
+	return sqldriver.RowsAffected(0), nil
+}
+
+var unknownVariable = &mysql.MySQLError{Number: mysqlUnknownVariable, Message: "Unknown system variable"}
+
+// Every statement makes the session read-only and sets the server-side
+// timeout (SQL-NFR-07): MySQL's variable in milliseconds, or MariaDB's in
+// seconds once the server refused MySQL's, remembered for the pool.
+func TestMySQLSessionSetsReadOnlyAndTimeout(t *testing.T) {
+	const (
+		readOnly = "SET SESSION TRANSACTION READ ONLY"
+		mysqlSet = "SET SESSION max_execution_time = 1500"
+		mariaSet = "SET SESSION max_statement_time = 1.500"
+	)
+	tests := []struct {
+		name     string
+		failures map[string]error
+		// want lists the statements of the first and the second statement's
+		// preparation.
+		want    [2][]string
+		wantErr string
+	}{
+		{
+			name: "mysql",
+			want: [2][]string{{readOnly, mysqlSet}, {readOnly, mysqlSet}},
+		},
+		{
+			name:     "mariadb, detected once",
+			failures: map[string]error{"SET SESSION max_execution_time": unknownVariable},
+			want:     [2][]string{{readOnly, mysqlSet, mariaSet}, {readOnly, mariaSet}},
+		},
+		{
+			name: "neither variable",
+			failures: map[string]error{
+				"SET SESSION max_execution_time": unknownVariable,
+				"SET SESSION max_statement_time": unknownVariable,
+			},
+			want:    [2][]string{{readOnly, mysqlSet, mariaSet}, {readOnly, mariaSet}},
+			wantErr: "could not set the server-side statement timeout",
+		},
+		{
+			name:     "other error is not taken for mariadb",
+			failures: map[string]error{"SET SESSION max_execution_time": &mysql.MySQLError{Number: 1227, Message: "denied"}},
+			want:     [2][]string{{readOnly, mysqlSet}, {readOnly, mysqlSet}},
+			wantErr:  "could not set the server-side statement timeout",
+		},
+		{
+			name:     "read-only refused",
+			failures: map[string]error{readOnly: errors.New("refused")},
+			want:     [2][]string{{readOnly}, {readOnly}},
+			wantErr:  "could not make the session read-only",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &mysqlSession{}
+			limits := Limits{Timeout: 1500 * time.Millisecond, RowLimit: 10}
+			for i := range 2 {
+				conn := &fakeExecer{failures: tt.failures}
+				err := s.apply(context.Background(), conn, limits)
+				if tt.wantErr == "" && err != nil {
+					t.Fatalf("statement %d: %v", i+1, err)
+				}
+				if tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)) {
+					t.Fatalf("statement %d: err = %v, want %q", i+1, err, tt.wantErr)
+				}
+				if !slices.Equal(conn.ran, tt.want[i]) {
+					t.Errorf("statement %d ran %q, want %q", i+1, conn.ran, tt.want[i])
+				}
+			}
+		})
+	}
+}
+
+// The timeout is formatted from the duration in each server's unit.
+func TestMySQLTimeoutStatements(t *testing.T) {
+	tests := []struct {
+		timeout      time.Duration
+		mysql, maria string
+	}{
+		{30 * time.Second, "SET SESSION max_execution_time = 30000", "SET SESSION max_statement_time = 30.000"},
+		{300 * time.Millisecond, "SET SESSION max_execution_time = 300", "SET SESSION max_statement_time = 0.300"},
+		{120 * time.Second, "SET SESSION max_execution_time = 120000", "SET SESSION max_statement_time = 120.000"},
+	}
+	for _, tt := range tests {
+		if got := mysqlTimeoutStatement(tt.timeout); got != tt.mysql {
+			t.Errorf("mysql %v: %q, want %q", tt.timeout, got, tt.mysql)
+		}
+		if got := mariadbTimeoutStatement(tt.timeout); got != tt.maria {
+			t.Errorf("mariadb %v: %q, want %q", tt.timeout, got, tt.maria)
 		}
 	}
 }

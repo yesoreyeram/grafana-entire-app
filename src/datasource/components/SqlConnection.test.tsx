@@ -68,6 +68,15 @@ describe('SqlConnection (SQL-FR-02)', () => {
   it('lets mssql and clickhouse leave the database empty', () => {
     render(<SqlConnection driver="clickhouse" options={options()} onOptionsChange={jest.fn()} />);
     expect(screen.queryByText('Database is required')).not.toBeInTheDocument();
+  });
+
+  it('shows the ClickHouse secure port with TLS and the plain port without it (SQL-FR-14)', () => {
+    const { rerender } = render(<SqlConnection driver="clickhouse" options={options()} onOptionsChange={jest.fn()} />);
+    expect(screen.getByTestId('entire-sql-port')).toHaveAttribute('placeholder', '9440');
+
+    rerender(
+      <SqlConnection driver="clickhouse" options={options({ tlsMode: 'disable' })} onOptionsChange={jest.fn()} />
+    );
     expect(screen.getByTestId('entire-sql-port')).toHaveAttribute('placeholder', '9000');
   });
 

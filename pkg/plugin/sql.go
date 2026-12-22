@@ -34,15 +34,16 @@ type sqlPool struct {
 	closed bool // set by Dispose; no pool is opened afterwards
 }
 
-// sqlOptions are the connection's limits (SQL-NFR-02) and its dialer, which
-// applies the host policy to every database address (SQL-NFR-06).
-func sqlOptions(s *models.PluginSettings, timeout time.Duration, policy *netguard.Policy) (sqlrun.Options, error) {
+// sqlOptionsFor are the connection's limits (SQL-NFR-02) and its dialer, which
+// applies the host policy to every database address (SQL-NFR-06) and reports
+// what it refuses (SEC-FR-08).
+func (d *Datasource) sqlOptionsFor(s *models.PluginSettings, timeout time.Duration) (sqlrun.Options, error) {
 	rowLimit, err := s.RowLimit()
 	if err != nil {
 		return sqlrun.Options{}, err
 	}
-	dialer := netguard.NewDialer(policy, net.DefaultResolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
-	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: dialer.DialContext}, nil
+	dialer := netguard.NewDialer(d.policy, d.resolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
+	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: d.reportingDial(connectorSQL, dialer.DialContext)}, nil
 }
 
 // sqlDB returns the pool for the manifest's driver, opening it if needed.
@@ -81,7 +82,7 @@ func (d *Datasource) closeSQL() {
 func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolved, qt *manifest.QueryType, v vars, draft bool) backend.DataResponse {
 	m := r.Manifest
 	v.manifest = m
-	if err := checkRequiredFields(m, v); err != nil {
+	if err := checkConnectionFields(m, v); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
 	stmt, err := compileSQL(m.Driver, qt, v, q.Interval)
@@ -154,23 +155,6 @@ func (v vars) sqlValue(qt *manifest.QueryType) func(string) (any, bool) {
 	}
 }
 
-// configValue is a connection field's value: the secret, the stored value or
-// the manifest's default, in that order; nil when none is set.
-func (v vars) configValue(key string) any {
-	if s, ok := v.settings.SecretConfig[key]; ok && s != "" {
-		return s
-	}
-	if x, ok := v.settings.Config[key]; ok && x != nil && x != "" {
-		return x
-	}
-	if v.manifest != nil {
-		if s := v.manifest.FieldDefault(key); s != "" {
-			return s
-		}
-	}
-	return nil
-}
-
 // sqlMeta shows the compiled statement, with its placeholders, in the query
 // inspector; bound values are not part of it.
 func sqlMeta(o origin, sql string) *data.FrameMeta {
@@ -217,6 +201,9 @@ func (d *Datasource) poolFailure(err error) backend.DataResponse {
 // SELECT 1 and reports the server version.
 func (d *Datasource) sqlHealth(ctx context.Context, m *manifest.Manifest) (*backend.CheckHealthResult, error) {
 	if err := checkRuntime(m); err != nil {
+		return d.unhealthy(err)
+	}
+	if err := checkConnectionFields(m, vars{settings: d.settings, manifest: m}); err != nil {
 		return d.unhealthy(err)
 	}
 	db, err := d.sqlDB(m)

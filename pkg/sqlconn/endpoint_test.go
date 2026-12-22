@@ -25,7 +25,7 @@ func valid() *models.PluginSettings {
 func TestFromSettingsDefaults(t *testing.T) {
 	tests := []struct {
 		driver string
-		port   int
+		port   uint16
 	}{
 		{manifest.DriverPostgres, 5432},
 		{manifest.DriverMySQL, 3306},
@@ -48,9 +48,45 @@ func TestFromSettingsDefaults(t *testing.T) {
 
 func TestFromSettingsCoversEveryManifestDriver(t *testing.T) {
 	for _, d := range []string{manifest.DriverPostgres, manifest.DriverMySQL, manifest.DriverMSSQL, manifest.DriverClickHouse} {
-		if _, ok := DefaultPort(d); !ok {
-			t.Errorf("driver %s has no default port", d)
+		for _, withTLS := range []bool{false, true} {
+			if _, ok := DefaultPort(d, withTLS); !ok {
+				t.Errorf("driver %s has no default port (TLS %v)", d, withTLS)
+			}
 		}
+	}
+}
+
+// TestFromSettingsDefaultPortFollowsTLS covers SQL-FR-14: an empty port is
+// the driver's TLS port when TLS is on, so ClickHouse reaches its secure
+// native port 9440 instead of failing the handshake on 9000.
+func TestFromSettingsDefaultPortFollowsTLS(t *testing.T) {
+	tests := []struct {
+		name    string
+		driver  string
+		tlsMode string
+		port    float64
+		want    uint16
+	}{
+		{"clickhouse with TLS", manifest.DriverClickHouse, TLSVerifyFull, 0, 9440},
+		{"clickhouse with the default TLS mode", manifest.DriverClickHouse, "", 0, 9440},
+		{"clickhouse without TLS", manifest.DriverClickHouse, TLSDisable, 0, 9000},
+		{"clickhouse explicit port wins over the TLS default", manifest.DriverClickHouse, TLSVerifyFull, 9000, 9000},
+		{"postgres shares one port for TLS", manifest.DriverPostgres, TLSVerifyFull, 0, 5432},
+		{"mysql shares one port for TLS", manifest.DriverMySQL, TLSVerifyFull, 0, 3306},
+		{"mssql shares one port for TLS", manifest.DriverMSSQL, TLSVerifyFull, 0, 1433},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := valid()
+			s.TLSMode, s.Port = tt.tlsMode, tt.port
+			e, err := FromSettings(tt.driver, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Port != tt.want {
+				t.Errorf("Port = %d, want %d", e.Port, tt.want)
+			}
+		})
 	}
 }
 
