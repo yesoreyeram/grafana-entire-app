@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 20)                                                                                                                                                                                                         |
+| Status         | Draft (revision 21)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -249,18 +249,18 @@ opaque value can't be told apart from an issued credential. Revision 16 also rem
 unconstrained enough to hold an issued OTP or token. Only headers whose value semantics an RFC fixes
 remain (R7 covers an upstream that abuses one):
 
-| Header                                                        | Check                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Content-Type`                                                | Safe media type (§6.4): a fixed list of media types and charsets                                                                                                                                                                                                                                                     |
-| `Content-Encoding`                                            | Comma list from `gzip`, `br`, `deflate`, `zstd`, `compress`, `identity`                                                                                                                                                                                                                                              |
-| `Content-Length`, `Age`, `Retry-After` (seconds form)         | Digits only, at most 15                                                                                                                                                                                                                                                                                              |
-| `Content-Range`                                               | `^bytes (\d{1,15}-\d{1,15}\|\*)/(\d{1,15}\|\*)$`                                                                                                                                                                                                                                                                     |
-| `Date`, `Expires`, `Last-Modified`, `Retry-After` (date form) | IMF-fixdate only                                                                                                                                                                                                                                                                                                     |
-| `Accept-Ranges`                                               | `bytes` or `none`                                                                                                                                                                                                                                                                                                    |
-| `Cache-Control`                                               | Comma list of the RFC 9111 directives (`max-age`, `s-maxage`, `no-cache`, `no-store`, `no-transform`, `must-revalidate`, `proxy-revalidate`, `must-understand`, `private`, `public`, `immutable`, `stale-while-revalidate`, `stale-if-error`), values digits only; `private`/`no-cache` field-name arguments dropped |
-| `Vary`                                                        | `*` or a comma list of at most 16 header names, each on a fixed list of standard request headers                                                                                                                                                                                                                     |
-| `RateLimit`, `RateLimit-Policy`                               | Structured-field items with only `r`, `t`, `q`, `w` integer parameters; item names dropped                                                                                                                                                                                                                           |
-| `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`   | Digits only, at most 15                                                                                                                                                                                                                                                                                              |
+| Header                                                        | Check                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Content-Type`                                                | Safe media type (§6.4): a fixed list of media types and charsets                                                                                                                                                                                                                                                                                               |
+| `Content-Encoding`                                            | Comma list from `gzip`, `br`, `deflate`, `zstd`, `compress`, `identity`                                                                                                                                                                                                                                                                                        |
+| `Content-Length`, `Age`, `Retry-After` (seconds form)         | Digits only, at most 15                                                                                                                                                                                                                                                                                                                                        |
+| `Content-Range`                                               | `^bytes (\d{1,15}-\d{1,15}\|\*)/(\d{1,15}\|\*)$`                                                                                                                                                                                                                                                                                                               |
+| `Date`, `Expires`, `Last-Modified`, `Retry-After` (date form) | IMF-fixdate only                                                                                                                                                                                                                                                                                                                                               |
+| `Accept-Ranges`                                               | `bytes` or `none`                                                                                                                                                                                                                                                                                                                                              |
+| `Cache-Control`                                               | Comma list of the RFC 9111 directives (`max-age`, `s-maxage`, `no-cache`, `no-store`, `no-transform`, `must-revalidate`, `proxy-revalidate`, `must-understand`, `private`, `public`, `immutable`, `stale-while-revalidate`, `stale-if-error`), values digits only, at most 15, at most 6 numeric directives; `private`/`no-cache` field-name arguments dropped |
+| `Vary`                                                        | `*` or a comma list of at most 16 header names, each on a fixed list of standard request headers                                                                                                                                                                                                                                                               |
+| `RateLimit`, `RateLimit-Policy`                               | Structured-field items with only `r`, `t`, `q`, `w` integer parameters; item names dropped                                                                                                                                                                                                                                                                     |
+| `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`   | Digits only, at most 15                                                                                                                                                                                                                                                                                                                                        |
 
 - `Link` is **not** on it: its URLs can carry cursors and signed query values, and RFC 0010's
   continuation masking doesn't exist on `mvp`. RFC 0010 may add it back with its masking.
@@ -287,6 +287,14 @@ member are masked too (numbers since revision 11, so `{"name":"otp","value":1234
 bounds) (revision 6). So `access_token`, `refreshToken`,
 `client-secret`, `X-Api-Key`, `api.key`, `private key` and `sessionId` match; `author`, `passenger`,
 `compass` and `SAMLResponse` don't (R2).
+
+**Key names in previews** (revision 21). In inspect previews (inspectors only) a credential-like key is
+shown by name only when its normalised name is on a fixed vocabulary (`accesstoken`, `refreshtoken`,
+`idtoken`, `token`, `apikey`, `clientsecret`, `secret`, `password`, `passwd`, `pwd`, `session`,
+`sessionid`, `sessiontoken`, `cookie`, `authorization`, `credential`, `credentials`, `signature`,
+`sig`, `jwt`, `assertion`, `otp`, `csrftoken`, `xsrftoken`, `privatekey`, `accesskey`, `secretkey`);
+any other credential-like key is shown as `"***"` (its value masked as below). Neutral key names are
+shown as the upstream sent them, after value redaction.
 
 **What is masked.** String **and number** leaves under a credential-like key, at any depth, including
 leaves inside arrays and objects below it (revision 8: `{"otp":123456}` → `{"otp":"***"}`). Booleans and
@@ -400,13 +408,11 @@ otherwise keep the column), and **every inferred row value is masked as a whole 
 neither column name is credential-like. Within that walk, objects and arrays are masked structurally and
 strings by the string rules (a string that parses as a JSON object or array is walked; a string that
 parses as a URL reference loses userinfo and credential-named query and fragment parameters), so a nested `access_token`, a JSON-encoded `{"access_token":…}` and an
-`X-Amz-Signature` are masked (revision 5). The frame gets a warning notice "Column <key> is hidden because its name
-looks like a credential. Map it in frame.fields to show it." (one notice per query, listing at most five
-keys). The key names in that notice are passed through `redact` (connection secrets, with short-secret
-withholding, AUTH-NFR-06) **after** control characters are stripped (revision 18: stripping after
-redaction would rejoin `access_token_known-\nsecret` into the secret), then cut to 64 characters each, because a key
-can itself carry a secret (`access_token_<secret>`) and the frame redactor doesn't touch
-`FrameMeta.Notices` (revision 10). Explicitly mapped fields are untouched: the author chose them, and the
+`X-Amz-Signature` are masked (revision 5). The frame gets one warning notice with a **count only** (revision 21: a
+key name such as `access_token_<issued token>` can itself be a credential no redaction recognises, so no
+dropped name is ever printed): "<n> columns are hidden because their names look like credentials. Map
+them in frame.fields to show them." Inside the cells of kept inferred columns, credential-like members of
+nested objects are **dropped** (name and value), not just masked, for the same reason (revision 21). Explicitly mapped fields are untouched: the author chose them, and the
 publish review shows them.
 
 **Row selection keeps credential ancestry** (revision 10). For an inferred frame, a masking pass masks the
@@ -552,12 +558,16 @@ Residual risks (accepted only as stated, not as deferrals of a finding):
   credential-like values masked); that
   is the author's choice, and the docs recommend explicit fields.
 - R5. SQL driver error text (`sql.go:178-188`) can quote row values; tracked as a separate SQL item.
-- R7. A standards-defined numeric header (`Content-Length`, `Age`, `RateLimit-Remaining`) or date could in
-  principle carry an issued number if an upstream abused it; only inspectors see header values, and the
-  value is bounded to digits, a date, or a token from a fixed list (encodings, cache directives, media
-  types). No allow-listed header admits free alphanumeric text since revision 20 (`Content-Language`
-  removed). The residual is a number of at most 15 digits or a date shown to inspectors only;
-  **owner's decision requested** (Copilot did not accept the revision 17 wording, row 74).
+- R7. **Numbers and dates in allow-listed headers** (restated in revision 21). Every number any
+  allow-listed header can show is capped at 15 digits, including `Cache-Control` directive values and
+  each of `Content-Range`'s three numbers (a longer number fails the check and the value is `***`). The
+  most an upstream can carry this way in one response, if it abuses standard headers to hold an issued
+  numeric code: `Content-Length`, `Age`, `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`,
+  `RateLimit-Reset` (one number each), `Content-Range` (three), `Cache-Control` (one per directive, at
+  most 6 numeric directives), the `RateLimit`/`RateLimit-Policy` `r`/`t`/`q`/`w` parameters (at most 8),
+  and three dates: about 23 numbers of at most 15 digits plus 3 dates, shown to inspectors only, never
+  free text. **Owner's decision requested** (Copilot did not accept the earlier wordings, rows 74 and
+  76).
 - R6. **Entries cached before the upgrade.** Builds before this RFC return inspect details through
   `QueryData`, and where an admin turned Grafana query caching on for an Entire connection, an entry an
   editor's Test tab warmed can be replayed to a viewer who posts identical query JSON (with `inspect`,
@@ -590,8 +600,9 @@ margin rule and short-secret withholding (AUTH-NFR-06) all stay and run after th
   load).
 - **Test tab (inspector).** The "Response details" `Collapse` description (`RequestDetails.tsx:143-146`)
   becomes: "What the upstream returned, before the frame mapping. Only diagnostic headers (content type,
-  caching, rate limits, request IDs) show values. Other headers, cookies, credentials and values under
-  keys like token or password are shown as ***. Long bodies are cut." No per-cell tooltip (not keyboard
+  caching, rate limits) show values; cookies and credential headers are shown as ***, and other headers
+  are only counted. Values under keys like token or password are shown as ***. Long bodies are cut."
+  The count renders below the header list as "<n> other headers hidden". No per-cell tooltip (not keyboard
   reachable). A preview cut by `bodyCut` ends with a muted line: "The preview stops here because the
   rest of the body isn't valid JSON." (`invalid_json`) or "The preview stops here because the body is
   too large to scan." (`limit`).
@@ -645,7 +656,7 @@ margin rule and short-secret withholding (AUTH-NFR-06) all stay and run after th
   `access_token` in the body and `X-Subject-Token` in a header; as Viewer and as Admin, POST
   `/api/ds/query` with `inspect: true` and assert no `response.headers`/`response.body` in either; as
   Viewer, POST the `inspect` route and assert `403`; as Admin, assert both present, `X-Subject-Token`
-  masked and `access_token` masked, and `Cache-Control: no-store`.
+  absent from the header list and counted in `otherHeaders`, `access_token` masked, and `Cache-Control: no-store`.
 - **Docs:** README paragraph on draft access (`README.md:42-45`) says who sees response details; the
   "Secrets" paragraph (`README.md:399-400`) mentions the header allow-list and key masking and links
   `docs/security/inspect-access.md` ("What viewers can see": request summary yes, raw response no,
@@ -806,3 +817,6 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 73  | Copilot (HIGH security, [PR comment on 6314684](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7946893201) item 1)   | Neutral URL parameter values carrying encoded JSON with a token                                                                                                                                                                                                                                                                                                                                             | Already fixed in revision 19 (b8fe14d, row 72)                                                                                                                                                                                                                                                |
 | 74  | Copilot (MEDIUM security, same comment item 2)                                                                                               | R7 understated: `Content-Language: en-abc12345` passes and can carry an alphanumeric credential                                                                                                                                                                                                                                                                                                             | `Content-Language` removed from the value allow-list; R7 restated (digits, dates, fixed-list tokens only); owner decision requested (§6.3, §7) — revision 20                                                                                                                                  |
 | 75  | Copilot (MEDIUM security, same comment item 3)                                                                                               | Upstream-issued tokens in header names are displayed                                                                                                                                                                                                                                                                                                                                                        | Header names emitted only from fixed lists; all other headers reduced to a count (`otherHeaders`) (§6.3, §6.6, SEC-INSP-04) — revision 20                                                                                                                                                     |
+| 76  | Copilot (HIGH security, [PR comment on e9903f6](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7947052017) item 1)   | Credential-like key names (`access_token_<issued>`) printed in the dropped-columns notice and kept in nested inferred cells and previews                                                                                                                                                                                                                                                                    | Notice gives a count only; credential-like members of nested inferred cells dropped; previews show credential-like key names only from a fixed vocabulary, else `"***"` (§6.4, §6.5, SEC-INSP-05, SEC-INSP-12) — revision 21                                                                  |
+| 77  | Copilot (MEDIUM security, same comment item 2)                                                                                               | R7 understated: `Cache-Control` values uncapped, `Content-Range` holds three numbers                                                                                                                                                                                                                                                                                                                        | 15-digit cap on every number including composite headers; R7 restated with the exact per-response bound; owner decision requested (§6.3, §7) — revision 21                                                                                                                                    |
+| 78  | Copilot (LOW, same comment item 3)                                                                                                           | UI copy and e2e still described request IDs and masked other headers                                                                                                                                                                                                                                                                                                                                        | Copy and e2e aligned with `otherHeaders` (§8, §10) — revision 21                                                                                                                                                                                                                              |
