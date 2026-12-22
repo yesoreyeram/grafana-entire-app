@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 12)                                                                                                                                                                                                         |
+| Status         | Draft (revision 13)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -236,7 +236,12 @@ every other header is listed by name with value `***` and `hidden: "not_allowed"
 `hidden: "credential"`, whatever the list says (a test adds `Set-Cookie` to a copy of the list and
 checks it stays masked).
 
-Allow-list (values still go through `redact`):
+Allow-list (values still go through `redact`, and each must also pass its header's **format check**,
+revision 13: `Content-Type` and `Content-Language` are rendered by the safe media-type rule below;
+numeric headers (`Content-Length`, `Age`, rate-limit counts, `X-Total-Count`) digits only; dates HTTP-date
+only; `Cache-Control`, `Vary`, `Accept-Ranges` comma-separated tokens with token or quoted-digit values;
+IDs (`X-Request-Id`, `X-Correlation-Id`, `Traceparent`, `ETag`) at most 128 printable characters. A
+value that fails is shown as `***` with `hidden: "not_allowed"`):
 
 `Accept-Ranges`, `Age`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Length`,
 `Content-Range`, `Content-Type`, `Date`, `ETag`, `Expires`, `Last-Modified`, `Retry-After`, `Vary`,
@@ -320,8 +325,22 @@ inspects (§6.2), so there is no per-caller decision to make there, no extra che
 coalesced failures can't carry an editor's fuller error to a viewer. Only the `POST inspect` route, after
 its check, puts the full masked snippet in its error. Health checks always use the reduced form.
 
+**Safe media type** (revision 13). Wherever a content type is shown (reduced errors, the inspect
+header list), it is rendered as `type/subtype` lowercased and checked against
+`^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$`, plus `; charset=<token>` only when
+the charset is a token of at most 32 characters; every other parameter is dropped, so
+`text/plain; access_token=…` renders as `text/plain`. A value that fails the check renders as `unknown`.
+
+**Free text in conventional fields** (revision 13). Identifier-like values of `error`, `code` and
+`status` (`^[A-Za-z0-9_.:-]{1,64}$`, or a number) are quoted as they are. The free-text fields
+(`message`, `detail`, `title`, `error_description`) are quoted only if they pass a plain-prose check: no
+`<`, `>`, `=`, `&`, `://` or control characters, and no whitespace-separated word longer than 24
+characters (issued tokens are long unbroken runs). A field that fails is replaced by `(details hidden)`,
+never partially quoted, so `{"message":"<SessionToken>…</SessionToken>"}` or a message embedding a token
+gives nothing. Both checks run after masking and value redaction.
+
 **Reduced form.** For a JSON error body, the error message quotes only
-the conventional error fields (§2), masked, in their original order, up to 200 characters; when none
+the conventional error fields (§2), masked and checked as above, in their original order, up to 200 characters; when none
 exist it says `upstream returned HTTP <status> (<n> bytes, details hidden)`. A 2xx body that isn't JSON
 gives `upstream returned <content-type> that isn't JSON (details hidden)` with no snippet. A non-JSON
 error body (HTML, XML, plain text) gives `upstream returned HTTP <status> (<content-type>, <n> bytes,
@@ -708,3 +727,6 @@ updated; RFC 0013's text names the inspect check.
 | 50  | Copilot (P2), [5015084400](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015084400)                               | The route's envelope dropped `DataResponse.Error`                                                                                                                                                                                                                                                                                                                                                           | Envelope carries redacted `error`, `status`, `errorSource`, optional request/response; route answers `200` for every query outcome; TestTab shows the error without falling back (§6.6, §8) — revision 10                                                                               |
 | 51  | Codex (P2, security, [5015093789](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015093789))                       | The name/value rule masked only strings, so `{"name":"otp","value":123456}` kept the number                                                                                                                                                                                                                                                                                                                 | Name/value pairs mask string and number leaves of the sibling `value`; numeric vector (§6.4) — revision 11                                                                                                                                                                              |
 | 52  | Codex (P2, [5015126482](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015126482))                                 | Reusing the bounded preview walk for inferred data would drop rows beyond 1 MiB                                                                                                                                                                                                                                                                                                                             | Separate structure-preserving masking pass on the decoded tree, same rules, no truncation, depth 64 fail-closed; regression for rows beyond the preview budget (§6.5, SEC-INSP-12) — revision 12                                                                                        |
+| 53  | Copilot (HIGH security, [PR comment on 3ec9b54](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7946297460) item 1) | A JSON error's scalar `message` can carry XML or a plain-text token to viewers                                                                                                                                                                                                                                                                                                                              | Identifier-only `error`/`code`/`status`; free-text fields only after a plain-prose check (no markup, `=`, `&`, URLs, words over 24 characters), else `(details hidden)` (§6.4, SEC-INSP-10) — revision 13                                                                               |
+| 54  | Copilot (HIGH security, same comment item 2)                                                                                               | `Content-Type` parameters (`text/plain; access_token=…`) reach errors and the inspect header list                                                                                                                                                                                                                                                                                                           | Safe media-type rendering (`type/subtype` and a validated `charset` only, else `unknown`) and per-header format checks for every allow-listed header (§6.3, §6.4, SEC-INSP-04, SEC-INSP-10) — revision 13                                                                               |
+| 55  | Copilot (MEDIUM, same comment item 3)                                                                                                      | Preview limits conflict with inferred-frame projection                                                                                                                                                                                                                                                                                                                                                      | Already fixed in revision 12 (row 52): separate structure-preserving pass, no truncation                                                                                                                                                                                                |
