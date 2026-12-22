@@ -1,8 +1,10 @@
 package plugin
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,9 +13,18 @@ import (
 // maxRedirects is how many redirects one request may follow (SEC-FR-07).
 const maxRedirects = 3
 
+// maxURLDecodes is how often a redirect's URL is percent-decoded when looking
+// for a credential: the destination decodes it once, an app behind it maybe
+// again.
+const maxURLDecodes = 3
+
 // errSecretInRedirect stops a redirect to another origin whose URL carries a
 // credential, e.g. an API key the upstream echoed into the Location header.
 var errSecretInRedirect = errors.New("redirect to another host refused: its URL contains a credential of this connection")
+
+// errSecretInReplayedBody stops a 307 or 308 redirect to another origin that
+// would send the request body there again with a credential in it.
+var errSecretInReplayedBody = errors.New("redirect to another host refused: the request body it repeats contains a credential of this connection")
 
 // credentialHeaders always carry credentials and are dropped when a redirect
 // leaves the connection's origin, whatever their value.
@@ -24,8 +35,9 @@ var credentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie
 // first request (AUTH-NFR-02). On a redirect to another scheme, host or port it
 // removes the auth headers and every header whose value contains one of the
 // connection's credentials (API key headers, secret connection fields in custom
-// headers), and refuses the redirect if its URL contains one, including the
-// Basic credential the upstream received (AUTH-NFR-09).
+// headers), and refuses the redirect if its URL, in any percent-encoding, or
+// the body it repeats contains one, including the Basic credential the
+// upstream received (AUTH-NFR-09).
 func redirectPolicy(credentials func() []string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects {
@@ -35,12 +47,83 @@ func redirectPolicy(credentials func() []string) func(*http.Request, []*http.Req
 			return nil
 		}
 		forms := secretForms(credentials())
-		if containsForm(req.URL.String(), forms) {
+		if urlContainsForm(req.URL.String(), forms) {
 			return errSecretInRedirect
+		}
+		if err := checkReplayedBody(req, forms); err != nil {
+			return err
 		}
 		dropCredentialHeaders(req.Header, forms)
 		return nil
 	}
+}
+
+// checkReplayedBody refuses a redirected request whose body contains one of
+// the forms. Only 307 and 308 redirects repeat the body.
+func checkReplayedBody(req *http.Request, forms []string) error {
+	if req.GetBody == nil {
+		return nil
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return fmt.Errorf("could not check the request body before a redirect: %w", err)
+	}
+	defer func() { _ = body.Close() }()
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return fmt.Errorf("could not check the request body before a redirect: %w", err)
+	}
+	if containsForm(string(b), forms) {
+		return errSecretInReplayedBody
+	}
+	return nil
+}
+
+// urlContainsForm reports whether u contains any of the forms as written or
+// after decoding, so a credential can't pass with only some characters
+// escaped, or escaped in lower case.
+func urlContainsForm(u string, forms []string) bool {
+	for range maxURLDecodes {
+		if containsForm(u, forms) || containsForm(strings.ReplaceAll(u, "+", " "), forms) {
+			return true
+		}
+		decoded := percentDecode(u)
+		if decoded == u {
+			return false
+		}
+		u = decoded
+	}
+	return containsForm(u, forms) || containsForm(strings.ReplaceAll(u, "+", " "), forms)
+}
+
+// percentDecode decodes every valid %XX of s and keeps the rest, unlike
+// url.PathUnescape, which fails on the first invalid escape.
+func percentDecode(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if c, err := hex.DecodeString(s[i+1 : i+3]); err == nil {
+				b.WriteByte(c[0])
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// withoutRedirectURL drops the redirect's URL, which http.Client adds to the
+// error, when it was refused for a credential: the URL can hold it in an
+// encoding that redaction doesn't know.
+func withoutRedirectURL(err error) error {
+	for _, refused := range []error{errSecretInRedirect, errSecretInReplayedBody} {
+		if errors.Is(err, refused) {
+			return refused
+		}
+	}
+	return err
 }
 
 // sameOrigin compares scheme, host and port; a downgrade from https to http on
