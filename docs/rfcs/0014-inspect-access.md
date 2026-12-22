@@ -1,14 +1,14 @@
 # RFC 0014: Inspect access (upstream response details for registry editors only, credential-safe previews)
 
-| Field          | Value                                                                                                                                                                                                               |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 1)                                                                                                                                                                                                  |
-| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                   |
-| Created        | 2026-12-22                                                                                                                                                                                                          |
-| Area           | security, observability, http, ui                                                                                                                                                                                   |
-| Requirements   | [security.md](../requirements/security.md) `SEC-INSP-01`…`SEC-INSP-09`, all `Proposed (RFC 0014)`; narrows OBS-FR-05 and UI-FR-13                                                                                   |
-| Related        | OBS-FR-01, OBS-FR-02, OBS-FR-05, UI-FR-06, UI-FR-13, HTTP-FR-05, SEC-FR-09, SEC-FR-11, AUTH-NFR-01, AUTH-NFR-06; RFC 0001 (#61) T11, RFC 0004 (#69), RFC 0008 (#74), RFC 0010 (#79), RFC 0013 (#84) §6.4 and row 60 |
-| Decision owner | Repository owner                                                                                                                                                                                                    |
+| Field          | Value                                                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status         | Draft (revision 2)                                                                                                                                                                                                          |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
+| Created        | 2026-12-22                                                                                                                                                                                                                  |
+| Area           | security, observability, http, ui                                                                                                                                                                                           |
+| Requirements   | [security.md](../requirements/security.md) `SEC-INSP-01`…`SEC-INSP-12`, all `Proposed (RFC 0014)`; narrows OBS-FR-05 and UI-FR-13                                                                                           |
+| Related        | OBS-FR-01, OBS-FR-02, OBS-FR-05, UI-FR-06, UI-FR-13, HTTP-FR-05, HTTP-FR-13, SEC-FR-09, SEC-FR-11, SEC-NFR-05, AUTH-NFR-01, AUTH-NFR-06; RFC 0001 (#61) T11, RFC 0004 (#69), RFC 0008 (#74), RFC 0010 (#79), RFC 0013 (#84) |
+| Decision owner | Repository owner                                                                                                                                                                                                            |
 
 ## 1. Summary
 
@@ -18,45 +18,56 @@ response headers and the first 2,048 characters of its **raw** body (`pkg/plugin
 `maxSummaryBodyChars`). Values are redacted only against the connection's own secrets
 (`pkg/plugin/redact.go:73-80`). Two things follow:
 
-1. **Viewers see what the manifest deliberately didn't map.** A manifest author projects some fields of
-   an API answer into a frame and leaves the rest out (emails, internal IDs, other tenants' rows in a
-   shared answer). `inspect` hands every viewer the raw body anyway, so the frame mapping is not a
-   data boundary today.
+1. **Viewers see what the manifest deliberately didn't map.** A manifest author who lists `frame.fields`
+   projects some fields of an API answer into a frame and leaves the rest out (emails, internal IDs,
+   other tenants' rows in a shared answer). `inspect` hands every viewer the raw body anyway.
 2. **Credentials the upstream issues are not redacted.** Redaction knows the secrets Entire _sent_; it
    can't know a session token, signed URL or refresh token the upstream _returns_ in a header such as
    `X-Subject-Token` or a JSON field such as `access_token`. Only `Set-Cookie`/`Set-Cookie2` and the
-   request's credential header names are masked by name.
+   request's credential header names are masked by name. The same gap exists in the 200-character
+   error snippets every user gets (HTTP-FR-05) and in columns inferred from an unmapped answer
+   (`inferFields`, `pkg/plugin/runtime.go:302`).
 
 The flag exists for the manifest editor's Test tab (OBS-FR-05, UI-FR-13), whose job is debugging a frame
 mapping against what the API returned: a **registry editor's** job. This RFC:
 
 - limits inspect details to users who may run drafts (SEC-FR-09's predicate today; RFC 0004's
-  `drafts:run` action once it lands), never alerting or requests without a user; everyone else still
-  gets the query result, the redacted request summary, status, timing and size, plus an info notice;
+  `drafts:run` check once it lands), never alerting or requests without a user; everyone else still gets
+  the query result, the redacted request summary, status, timing and size, plus an info notice;
 - shows response-header **values** only for an allow-list of diagnostic headers, everything else as
   `***` by name, for editors too;
-- masks JSON values under credential-like keys in every body preview (inspect previews and the
-  200-character error snippets that every user already gets, HTTP-FR-05) before the text is cut;
-- counts and logs inspect runs so an operator can see who is debugging what.
+- masks string values under credential-like keys in every body preview (inspect previews, error
+  snippets, health-check messages) and in inferred columns, before anything is cut;
+- gives non-inspectors' error messages only the conventional error fields of a JSON error body, not
+  arbitrary body text;
+- counts and logs inspect runs so an operator can see the gate in use.
 
-Expected value: the frame mapping becomes a real projection boundary for viewers, upstream-issued
-credentials stop reaching browsers, and RFC 0013 (#84) row 60, which left "restricting inspect itself"
-to the owner, gets a decision. Nothing a registry editor can debug today is lost except header values
-outside the allow-list. We would know it worked when a Viewer's `/api/ds/query` with `inspect: true`
-returns no `response.headers` or `response.body` (an end-to-end test), and when
-`entire_inspect_total{outcome="withheld"}` shows the gate in use.
+Expected value: raw upstream answers stop reaching viewers through previews and headers, the
+credential-like values an upstream returns stop reaching browsers through previews, error messages and
+inferred columns, and RFC 0013 (#84) row 60, which left "restricting inspect itself" to the owner, gets a
+decision. Registry editors keep everything they debug today except header values outside the
+allow-list and string values under credential-like keys. We would know it worked when a Viewer's
+`/api/ds/query` with `inspect: true` returns no `response.headers` or `response.body` (an end-to-end
+test), and when `entire_inspect_total{outcome="withheld"}` shows the gate in use.
+
+What it does **not** make a boundary: a manifest that omits `frame.fields` still shows every
+non-credential-like key of the first row to viewers (R4), and an explicitly mapped field is shown as
+mapped. The mapping is the author's decision.
 
 ## 2. Glossary
 
 - **Inspect details**: `meta.custom.response.headers` and `meta.custom.response.body`, today filled by
   `responseSummary.inspect` (`exchange.go:168`). The request summary (`meta.custom.request`,
-  `executedQueryString`), status, `durationMs` and `bytes` are **not** inspect details: every caller gets
-  them today and keeps getting them.
-- **Inspector**: anyone for whom `access.CanInspect` (§6.1) returns true.
-- **Body preview**: any quoted start of an upstream body: the inspect preview (`preview`,
-  `exchange.go:146`) and the error snippet of a failed response (`maxErrorBodyChars`,
-  `pkg/plugin/response.go:20-21,145`).
-- **Credential-like key**: a JSON object key matching §6.4's rule.
+  `executedQueryString`), status, `durationMs` and `bytes` are **not** inspect details: every caller
+  gets them today and keeps getting them.
+- **Inspector**: a user for whom the inspect check (§6.1) passes.
+- **Body preview**: any quoted part of an upstream body: the inspect preview (`preview`,
+  `exchange.go:146`), the error snippet of a failed or unparsable response (`errorSnippet`,
+  `pkg/plugin/response.go:144-145`, called at `response.go:55` and `:91`), and the health-check message
+  built from it (`datasource.go:336-351`).
+- **Credential-like key**: a JSON object key, form field name or URL query name matching §6.4's rule.
+- **Conventional error fields**: the top-level JSON keys `error`, `error_description`, `message`,
+  `detail`, `title`, `code`, `status`, and the same keys one level under `error` or `errors[0]`.
 
 ## 3. Motivation
 
@@ -64,35 +75,45 @@ returns no `response.headers` or `response.body` (an end-to-end test), and when
 
 - `queryModel.Inspect` is a plain query field (`datasource.go:167-170`), commented "Every query a user
   can run may set it; it only keeps other frames small". `query` calls `ex.response.inspect(...)` when it
-  is set (`datasource.go:254-256`), with no access check. The draft flag right above it is checked
+  is set (`datasource.go:254-256`), with no access check. The draft flag is checked
   (`datasource.go:215`, `access.CanUseDrafts`, `pkg/access/access.go:21-23`).
 - The Test tab always sends `inspect: true` (`src/pages/manifest/TestTab.tsx:119`), and the Test tab is
   open to anyone who can open the manifest page: for non-editors it runs the published manifest
-  (`ManifestPage.tsx:335`, `canTestDrafts={canEditManifests}`). Any user can also post the same body to
-  `/api/ds/query` directly, or add `"inspect": true` to a panel's query JSON in Explore.
+  (`src/pages/ManifestPage.tsx:335`, `canTestDrafts={canEditManifests}`). Any user can also post the same
+  body to `/api/ds/query` directly, or add `"inspect": true` to a query's JSON in Explore.
 - `responseSummary.inspect` masks by name only `Set-Cookie`, `Set-Cookie2` and the request's credential
   header names (`exchange.go:161-181`); other headers and the body are redacted by value against
-  `d.secrets()` and `d.sentCredentials()` (`redact.go:73-80`), which are what Entire sent.
-- An error response's first 200 characters go into the error message of every failed query
-  (`errorSnippet`, `response.go:144-145`, HTTP-FR-05), redacted the same way.
+  `d.secrets()` and `d.sentCredentials()` (`redact.go:73-80`).
+- An error response's, or an unparsable 2xx response's, first 200 characters go into the error message
+  every user sees (`response.go:55`, `:91`, `:144-145`, HTTP-FR-05), redacted the same way. A health
+  check quotes them too (`datasource.go:336-351`).
+- `decodeJSON` strips a UTF-8 BOM and parses whatever the content type (`response.go:77-88`), so a
+  `text/plain` body is still mapped as JSON.
+- With no `frame.fields`, `inferFields` turns every key of the first row into a column
+  (`runtime.go:302-320`); the frame redactor masks only the connection's own secret values
+  (`framesecrets.go`).
 
 ### 3.2 Why now
 
 RFC 0013 (#84) had to special-case `inspect` so a viewer can't use it to bypass the cache, and left the
 broader restriction open (its row 60). RFC 0010 (#79) adds pagination continuation values to inspect
 previews and masks them; RFC 0001 (#61) adds per-step summaries. Each new feature that touches previews
-is reasoning about a flag any viewer can set. Deciding who may inspect once, in one accessor, lets those
-RFCs rely on it.
+reasons about a flag any viewer can set. Deciding who may inspect once, in one place, and making
+previews credential-safe once, lets those RFCs rely on it.
 
 ## 4. Goals and non-goals
 
 Goals:
 
-- G1. Inspect details only for inspectors, decided server side in one accessor, fail closed.
+- G1. Inspect details only for inspectors, decided server side, fail closed (an authorization error
+  withholds, never fails the query).
 - G2. A non-inspector's query keeps working and says why the details are missing.
-- G3. Upstream-issued credentials don't appear in any body preview or header value, for anyone.
-- G4. Inspect runs are observable (metric and log field) without new cardinality or personal data.
-- G5. The Test tab stays useful for everyone: table, request, status, timing and size.
+- G3. Credential-like values an upstream returns don't appear in body previews, error messages,
+  health-check messages, header values or inferred columns, for anyone.
+- G4. No extra authorization calls for queries that don't ask to inspect (RFC 0004's "published
+  queries make no end-user authz call").
+- G5. Inspect runs are observable (metric and log field) without new cardinality or personal data.
+- G6. The Test tab stays useful for everyone: table, request, status, timing and size.
 
 Non-goals:
 
@@ -100,29 +121,33 @@ Non-goals:
   non-secret settings, which viewers can already read through the datasource list in Grafana's boot
   data; secrets in it are masked by name and value today. A manifest that puts confidential non-secret
   values in a URL is a manifest problem, flagged in the docs (§10).
-- Restricting the frame data itself; the manifest's mapping decides it.
+- Restricting explicitly mapped frame fields; the author decides them.
 - A new RBAC action: RFC 0004 (#69) keeps a closed set of six actions; this RFC reuses `drafts:run`.
-- SQL inspect: SQL queries have no inspect details (`executedQueryString` only, `sql.go:159`). A future
-  SQL preview must use `access.CanInspect` (SEC-INSP-01 says so).
-- Content-aware PII detection in previews; §6.4 masks credential-like keys only.
+- SQL: SQL queries have no inspect details (`executedQueryString` only, `sqlMeta`,
+  `pkg/plugin/sql.go:160-162`). SQL driver error text (`databaseFailure`, `sql.go:178-188`) can quote row
+  values on cast failures; that is a separate SQL hardening item (R5). A future SQL preview must use the
+  inspect check (SEC-INSP-01).
+- Content-aware PII detection; §6.4 masks credential-like keys only.
 
 ## 5. Use cases
 
-1. **Viewer on the Test tab.** Runs a published query: sees the table, the redacted request, `HTTP 200`,
-   timing and size, and an info alert "Response headers and body are shown to registry editors". No
-   raw body.
+1. **Viewer on the Test tab.** Runs a published query: sees the request details, the table,
+   `HTTP 200`, timing and size, and in place of the response details a line "Response headers and body
+   are hidden. Only users who can edit manifests see what the upstream returned." No raw body.
 2. **Viewer crafting `/api/ds/query` with `inspect: true`.** Gets the same result as without the flag,
    plus an info notice on the frame; `entire_inspect_total{outcome="withheld"}` increments.
 3. **Registry editor debugging a mapping.** Sees headers (allow-listed values, others `***`) and the body
-   preview, with `access_token` values shown as `"***"`.
-4. **Alert rule whose saved query has `inspect: true`.** Details never computed (no user, `FromAlert`);
-   no notice either, so alert frames stay unchanged in shape apart from the absent fields.
-5. **Anyone hitting a failing API whose error body echoes a session token.** The 200-character error
-   snippet shows `"session":"***"`.
+   preview, with `access_token` string values shown as `"***"` and `max_tokens: 4096` shown as is.
+4. **Alert rule whose saved query has `inspect: true`.** No authorization call, details never computed,
+   no notice and no `custom.inspect`: alert frames are unchanged apart from the absent details;
+   `entire_inspect_total{outcome="alert"}` increments.
+5. **Anyone hitting a failing API whose JSON error body echoes a session token and a user list.** The
+   error message quotes `{"error":"invalid_grant","message":"…"}` only; for an inspector the Test tab's
+   preview shows the whole body with `"session":"***"`.
 
 ## 6. Proposal
 
-### 6.1 One accessor
+### 6.1 The inspect check
 
 ```go
 // pkg/access/access.go
@@ -134,114 +159,202 @@ func CanInspect(user *backend.User, fromAlert bool) bool {
 }
 ```
 
-- `queryDraftAccess` (`pkg/plugin/drafts.go:27-29`) becomes `queryAccess` returning
-  `requestAccess{drafts bool, inspect bool, fromAlert bool}`, computed once per `QueryData` call. This is
-  the same widening RFC 0013 §6.4 item 3 proposes (`requestOrigin`); whichever RFC is built first adds
-  the struct and the other reuses it (§6.6).
-- When RFC 0004 lands, `CanUseDrafts` checks `drafts:run` and `CanInspect` follows automatically. A
-  later decision to split them (a dedicated action) is an RFC 0004 amendment, not a change here.
+- **Lazy and once per request.** `queryDraftAccess` (`pkg/plugin/drafts.go:27-29`) becomes
+  `queryAccess`, returning `*requestAccess{fromAlert bool}` with memoised methods `drafts()` and
+  `inspect()`. `inspect()` is called only when a query of the request has `qm.Inspect` (and is HTTP), so
+  requests that don't ask make no extra check (G4). `fromAlert` short-circuits to false before any check.
+- **Fail closed, softly.** Under RFC 0004 the check becomes a remote authorization call. An error or
+  timeout of that call makes `inspect()` false (outcome `withheld`), never a query error, so a viewer
+  setting `inspect` can't turn authz trouble into failed panels. It uses RFC 0004's per-user and
+  per-process slots, so a flood of inspect requests from one viewer consumes only that viewer's slots
+  (outcome `withheld` when none is free).
+- **RFC 0013's `requestOrigin`** (its §6.4 item 3) is the same widening; whichever RFC ships first
+  defines the struct and the other reuses it (§6.6).
 - Datasource writers (`datasources:write` on the connection) are **not** inspectors: they can change
-  connection fields but not the manifest's mapping, and the mapping is the boundary being protected.
+  connection fields but not the manifest's mapping.
 
 ### 6.2 Behaviour in `query`
 
 ```go
-inspect := qm.Inspect && access.inspect
-if qm.Inspect && !access.inspect && !access.fromAlert {
-	meta.Notices = append(meta.Notices, data.Notice{Severity: data.NoticeSeverityInfo, Text: inspectWithheldNotice})
-}
+inspect := qm.Inspect && access.inspect()   // inspect() not called unless qm.Inspect
+...
 if inspect { ex.response.inspect(res, creds, d.redact) }
 ```
 
-- `inspectWithheldNotice` = "Response headers and body are shown to registry editors only." A fixed
-  string; no user or role name in it.
-- `meta.custom.inspect` is set to `"shown"` or `"withheld"` when the flag was sent, so the Test tab can
-  render the right state without parsing notice text. Absent when the flag wasn't sent.
-- The query is **not** refused (unlike a draft, `draftRefused`, `drafts.go:64-66`): nothing is disclosed
-  by running it without details, and refusing would break the Test tab for viewers and any saved panel
-  that carries the flag. Decided in §15 D2.
-- `responseSummary.inspect` stays the only writer of `Headers`/`Body`; a unit test asserts that with
-  `access.inspect == false` the JSON of `meta.custom.response` has neither key whatever the query sent.
-- RFC 0010 (#79) page loops pass `inspect` (already a parameter of `fetchPages`) as the **gated** value.
+The per-caller parts are applied **after** the upstream call (and, with RFC 0013, after `cached`
+returns), never inside anything that is stored or shared:
+
+- when `qm.Inspect` and not `fromAlert`: `meta.custom.inspect` = `"shown"` or `"withheld"`; when
+  withheld, an info notice `inspectWithheldNotice` = "Response headers and body are only returned to
+  users who can edit manifests." (fixed string, no user or role name);
+- when `fromAlert`: neither the notice nor `custom.inspect` (use case 4);
+- SQL queries ignore the flag: no notice, no `custom.inspect`.
+
+The query is **not** refused (unlike a draft, `draftRefused`, `drafts.go:64-66`): nothing is disclosed by
+running it without details, and refusing would break the Test tab for viewers and any saved query that
+carries the flag (D2). `responseSummary.inspect` stays the only writer of `Headers`/`Body`; a unit test
+asserts that without inspect access the marshalled `meta.custom.response` has neither key whatever the
+query sent. RFC 0010 (#79) page loops receive the gated value (`fetchPages(..., inspect bool)`).
+
+**Grafana's query cache.** Grafana Enterprise and Cloud can cache data source responses keyed on the
+query; whether the key includes the user or role is a platform fact this RFC can't verify from the docs.
+Phase 0 gate **G1** checks it with evidence on the minimum and latest supported Grafana. Until G1 passes,
+the Test tab adds a random per-run `inspectRun` value (128 bits, `crypto.getRandomValues`) to every
+inspect query, so an inspector's response can't share a cache key with a viewer's identical JSON, and
+the docs say to keep Grafana query caching off for Entire connections. The backend ignores
+`inspectRun` (it is not a param, SEC-FR-11 does not apply: it is a top-level query-model field).
 
 ### 6.3 Header values: allow-list
 
-For inspectors, `summaryHeaders` on the **response** (not the request) shows a header's value only when
-its canonical name is on a fixed allow-list; every other header is listed by name with value `***`.
+For inspectors, response headers show a value only when the canonical name is on a fixed allow-list;
+every other header is listed by name with value `***` and `hidden: "not_allowed"`. Credential headers
+(`Set-Cookie`, `Set-Cookie2`, the request's credential names) keep value `***` with
+`hidden: "credential"`, whatever the list says (a test adds `Set-Cookie` to a copy of the list and
+checks it stays masked).
 
 Allow-list (values still go through `redact`):
 
 `Accept-Ranges`, `Age`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Length`,
-`Content-Range`, `Content-Type`, `Date`, `ETag`, `Expires`, `Last-Modified`, `Link` (continuation values
-masked per RFC 0010), `Retry-After`, `Vary`, `RateLimit`, `RateLimit-Limit`, `RateLimit-Policy`,
-`RateLimit-Remaining`, `RateLimit-Reset`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
-`X-RateLimit-Reset`, `X-Total-Count`, `X-Request-Id`, `X-Correlation-Id`, `Traceparent`.
+`Content-Range`, `Content-Type`, `Date`, `ETag`, `Expires`, `Last-Modified`, `Retry-After`, `Vary`,
+`RateLimit`, `RateLimit-Limit`, `RateLimit-Policy`, `RateLimit-Remaining`, `RateLimit-Reset`,
+`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `X-Total-Count`, `X-Request-Id`,
+`X-Correlation-Id`, `Traceparent`.
 
-- `Location` is not on it (a signed redirect URL is a credential); `Server`, `Via` and `X-Powered-By`
-  aren't either (infrastructure fingerprinting is not needed to debug a mapping).
-- `Set-Cookie`, `Set-Cookie2` and request credential names stay masked whatever the list says (the
-  existing rule is kept, so a list edit can't unmask them; a test pins it).
-- The list is a Go constant with a test; extending it is a code change reviewed like any other. No admin
-  or manifest setting: a manifest author is exactly who must not be able to widen it for viewers, and an
-  admin setting adds a surface for little gain (§11 alternative 3).
+- `Link` is **not** on it: its URLs can carry cursors and signed query values, and RFC 0010's
+  continuation masking doesn't exist on `mvp`. RFC 0010 may add it back with its masking.
+- `Location` (a signed redirect URL is a credential), `Server`, `Via` and `X-Powered-By`
+  (infrastructure fingerprinting isn't needed to debug a mapping) are not on it.
+- The list is a Go constant with a test; extending it is a reviewed code change. No admin or manifest
+  setting (D6).
 
-### 6.4 Credential-like keys in body previews
+### 6.4 Credential-safe previews
 
-Every body preview (inspect previews and error snippets) masks JSON string, number and boolean values,
-and whole arrays and objects, under a credential-like key, **before** `redactThenCut` cuts it:
+One function, `previewBody`, produces every body preview (inspect preview, error snippet, health-check
+message). Order: **detect → structural masking (with per-string redaction) → re-encode → value
+redaction → cut** (`redactThenCut`, with `more=true` when the walk stopped early so its margin rule
+applies).
 
-- A key is credential-like when, lowercased with `-` and `_` removed, it **contains** one of `token`,
-  `secret`, `password`, `passwd`, `apikey`, `authorization`, `cookie`, `session`, `privatekey`,
-  `credential`, `signature`, or **equals** `key`, `sig`, `jwt`, `bearer`. So `access_token`,
-  `refreshToken`, `client-secret`, `X-Api-Key` and `sessionId` match; `SAMLResponse` doesn't (a known
-  gap, §7 R2).
-- Masking is structural: `{"access_token":"abc"}` → `{"access_token":"***"}`; `{"token":{"v":"a"}}` →
-  `{"token":"***"}`. Key names are kept so the editor can still map the field.
-- **How:** a streaming `encoding/json` `Decoder.Token()` walk over the body bytes already held
-  (`res.raw`, bounded by the connection's response limit), re-emitting tokens with masking, stopping
-  once the output has `maxSummaryBodyChars + secretMarginBytes` runes (so the walk is bounded by the
-  preview, not the body). Value redaction (`redact`) then runs on that output, then the cut.
-- **Not JSON:** when the `Content-Type` is not JSON and the first non-space byte is not `{` or `[`, the
-  preview is redacted by value as today (HTML error pages, plain text). When the body looks like JSON but
-  the walk fails at byte _p_, the preview contains only the masked output up to the last complete token
-  before _p_, followed by `…`; the raw remainder is **never** quoted (fail closed), and the summary gets
-  `bodyTruncatedReason: "invalid_json"`.
-- Error snippets (200 characters, HTTP-FR-05) use the same function, so every user's error messages get
-  the masking. This is the one change that reaches non-inspectors, and it only removes values.
+**Key rule.** A key is credential-like when, lowercased with every non-alphanumeric character removed,
+it **contains** `token`, `secret`, `password`, `passwd`, `apikey`, `accesskey`, `signingkey`,
+`clientkey`, `privatekey`, `authorization`, `cookie`, `session`, `credential`, `signature`, `jwt`,
+`assertion`, `csrf` or `xsrf`, or **equals** `key`, `sig`, `bearer`, `pwd`, `pass`, `otp`, `auth` or
+`ticket`; except the exact keys `tokentype` and `sessioncount`. So `access_token`, `refreshToken`,
+`client-secret`, `X-Api-Key`, `api.key`, `private key` and `sessionId` match; `author`, `passenger`,
+`compass` and `SAMLResponse` don't (R2).
 
-### 6.5 Interfaces
+**What is masked.** String leaves under a credential-like key, at any depth, including strings inside
+arrays and objects below it. Numbers, booleans and `null` are kept, so `max_tokens: 4096` and
+`total_tokens` stay readable. Key names are kept. `{"token":{"v":"a","n":1}}` →
+`{"token":{"v":"***","n":1}}`.
+
+**Detection.** Strip a UTF-8 BOM (as `decodeJSON` does) and the XSSI prefixes `)]}'` and `while(1);`,
+then look at the first non-space byte, **ignoring `Content-Type`**:
+
+- `{`, `[` or `"` → JSON walk;
+- otherwise, when `Content-Type` is `application/x-www-form-urlencoded` → form masking (names matched
+  by the key rule, values replaced);
+- otherwise → value redaction only, as today (HTML, plain text, XML; R3).
+
+**The walk.** `encoding/json` `Decoder` with `UseNumber` (digits above 2^53 kept, HTTP-FR-13), tracking
+key versus value position itself (`Token()` returns both as strings), depth cap 64. It continues across
+concatenated top-level values (NDJSON). Every decoded **string** (key or value) is redacted with
+`redact` **before** re-encoding, so a secret echoed with `\u` escapes is caught. Strings that themselves
+parse as a JSON object or array are walked recursively (one level), so
+`{"error":"{\"access_token\":\"…\"}"}` is masked. String values that parse as an absolute URL have query
+values whose names match the key rule masked (`X-Amz-Signature`, `sig`, `token`). Output is re-encoded
+with the runtime's JSON string escaper (`manifest.EscapeJSONString`), so `redactValues`' forms match it;
+then `redact` runs over the whole output as well.
+
+**Bounds.** The walk reads at most the `redactThenCut` window (`maxChars*utf8.UTFMax +
+secretMarginBytes`) of **input**, doubling up to 1 MiB while the output is shorter than the preview;
+masked subtrees are skipped by scanning, not re-emitted. Reaching the input cap stops the walk with
+reason `limit`. A walk that fails at byte _p_ (invalid JSON after a valid start) quotes only the output
+up to the last complete token before _p_, then `…`; the raw remainder is never quoted (reason
+`invalid_json`). Body sizes are already capped by the connection's response limit
+(`pkg/models/limits.go:16`).
+
+**Non-inspectors' error messages.** For a JSON error body, a non-inspector's error message quotes only
+the conventional error fields (§2), masked, in their original order, up to 200 characters; when none
+exist it says `upstream returned HTTP <status> (<n> bytes, details hidden)`. A 2xx body that isn't JSON
+gives `upstream returned <content-type> that isn't JSON (details hidden)` with no snippet. Non-JSON
+error bodies (HTML error pages) keep today's 200-character value-redacted snippet (R3). Inspectors get
+the full masked snippet in the error and the preview in the Test tab. Health checks run for datasource
+writers on Save & test and use the inspector form only if `CanInspect` passes, else the non-inspector
+form.
+
+### 6.5 Inferred columns
+
+When a query has no `frame.fields`, `inferFields` skips keys that match the key rule **and** whose
+first-row value is a string, and the frame gets a warning notice "Column <key> is hidden because its name
+looks like a credential. Map it in frame.fields to show it." (one notice per query, listing at most five
+keys). Explicitly mapped fields are untouched: the author chose them, and the publish review shows them.
+
+### 6.6 Interfaces
 
 ```go
 // pkg/plugin/exchange.go
 var inspectHeaderAllow = map[string]bool{ /* §6.3, canonical names */ }
 
-func (s *responseSummary) inspect(res upstreamResponse, creds credentials, redact redactFunc) // headers: allow-list
-func previewBody(b []byte, contentType string, maxChars int, redact redactFunc) (text string, cut bool, reason string)
+type headerSummary struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Hidden string `json:"hidden,omitempty"` // "credential" | "not_allowed"
+}
 
-// pkg/plugin/drafts.go (renamed access.go in the plugin package)
-type requestAccess struct{ drafts, inspect, fromAlert bool }
-func queryAccess(req *backend.QueryDataRequest) requestAccess
+type responseSummary struct {
+	// existing fields …
+	BodyCut string `json:"bodyCut,omitempty"` // "invalid_json" | "limit"
+}
+
+type previewOptions struct {
+	contentType string
+	maxChars    int
+	inspector   bool // false: conventional error fields only (error snippets)
+	site        string // "inspect" | "error" | "health", for the metric
+}
+func previewBody(b []byte, o previewOptions, redact redactFunc) (text string, cut bool, reason string)
+
+// pkg/plugin/response.go: errorSnippet gains the content type and inspector flag
+func errorSnippet(b []byte, contentType string, inspector bool, redact redactFunc) string
+
+// pkg/plugin/drafts.go
+type requestAccess struct { /* fromAlert, user, memoised drafts/inspect */ }
+func queryAccess(req *backend.QueryDataRequest) *requestAccess
+func (a *requestAccess) inspect() bool
 ```
 
 ```ts
 // src/shared/permissions.ts
-canInspect: boolean; // same check as canEditManifests today; drafts:run under RFC 0004
+canInspect: boolean; // = canEditManifests today; RFC 0004's canRunDrafts once it lands
+// RequestDetails.tsx
+interface HeaderSummary {
+  name: string;
+  value: string;
+  hidden?: 'credential' | 'not_allowed';
+}
+interface ResponseSummary {
+  /* … */ inspect?: 'shown' | 'withheld';
+  bodyCut?: 'invalid_json' | 'limit';
+}
 ```
 
-`ResponseSummary` in `RequestDetails.tsx` gains `inspect?: 'shown' | 'withheld'` (read from
-`meta.custom.inspect`) and `bodyTruncatedReason?: 'invalid_json'`.
+`inspect` (from `meta.custom.inspect`) is read beside `meta.custom.response`.
 
-### 6.6 Interaction with other RFCs
+### 6.7 Interaction with other RFCs
 
-- **RFC 0013 (#84):** its §6.4 item 2 uses `drafts.allowed` as "registry editor" for the inspect bypass.
-  With this RFC, a non-inspector's `inspect` is cleared before the cache sees it, so the cache's own
-  sanitisation becomes defence in depth; RFC 0013 should name `access.CanInspect` instead of
-  `drafts.allowed` (cross-reference comment on #84).
-- **RFC 0010 (#79):** inspected page previews pass through §6.4 masking; `fetchPages` gets the gated
-  flag.
-- **RFC 0001 (#61):** per-step summaries are inspect details and are gated the same way (its T11).
-- **RFC 0004 (#69):** no new action; `drafts:run` description gains "and see upstream response details
-  (RFC 0014)" when both are accepted.
+- **RFC 0013 (#84):** a non-inspector's `inspect` is cleared before `cached` (its own sanitisation stays
+  as defence in depth); the notice, `custom.inspect` and the metric are applied per caller after `cached`
+  returns. Test: viewer A sends `inspect`, viewer B a plain query, coalesced: B's frame has no notice, a
+  cache hit for A still has it. RFC 0013 should name the inspect check instead of `drafts.allowed`
+  (cross-reference comment on #84).
+- **RFC 0010 (#79):** inspected page previews go through `previewBody`; its continuation-aware redaction
+  runs in the value-redaction step (after the walk, before the cut). It may add `Link` to the allow-list
+  with its masking.
+- **RFC 0001 (#61):** per-step summaries are inspect details, gated the same way (its T11).
+- **RFC 0004 (#69):** its §6.4 keeps `CanUseDrafts` for the Admin fallback and checks `drafts:run`
+  through its remote checker in `drafts.go`; `requestAccess.inspect()` calls that same checker with the
+  same cache and slots, lazily (§6.1). No new action; the `drafts:run` description gains "and see
+  upstream response details (RFC 0014)" when both are accepted. The UI reads `canRunDrafts`.
 - **RFC 0008 (#74):** token endpoint responses are never previewed today; if that changes, §6.4 masks
   `access_token`.
 
@@ -251,74 +364,103 @@ Threat model: the attacker is an authenticated Grafana user with Viewer (or Edit
 rights) who can query a connection, or anyone who sees a browser with an editor's Test tab open. Assets:
 response fields the manifest didn't map, upstream-issued credentials, infrastructure details in headers.
 
-| #   | Threat                                                                                    | Mitigation                                                                                                                   | Requirement              |
-| --- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| T1  | Viewer sets `inspect` via `/api/ds/query`, Explore or panel JSON to read unmapped fields. | Server-side `CanInspect`; details never computed for non-inspectors; e2e test as Viewer.                                     | SEC-INSP-01, SEC-INSP-02 |
-| T2  | Saved panel or public dashboard carries `inspect: true`.                                  | The gate uses the requesting user (public dashboards and alerting have no Admin user); alerting never inspects.              | SEC-INSP-01              |
-| T3  | Upstream returns a session token in a custom response header.                             | Header values shown only for the allow-list; `Set-Cookie` and credential names masked regardless.                            | SEC-INSP-04              |
-| T4  | Upstream returns a token in a JSON body (`access_token`, `sessionId`).                    | Structural masking of credential-like keys before the cut, in inspect previews and error snippets.                           | SEC-INSP-05, SEC-INSP-06 |
-| T5  | Malformed JSON makes the masking walk skip a value and quote it raw.                      | Walk failure stops the preview at the last complete token; remainder never quoted.                                           | SEC-INSP-05              |
-| T6  | Large or deeply nested body makes the walk expensive (DoS).                               | Walk bounded by output size; body already bounded by the response limit; nesting depth cap 64, beyond it the preview stops.  | SEC-INSP-05              |
-| T7  | `FromAlert` forged to suppress the notice or details.                                     | Forging `FromAlert` only removes capabilities (no drafts, no inspect); nothing is gained.                                    | SEC-INSP-01              |
-| T8  | Inspect details enter a shared cache entry (RFC 0013).                                    | Non-inspector flag cleared before the cache; RFC 0013's own sanitisation kept.                                               | SEC-INSP-02              |
-| T9  | Frontend hides the panel but the backend still sends details (UI-only gate).              | The backend is the gate; the frontend only decides whether to ask and how to render; an RTL test and a Go test each.         | SEC-INSP-02, SEC-INSP-07 |
-| T10 | Logging inspect runs leaks who looked at what into logs readable by others.               | Log field `inspect` (`shown`/`withheld`) only; no user identity in the plugin's log line (Grafana's own request log has it). | SEC-INSP-08              |
+| #   | Threat                                                                                                  | Mitigation                                                                                                                                                         | Requirement              |
+| --- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------ |
+| T1  | Viewer sets `inspect` via `/api/ds/query`, Explore or query JSON to read the raw response.              | Server-side inspect check; details never computed for non-inspectors; e2e test as Viewer.                                                                          | SEC-INSP-01, SEC-INSP-02 |
+| T2  | A saved query or public dashboard carries `inspect: true`.                                              | The gate trusts the role Grafana assigns to `PluginContext.User` (an auth proxy or anonymous org role set to Admin is an admin decision); alerting never inspects. | SEC-INSP-01              |
+| T3  | Upstream returns a session token in a custom response header.                                           | Header values only for the allow-list; credential names masked regardless.                                                                                         | SEC-INSP-04              |
+| T4  | Upstream returns a token in a JSON, NDJSON, BOM- or XSSI-prefixed, nested-JSON-string or form body.     | Detection ignores `Content-Type`; structural masking with recursion into JSON strings and URL query values; form masking.                                          | SEC-INSP-05, SEC-INSP-06 |
+| T5  | Malformed JSON makes the walk skip a value and quote it raw.                                            | Walk failure stops the preview at the last complete token; remainder never quoted.                                                                                 | SEC-INSP-05              |
+| T6  | Large, deeply nested or huge-masked-subtree body makes the walk expensive on the every-user error path. | Input-byte cap with bounded doubling to 1 MiB, masked subtrees scanned not re-emitted, depth 64; benchmark acceptance.                                             | SEC-INSP-05              |
+| T7  | Re-encoding produces a spelling of a sent secret that value redaction doesn't know.                     | Each decoded string redacted before re-encoding; re-encoded with `EscapeJSONString`; output redacted again.                                                        | SEC-INSP-05              |
+| T8  | Inspect details enter a shared cache (RFC 0013 or Grafana's query cache).                               | Cleared before RFC 0013's cache; per-caller parts applied after it; phase 0 gate G1 and a per-run `inspectRun` value for Grafana's cache.                          | SEC-INSP-02, SEC-INSP-11 |
+| T9  | Frontend hides details but the backend still sends them (UI-only gate).                                 | The backend is the gate; the frontend only decides whether to ask and how to render; a Go test and an RTL test.                                                    | SEC-INSP-02, SEC-INSP-07 |
+| T10 | A viewer floods `inspect` to exhaust authorization capacity (RFC 0004).                                 | Lazy check only when asked, per-user slots, failure is `withheld` not an error.                                                                                    | SEC-INSP-01              |
+| T11 | Error messages give non-inspectors raw unmapped body text.                                              | Non-inspectors get conventional error fields of JSON bodies only, no snippet for non-JSON 2xx bodies.                                                              | SEC-INSP-10              |
+| T12 | Inferred columns show an upstream token to every viewer.                                                | `inferFields` skips credential-like string keys with a notice.                                                                                                     | SEC-INSP-12              |
+| T13 | Logging inspect runs leaks who looked at what.                                                          | Log field `inspect` (`shown`/`withheld`) only; Grafana's request log already has the user.                                                                         | SEC-INSP-08              |
 
 Residual risks (accepted only as stated, not as deferrals of a finding):
 
-- R1. Registry editors still see unmapped fields. That is the feature: they author the mapping.
+- R1. Registry editors see unmapped fields: the feature; they author the mapping.
 - R2. The key rule misses credentials under neutral names (`SAMLResponse`, `code`, `data`). Value
-  redaction still covers Entire's own secrets; editors see these values. Extending the rule is a code
-  change with a test.
-- R3. Error snippets for non-JSON bodies are redacted by value only, as today.
+  redaction still covers Entire's own secrets. Extending the rule is a code change with a test.
+- R3. Non-JSON, non-form bodies (HTML, plain text, XML such as AWS STS `<SessionToken>`) are redacted by
+  value only, in error snippets (every user, 200 characters, as today) and inspect previews (inspectors).
+- R4. A manifest without `frame.fields` shows every non-credential-like first-row key to viewers; that
+  is the author's choice, and the docs recommend explicit fields.
+- R5. SQL driver error text (`sql.go:178-188`) can quote row values; tracked as a separate SQL item.
 
-Nothing here weakens an existing control: `Set-Cookie` and credential-name masking, value redaction,
-`redactThenCut` and the short-secret withholding (AUTH-NFR-06) all stay and run after the new steps.
+Nothing here weakens an existing control: credential-name masking, value redaction, `redactThenCut`'s
+margin rule and short-secret withholding (AUTH-NFR-06) all stay and run after the new steps.
 
 ## 8. UX
 
-- **Test tab (non-inspector):** `TestTab` sends `inspect: canInspect`. When the frame says
-  `inspect: "withheld"` (only if an old client asked), or `canInspect` is false, the response section
-  shows status, timing and size, and an `Alert` with `severity="info"` and title "Response details are
-  shown to registry editors", body "Ask a registry editor to inspect the raw response, or check the
-  table and request above." No disabled button, no role name.
-- **Test tab (inspector):** headers render as today; a masked value shows `***` with a `Tooltip`
-  "Hidden: only diagnostic headers are shown" (masked credential headers keep their current rendering).
-  A preview cut for invalid JSON shows a `Badge` "Preview stopped: body is not valid JSON".
-- **Explore / query inspector:** the info notice appears in the panel's notice icon, as Grafana renders
-  frame notices; nothing else changes.
-- Components: `Alert`, `Tooltip`, `Badge`, `Collapse` from `@grafana/ui`, as `RequestDetails.tsx` uses
-  today. No new selects.
+- **Wording.** Viewers know "users who can edit manifests" (`TestTab.tsx:280`, README), not "registry
+  editors", so every string names that capability: one string everywhere.
+- **Test tab (non-inspector).** `TestTab` sends `inspect: canInspect`. Where the "Response details"
+  `Collapse` would be, a muted `Text` line: "Response headers and body are hidden. Only users who can
+  edit manifests see what the upstream returned." No second `Alert` (the page already shows "Read-only
+  access", `ManifestPage.tsx:261`), no disabled control, no role name. Shown in both the success and the
+  error panel. Also shown when `canInspect` is true but the frame says `withheld` (permissions are read
+  once per page load).
+- **Test tab (inspector).** The "Response details" `Collapse` description (`RequestDetails.tsx:143-146`)
+  becomes: "What the upstream returned, before the frame mapping. Only diagnostic headers (content type,
+  caching, rate limits, request IDs) show values. Other headers, cookies, credentials and values under
+  keys like token or password are shown as ***. Long bodies are cut." No per-cell tooltip (not keyboard
+  reachable). A preview cut by `bodyCut` ends with a muted line: "The preview stops here because the
+  rest of the body isn't valid JSON." (`invalid_json`) or "The preview stops here because the body is
+  too large to scan." (`limit`).
+- **Explore / panel notices.** The info notice appears in the panel's notice icon, as Grafana renders
+  frame notices; the inferred-column warning likewise.
+- Components: `Collapse`, `Text`, `Stack` from `@grafana/ui`, as `RequestDetails.tsx` uses today.
 
 ## 9. Observability
 
-- Metric `entire_inspect_total{outcome}` with `outcome` ∈ `shown`, `withheld` (bounded; no manifest or
-  user label, OBS-NFR-01). `alert`-origin requests that carry the flag count as `withheld`.
-- The query log line (`pkg/plugin/querylog.go:101-112`) gains `inspect` = `shown`/`withheld`, absent
-  when the flag wasn't sent. Level unchanged (`debug` on success).
-- Counter `entire_preview_masked_total{kind}` with `kind` ∈ `key`, `invalid_json`: how often §6.4
-  changed a preview, so an operator sees whether upstreams return credentials.
+- `entire_inspect_total{outcome}`, `outcome` ∈ `shown`, `withheld`, `alert`: one count per query that
+  set the flag (cache hits and RFC 0010 page loops count once per query). Bounded labels (OBS-NFR-01).
+- `entire_preview_masked_total{site,kind}`, `site` ∈ `inspect`, `error`, `health`, `infer`; `kind` ∈
+  `key`, `invalid_json`, `limit`: one count per preview that §6.4 or §6.5 changed.
+- The query log line (`pkg/plugin/querylog.go:101-112`) gains `inspect` = `shown`/`withheld`/`alert`,
+  absent when the flag wasn't sent. Level unchanged.
+- Both metrics go in the README metric table (`README.md:~77`).
 
 ## 10. Testing and docs
 
-- **Go unit:** `CanInspect` truth table (nil user, Viewer, Editor, Admin, `FromAlert`); `query` with
-  each combination asserts presence/absence of `headers`/`body` in the marshalled `meta.custom`, the
-  notice and `custom.inspect`; header allow-list (every listed name shown, `Location`, `Server`,
-  `X-Subject-Token` masked, `Set-Cookie` masked even if someone adds it to the list — a test mutates a
-  copy); `previewBody` vectors: nested keys, arrays under `tokens`, key case and separator variants,
-  credential value straddling the 2,048 cut, invalid JSON mid-value, depth 65, non-JSON HTML.
-- **Fuzz:** `FuzzPreviewBody` (SEC-NFR-05): for any input and a planted credential-like key with a
-  random value, the value never appears in the output.
-- **Error snippets:** a failing upstream returning `{"error":"x","session":"s3cr3tvalue"}` produces an
-  error message without `s3cr3tvalue`.
-- **RTL:** `TestTab` sends `inspect: false` without `canInspect`, renders the info alert; with it,
-  renders masked header tooltips and the invalid-JSON badge.
-- **E2E (Playwright, `run-e2e` skill):** as Viewer, POST `/api/ds/query` with `inspect: true` against
-  the mock API; assert no `response.headers`/`response.body`; as Admin, assert present and
-  `access_token` masked.
-- **Docs:** README's Test tab section states who sees response details and the header allow-list;
-  `docs/security/` gets a short "What viewers can see" page (request summary yes, raw response no) with
-  the advice not to put confidential non-secret values in URLs; CHANGELOG notes the behaviour change.
+- **Go unit:** `CanInspect` truth table (nil user, Viewer, Editor, Admin, `FromAlert`); `inspect()`
+  not called when no query sets the flag (counting fake); `query` per combination asserts
+  presence/absence of `headers`/`body` in marshalled `meta.custom`, the notice and `custom.inspect`,
+  none of them for SQL or alerts; header allow-list (every listed name shown, `Link`, `Location`,
+  `Server`, `X-Subject-Token` → `not_allowed`, `Set-Cookie` stays `credential` in a mutated list);
+  `previewBody` vectors: nested keys, strings in arrays under `tokens`, `max_tokens`/`total_tokens`/
+  `token_type`/`session_count` kept, key separator and case variants (`api.key`, `private key`),
+  `{"\u0074oken":…}`, duplicate keys, a secret straddling the 2,048 cut, invalid JSON mid-value, depth 65,
+  BOM with `text/plain` and with `application/json`, `)]}'` prefix, NDJSON, JSON-in-string, signed URL
+  value, form body, HTML with `application/json` (value redaction, not empty), numbers above 2^53 kept,
+  a secret echoed with `\u` escapes; non-inspector error messages (conventional fields only, the two
+  fixed sentences); `inferFields` skipping and its notice.
+- **Benchmark (acceptance of SEC-INSP-05):** 1 MiB body, 1 MiB masked subtree, depth 64: walk time and
+  allocations bounded (recorded in the test, fails above 2× the recorded baseline).
+- **Fuzz:** extend the existing body-preview and error-quote targets in `pkg/plugin` and add
+  `FuzzPreviewBody` to `mise.toml`'s `test:fuzz` list and SEC-NFR-05: a planted unique marker under a
+  credential-like key never appears; valid JSON without credential-like keys and not cut parses back to
+  the same value (`UseNumber`).
+- **RFC 0013 coalescing test** in §6.7, when both exist.
+- **RTL:** `TestTab` sends `inspect: false` without `canInspect` and renders the hidden-details line;
+  with `canInspect` and a `withheld` frame, renders the line too; with `shown`, renders the new
+  `Collapse` description and the `bodyCut` lines; `inspectRun` present and different across runs.
+- **E2E (Playwright, `run-e2e` skill):** the mock API (`tests/mockapi`, `pkg/mockapi`) returns
+  `access_token` in the body and `X-Subject-Token` in a header; as Viewer, POST `/api/ds/query` with
+  `inspect: true` and assert no `response.headers`/`response.body`; as Admin, assert both present,
+  `X-Subject-Token` masked and `access_token` masked.
+- **Docs:** README paragraph on draft access (`README.md:42-45`) says who sees response details; the
+  "Secrets" paragraph (`README.md:399-400`) mentions the header allow-list and key masking and links
+  `docs/security/inspect-access.md` ("What viewers can see": request summary yes, raw response no,
+  recommend explicit `frame.fields`, keep Grafana query caching off for Entire connections until G1
+  passes); metric table; OBS-FR-05 and UI-FR-13 text narrowed in this PR; CHANGELOG notes the behaviour
+  change, including that error message text changes for every user (alert templates or log queries
+  matching on it may need updating); screenshots refreshed for a viewer's and an editor's Test tab
+  (`refresh-screenshots` skill).
 
 ## 11. Alternatives
 
@@ -328,53 +470,95 @@ Nothing here weakens an existing control: `Set-Cookie` and credential-name maski
 3. **Admin- or manifest-configurable header allow-list.** A manifest setting would let one author unmask
    upstream tokens on every other editor's screen; an admin setting adds a settings surface for marginal
    value. Rejected for now; revisit if editors report missing headers.
-4. **Datasource writers as inspectors.** More debugging reach, but a datasource writer is not trusted
-   with the mapping boundary. Rejected (D3).
-5. **A dedicated `responses:inspect` RBAC action.** Finer grain, but RFC 0004 keeps a closed set and no
-   use case needs inspect without draft runs. Deferred to an RFC 0004 amendment if one appears.
+4. **Datasource writers as inspectors.** A datasource writer is not trusted with the mapping. Rejected.
+5. **A dedicated `responses:inspect` RBAC action.** RFC 0004 keeps a closed set and no use case needs
+   inspect without draft runs. Deferred to an RFC 0004 amendment if one appears.
+6. **Mask numbers and booleans under credential-like keys too.** Hides `max_tokens` and usage counts
+   that editors map; a numeric credential (an OTP code sent as a number) stays visible to editors and
+   in error fields. Rejected (D8).
+7. **Require explicit `frame.fields` to publish.** Breaks the quick-start flow of sample manifests; the
+   §6.5 skip plus docs is enough. Rejected.
 
 ## 12. Pros and cons
 
-Pros: closes a viewer data-exposure path with a one-line server gate; stops upstream-issued credentials
-reaching browsers; one accessor other RFCs can rely on; small code change.
+Pros: closes a viewer data-exposure path with a small, lazy server gate; stops upstream-issued
+credentials reaching browsers through previews, errors and inferred columns; one place other RFCs can
+rely on.
 
-Cons: viewers lose raw-response debugging they have today (behaviour change, documented); editors lose
-values of non-allow-listed headers; the JSON walk adds CPU on inspect and error paths (bounded by the
-preview size).
+Cons: viewers lose raw-response debugging they have today, and every user's error messages change shape
+for JSON bodies (documented); editors lose values of non-allow-listed headers and string values under
+credential-like keys (including some false positives such as a `ticket` id); the JSON walk adds bounded
+CPU on preview and error paths; columns with credential-like names disappear from unmapped frames until
+the author maps them.
 
 ## 13. Rollout
 
-No feature flag: it is a security fix and both halves only remove output.
+No feature flag: it is a security fix and every change only removes output.
 
-- **Phase 1 — gate** (SEC-INSP-01, 02, 03, 07, 08, 09): `CanInspect`, `requestAccess`, notice and
-  `custom.inspect`, Test tab `canInspect`, metric and log field, Viewer e2e, docs and CHANGELOG.
-- **Phase 2 — safe previews** (SEC-INSP-04, 05, 06): header allow-list, `previewBody` with fuzz target,
-  error snippets through it, `entire_preview_masked_total`.
-- **Phase 3 — RBAC** (with RFC 0004 phase 1): `CanUseDrafts` on `drafts:run` makes `CanInspect` follow;
-  `permissions.ts` `canInspect` reads the same action; the RFC 0004 action description updated.
+- **Phase 0 — gate G1:** with evidence (request captures on the minimum and latest supported Grafana,
+  Enterprise query caching on), state whether Grafana's query cache key includes the user or role. If it
+  does, `inspectRun` may be dropped by an amendment; if it doesn't, it stays. Security sign-off recorded
+  in this RFC.
+- **Phase 1 — gate** (SEC-INSP-01, 02, 03, 07, 08, 09, 11): `CanInspect`, lazy `requestAccess`, notice
+  and `custom.inspect`, Test tab `canInspect` and `inspectRun`, metric and log field, Viewer e2e, docs,
+  OBS-FR-05/UI-FR-13 text, CHANGELOG.
+- **Phase 2 — safe previews** (SEC-INSP-04, 05, 06, 10, 12): header allow-list and `hidden`,
+  `previewBody` with benchmark and fuzz, error snippets and health messages through it, inferred-column
+  skip, `entire_preview_masked_total`, screenshots.
+- **Phase 3 — RBAC** (with RFC 0004 phase 1): `requestAccess.inspect()` uses RFC 0004's `drafts:run`
+  checker (same cache, slots, fail-to-`withheld`); `canInspect` reads `canRunDrafts`; RFC 0004's action
+  description updated.
 
 Definition of done: every SEC-INSP requirement `Done` with its acceptance test; the Viewer e2e passes on
-the minimum and latest supported Grafana in CI; README and security docs updated; RFC 0013's text names
-`CanInspect`.
+the minimum and latest supported Grafana in CI; G1 has evidence; README, security docs and screenshots
+updated; RFC 0013's text names the inspect check.
 
 ## 14. Dependencies
 
-- None for phases 1–2 (code on `mvp`). Phase 3 needs RFC 0004 (#69) accepted and built.
-- Coordinates with RFC 0013 (#84) on `requestAccess`/`requestOrigin` (whichever ships first defines it).
+- None for phases 0–2 (code on `mvp`). Phase 3 needs RFC 0004 (#69) accepted and built.
+- Coordinates with RFC 0013 (#84) on `requestAccess`/`requestOrigin` and with RFC 0010 (#79) on the
+  preview pipeline and `Link`.
 
 ## 15. Decisions on the open questions
 
-| #   | Question                                                    | Decision (stricter on security)                                                                                    |
-| --- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| D1  | Who may inspect?                                            | Exactly who may run drafts: registry editors, interactively, never alerting or user-less requests.                 |
-| D2  | Refuse or degrade for non-inspectors?                       | Degrade with an info notice; no disclosure either way, and degrading keeps the Test tab and saved queries working. |
-| D3  | Datasource writers?                                         | No.                                                                                                                |
-| D4  | Header values for editors: deny-list or allow-list?         | Allow-list; unknown headers are masked by default.                                                                 |
-| D5  | Mask credential-like keys in error snippets for every user? | Yes; it only removes values.                                                                                       |
-| D6  | Configurable allow-list?                                    | No (alternative 3).                                                                                                |
-| D7  | Record who inspected in the plugin log?                     | No; Grafana's request log already has the user; the plugin logs only the outcome.                                  |
+| #   | Question                                            | Decision (stricter on security)                                                                                    |
+| --- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| D1  | Who may inspect?                                    | Exactly who may run drafts: registry editors, interactively, never alerting or user-less requests.                 |
+| D2  | Refuse or degrade for non-inspectors?               | Degrade with an info notice; no disclosure either way, and degrading keeps the Test tab and saved queries working. |
+| D3  | Datasource writers?                                 | No.                                                                                                                |
+| D4  | Header values for editors: deny-list or allow-list? | Allow-list; unknown headers masked by default; `Link` excluded until RFC 0010's masking exists.                    |
+| D5  | Error snippets for non-inspectors?                  | JSON: conventional error fields only, masked. Non-JSON 2xx: none. Non-JSON errors: today's redacted snippet (R3).  |
+| D6  | Configurable allow-list?                            | No (alternative 3).                                                                                                |
+| D7  | Record who inspected in the plugin log?             | No; Grafana's request log already has the user; the plugin logs only the outcome.                                  |
+| D8  | Mask non-string values under credential-like keys?  | No (alternative 6).                                                                                                |
+| D9  | Authorization error on the inspect check?           | Withhold the details (fail closed) without failing the query.                                                      |
+| D10 | Grafana's query cache?                              | Assume it may not separate users until phase 0 gate G1 shows otherwise; per-run `inspectRun` until then.           |
 
 ## 16. Review log
 
-| #   | Reviewer | Finding | Resolution |
-| --- | -------- | ------- | ---------- |
+| #   | Reviewer                         | Finding                                                                                                                                  | Resolution                                                                                                                                                                                                                  |
+| --- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | security-architect (high)        | Masking skipped for BOM-prefixed, XSSI-prefixed and top-level-string JSON that `decodeJSON` accepts; `Content-Type` decided the path     | Detection strips BOM and XSSI prefixes and ignores `Content-Type`; `"` starts a walk (§6.4, T4)                                                                                                                             |
+| 2   | security-architect (high)        | Frame mapping is not a projection boundary: `inferFields` maps every key, so tokens reach viewers through frames                         | Claims narrowed (§1); `inferFields` skips credential-like string keys with a notice (§6.5, SEC-INSP-12, T12); R4 for the rest                                                                                               |
+| 3   | security-architect (medium)      | Non-inspectors still get 200 raw characters in error and health messages                                                                 | Non-inspectors get conventional error fields of JSON bodies only; no snippet for non-JSON 2xx; health checks use the inspector form only for inspectors (§6.4, T11, D5)                                                     |
+| 4   | security-architect (medium)      | Grafana's own query cache may serve an inspector's frame to a viewer                                                                     | Phase 0 gate G1; per-run `inspectRun` until it passes; docs say to keep caching off (§6.2, T8, SEC-INSP-11, D10)                                                                                                            |
+| 5   | security-architect (medium)      | Re-encoding then redacting can produce a secret spelling `redactValues` doesn't know                                                     | Strings redacted before re-encoding with `EscapeJSONString`, output redacted again (§6.4, T7)                                                                                                                               |
+| 6   | security-architect (medium)      | JSON in strings, signed URLs, form bodies, XML missed; `Link` relied on RFC 0010 masking absent on `mvp`                                 | Recursion into JSON strings, URL query masking, form masking; R3 widened to XML; `Link` dropped (§6.3, §6.4)                                                                                                                |
+| 7   | security-architect (low)         | Key rule: strip all non-alphanumerics, `jwt` contains, more names; unicode-escaped and duplicate keys need vectors                       | Rule rewritten; vectors added (§6.4, §10)                                                                                                                                                                                   |
+| 8   | security-architect (low)         | Walk details missing: depth cap, key/value tracking, NDJSON, `more=true` to `redactThenCut`                                              | Specified (§6.4)                                                                                                                                                                                                            |
+| 9   | security-architect (low)         | SQL driver errors can quote row values; `sql.go:159` reference wrong                                                                     | R5 and the SQL non-goal; reference fixed to `sql.go:160-162`                                                                                                                                                                |
+| 10  | security-architect (low)         | T2 overclaimed "public dashboards and alerting have no Admin user"                                                                       | Reworded: the gate trusts the role Grafana assigns (T2)                                                                                                                                                                     |
+| 11  | system-design-architect (high)   | Phase 3 misread RFC 0004: `CanUseDrafts` is unchanged there and the remote check would run on every published query                      | Lazy, memoised per request, only when a query asks; `FromAlert` first; authz error → `withheld`; phase 3 rewritten against RFC 0004's checker (§6.1, §6.7, G4, T10, D9)                                                     |
+| 12  | system-design-architect (high)   | The walk isn't bounded by the preview (masked subtrees, huge strings)                                                                    | Input-byte cap with bounded doubling to 1 MiB, masked subtrees scanned, reason `limit`, benchmark acceptance (§6.4, T6, §10)                                                                                                |
+| 13  | system-design-architect (high)   | `application/json` HTML error pages would become empty for every user                                                                    | Detection by first byte; non-JSON goes to value redaction as today (§6.4)                                                                                                                                                   |
+| 14  | system-design-architect (high)   | `Token()` loses big numbers; different escaper changes spellings                                                                         | `UseNumber`, `EscapeJSONString`, round-trip fuzz property (§6.4, §10)                                                                                                                                                       |
+| 15  | system-design-architect (medium) | Notice and metric inside RFC 0013's closure would be stored or coalesced                                                                 | Per-caller parts applied after `cached`; coalescing test (§6.2, §6.7)                                                                                                                                                       |
+| 16  | system-design-architect (medium) | `Link` allow-listed while RFC 0010 masks it whole                                                                                        | `Link` dropped; RFC 0010 may add it back with its masking (§6.3, §6.7)                                                                                                                                                      |
+| 17  | system-design-architect (medium) | Key rule hits `max_tokens`, `total_tokens`, `token_type`, `session_count`                                                                | String leaves only; `tokentype` and `sessioncount` excepted; negative vectors; loss stated in §12 (D8)                                                                                                                      |
+| 18  | system-design-architect (medium) | Interfaces: header `hidden` reason, `bodyCut`, `errorSnippet` signature missing                                                          | Added (§6.6)                                                                                                                                                                                                                |
+| 19  | system-design / observability    | Alert requests counted as `withheld`; masked metric lacked site; count unit undefined; use case 4 contradicted §6.2                      | `outcome="alert"`; `site` label and `kind="limit"`; one count per query; alerts get no `custom.inspect` (§5, §6.2, §9)                                                                                                      |
+| 20  | system-design / testing (low)    | Frontend `canInspect` may disagree with the backend; SQL should get no notice; fuzz targets must be listed in `mise.toml`; unique marker | RTL for `canInspect` + `withheld`; SQL ignores the flag; `mise.toml` and SEC-NFR-05 named; unique marker (§6.2, §10). The suggested `tests/readOnly.spec.ts` doesn't exist; the e2e uses a Viewer login added with the test |
+| 21  | system-design (low)              | OBS-FR-05 and UI-FR-13 still promise headers and body; error text change needs a CHANGELOG note                                          | Both requirement texts narrowed in this PR; CHANGELOG note (§10)                                                                                                                                                            |
+| 22  | ux-ui-architect (high)           | "Registry editors" is unknown to viewers; "check the table above" wrong; strings differ between §5 and §8                                | One string naming "users who can edit manifests", used in §5, §6.2, §8 and SEC-INSP-03                                                                                                                                      |
+| 23  | ux-ui-architect (medium)         | Per-cell tooltip not keyboard reachable and wrong; invalid-JSON badge too long; two stacked alerts                                       | Collapse description explains masking; muted lines for `bodyCut` and for withheld details; no second `Alert` (§8)                                                                                                           |
+| 24  | docs-expert                      | No README "Test tab section"; metrics missing from the table; new page unnamed; screenshots                                              | README paragraphs named, metric table, `docs/security/inspect-access.md`, `refresh-screenshots` (§10)                                                                                                                       |
