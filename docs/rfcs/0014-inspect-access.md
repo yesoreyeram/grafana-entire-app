@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                                                                         |
+| Status         | Draft (revision 15)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -39,8 +39,8 @@ mapping against what the API returned: a **registry editor's** job. This RFC:
   `***` by name, for editors too;
 - masks string values under credential-like keys in every body preview (inspect previews, error
   snippets, health-check messages) and in inferred columns, before anything is cut;
-- gives non-inspectors' error messages only the conventional error fields of a JSON error body, not
-  arbitrary body text;
+- gives everyone's `QueryData` and health error messages no upstream text at all: status, a safe media
+  type, size and well-known error identifiers only;
 - counts and logs inspect runs so an operator can see the gate in use.
 
 Expected value: raw upstream answers stop reaching viewers through previews and headers, the
@@ -70,7 +70,8 @@ mapped. The mapping is the author's decision.
 - **Conventional error fields**: the **scalar** (string, number, boolean) values at the top-level JSON
   keys `error`, `error_description`, `message`, `detail`, `title`, `code`, `status`, and at the same keys
   one level under an `error` object or the `errors[0]` object. `error` and `errors[0]` are only traversed;
-  an object or array found at any named key is never copied (revision 6).
+  an object or array found at any named key is never copied (revision 6). Since revision 15 only listed identifiers and a numeric
+  status are ever quoted from them (§6.4).
 
 ## 3. Motivation
 
@@ -146,8 +147,8 @@ Non-goals:
    no notice and no `custom.inspect`: alert frames are unchanged apart from the absent details;
    `entire_inspect_total{outcome="alert"}` increments.
 5. **Anyone hitting a failing API whose JSON error body echoes a session token and a user list.** A
-   panel's error message quotes `{"error":"invalid_grant","message":"…"}` only, for viewers and editors
-   alike; an editor's Test tab (the `POST inspect` route) shows the whole body with `"session":"***"`.
+   panel's error message reads `upstream returned HTTP 400 (application/json, 812 bytes) invalid_grant
+(message hidden)`, for viewers and editors alike; an editor's Test tab (the `POST inspect` route) shows the whole body with `"session":"***"`.
 
 ## 6. Proposal
 
@@ -236,18 +237,25 @@ every other header is listed by name with value `***` and `hidden: "not_allowed"
 `hidden: "credential"`, whatever the list says (a test adds `Set-Cookie` to a copy of the list and
 checks it stays masked).
 
-Allow-list (values still go through `redact`, and each must also pass its header's **format check**,
-revision 13: `Content-Type` and `Content-Language` are rendered by the safe media-type rule below;
-numeric headers (`Content-Length`, `Age`, rate-limit counts, `X-Total-Count`) digits only; dates HTTP-date
-only; `Cache-Control`, `Vary`, `Accept-Ranges` comma-separated tokens with token or quoted-digit values;
-IDs (`X-Request-Id`, `X-Correlation-Id`, `Traceparent`, `ETag`) at most 128 printable characters. A
-value that fails is shown as `***` with `hidden: "not_allowed"`):
+Allow-list (revision 15). Every listed header has a **closed-format check**; values still go through
+`redact`, and a value that fails its check is shown as `***` with `hidden: "not_allowed"`. Headers whose
+values are opaque upstream strings (`ETag`, `X-Request-Id`, `X-Correlation-Id`) are **not** on it, since an
+opaque value can't be told apart from an issued credential:
 
-`Accept-Ranges`, `Age`, `Cache-Control`, `Content-Encoding`, `Content-Language`, `Content-Length`,
-`Content-Range`, `Content-Type`, `Date`, `ETag`, `Expires`, `Last-Modified`, `Retry-After`, `Vary`,
-`RateLimit`, `RateLimit-Limit`, `RateLimit-Policy`, `RateLimit-Remaining`, `RateLimit-Reset`,
-`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, `X-Total-Count`, `X-Request-Id`,
-`X-Correlation-Id`, `Traceparent`.
+| Header                                                                                                                         | Check                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Content-Type`                                                                                                                 | Safe media type (§6.4): a fixed list of media types and charsets                                                                                                                                                                                                                                                     |
+| `Content-Encoding`                                                                                                             | Comma list from `gzip`, `br`, `deflate`, `zstd`, `compress`, `identity`                                                                                                                                                                                                                                              |
+| `Content-Language`                                                                                                             | Comma list of BCP 47 tags, each `^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$`                                                                                                                                                                                                                                            |
+| `Content-Length`, `Age`, `X-Total-Count`, `Retry-After` (seconds form)                                                         | Digits only, at most 15                                                                                                                                                                                                                                                                                              |
+| `Content-Range`                                                                                                                | `^bytes (\d{1,15}-\d{1,15}\|\*)/(\d{1,15}\|\*)$`                                                                                                                                                                                                                                                                     |
+| `Date`, `Expires`, `Last-Modified`, `Retry-After` (date form)                                                                  | IMF-fixdate only                                                                                                                                                                                                                                                                                                     |
+| `Accept-Ranges`                                                                                                                | `bytes` or `none`                                                                                                                                                                                                                                                                                                    |
+| `Cache-Control`                                                                                                                | Comma list of the RFC 9111 directives (`max-age`, `s-maxage`, `no-cache`, `no-store`, `no-transform`, `must-revalidate`, `proxy-revalidate`, `must-understand`, `private`, `public`, `immutable`, `stale-while-revalidate`, `stale-if-error`), values digits only; `private`/`no-cache` field-name arguments dropped |
+| `Vary`                                                                                                                         | `*` or a comma list of at most 16 header names, each on a fixed list of standard request headers                                                                                                                                                                                                                     |
+| `RateLimit`, `RateLimit-Policy`                                                                                                | Structured-field items with only `r`, `t`, `q`, `w` integer parameters; item names dropped                                                                                                                                                                                                                           |
+| `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` | Digits only, at most 15 (`X-RateLimit-Reset` may also be IMF-fixdate)                                                                                                                                                                                                                                                |
+| `Traceparent`                                                                                                                  | `^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$` (W3C Trace Context; a trace ID, not a credential)                                                                                                                                                                                                                       |
 
 - `Link` is **not** on it: its URLs can carry cursors and signed query values, and RFC 0010's
   continuation masking doesn't exist on `mvp`. RFC 0010 may add it back with its masking.
@@ -278,7 +286,10 @@ bounds) (revision 6). So `access_token`, `refreshToken`,
 **What is masked.** String **and number** leaves under a credential-like key, at any depth, including
 leaves inside arrays and objects below it (revision 8: `{"otp":123456}` → `{"otp":"***"}`). Booleans and
 `null` are kept. One narrow exception keeps counters readable: a number whose own key, normalised, ends
-in `tokens` (plural), `count`, `limit`, `length`, `ttl`, `expiresin` or `expiresat` is kept, so
+in `tokens` (plural), `count`, `limit`, `length`, `ttl`, `expiresin` or `expiresat` is kept, **unless an
+ancestor of it is credential-like or it sits under the `value`/`val`/`data` of a credential name/value
+pair** (revision 15: explicit credential ancestry overrides the exception, so
+`{"name":"otp","value":{"count":123456}}` and `{"credential":{"count":123456}}` are masked), so
 `max_tokens: 4096`, `total_tokens` and `expires_in: 3600` stay readable while `token: 123456` and
 `pin_code` under `credential` don't. Key names are kept. `{"token":{"v":"a","n":1}}` →
 `{"token":{"v":"***","n":"***"}}`.
@@ -325,23 +336,31 @@ inspects (§6.2), so there is no per-caller decision to make there, no extra che
 coalesced failures can't carry an editor's fuller error to a viewer. Only the `POST inspect` route, after
 its check, puts the full masked snippet in its error. Health checks always use the reduced form.
 
-**Safe media type** (revision 13). Wherever a content type is shown (reduced errors, the inspect
-header list), it is rendered as `type/subtype` lowercased and checked against
-`^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$`, plus `; charset=<token>` only when
-the charset is a token of at most 32 characters; every other parameter is dropped, so
-`text/plain; access_token=…` renders as `text/plain`. A value that fails the check renders as `unknown`.
+**Safe media type** (revision 15). Wherever a content type is shown (reduced errors, the inspect header
+list), only values from fixed lists are emitted, never upstream text. The essence (lowercased
+`type/subtype`, parameters removed) is matched against a fixed list (`application/json`,
+`application/problem+json`, `application/x-ndjson`, `application/xml`, `application/problem+xml`,
+`text/xml`, `text/html`, `text/plain`, `text/csv`, `application/x-www-form-urlencoded`,
+`application/octet-stream`, `application/pdf`); any other `+json` or `+xml` suffix renders as
+`application/*+json` or `application/*+xml`; anything else as `other`. A charset is appended only when
+it is one of `utf-8`, `us-ascii`, `iso-8859-1`, `utf-16`, `utf-16le`, `utf-16be`, `windows-1252`; every
+other parameter, and any other charset, is dropped. So `text/plain; access_token=…` and
+`text/plain; charset=abc123` both render as `text/plain`.
 
-**Free text in conventional fields** (revision 13). Identifier-like values of `error`, `code` and
-`status` (`^[A-Za-z0-9_.:-]{1,64}$`, or a number) are quoted as they are. The free-text fields
-(`message`, `detail`, `title`, `error_description`) are quoted only if they pass a plain-prose check: no
-`<`, `>`, `=`, `&`, `://` or control characters, and no whitespace-separated word longer than 24
-characters (issued tokens are long unbroken runs). A field that fails is replaced by `(details hidden)`,
-never partially quoted, so `{"message":"<SessionToken>…</SessionToken>"}` or a message embedding a token
-gives nothing. Both checks run after masking and value redaction.
+**No upstream text in reduced errors** (revision 15, replacing revision 13's syntax checks: a short
+token passes any syntax test). The reduced form quotes **no** upstream string. From a JSON error body it
+takes only the `error` or `code` value when it is one of a fixed list of well-known error identifiers
+(the RFC 6749 §5.2 and RFC 6750 §3.1 codes: `invalid_request`, `invalid_client`, `invalid_grant`,
+`unauthorized_client`, `unsupported_grant_type`, `invalid_scope`, `invalid_token`,
+`insufficient_scope`; and `bad_request`, `unauthorized`, `forbidden`, `not_found`, `conflict`,
+`rate_limited`, `too_many_requests`, `timeout`, `unavailable`, `internal_error`, compared
+case-insensitively and emitted in the list's spelling), and a numeric `status` between 100 and 599.
+`message`, `detail`, `title` and `error_description` are never quoted; their presence is stated as
+`(message hidden)`. Editors read them through the `POST inspect` route.
 
-**Reduced form.** For a JSON error body, the error message quotes only
-the conventional error fields (§2), masked and checked as above, in their original order, up to 200 characters; when none
-exist it says `upstream returned HTTP <status> (<n> bytes, details hidden)`. A 2xx body that isn't JSON
+**Reduced form.** For a JSON error body, the error message is
+`upstream returned HTTP <status> (<media type>, <n> bytes)` followed by the listed identifier and status
+when present and `(message hidden)` when a free-text field exists; when none exist it says `upstream returned HTTP <status> (<n> bytes, details hidden)`. A 2xx body that isn't JSON
 gives `upstream returned <content-type> that isn't JSON (details hidden)` with no snippet. A non-JSON
 error body (HTML, XML, plain text) gives `upstream returned HTTP <status> (<content-type>, <n> bytes,
 details hidden)` with **no snippet** (revision 8: an XML `<SessionToken>` or an HTML page with unmapped
@@ -669,7 +688,7 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | D2  | Refuse or degrade for non-inspectors?               | Degrade with an info notice; no disclosure either way, and degrading keeps the Test tab and saved queries working.                |
 | D3  | Datasource writers?                                 | No.                                                                                                                               |
 | D4  | Header values for editors: deny-list or allow-list? | Allow-list; unknown headers masked by default; `Link` excluded until RFC 0010's masking exists.                                   |
-| D5  | Error snippets in `QueryData` and health checks?    | JSON: scalar conventional error fields only, masked. Any non-JSON body: no snippet, status and size only.                         |
+| D5  | Error snippets in `QueryData` and health checks?    | No upstream text: status, safe media type, size, and well-known error identifiers from a fixed list.                              |
 | D6  | Configurable allow-list?                            | No (alternative 3).                                                                                                               |
 | D7  | Record who inspected in the plugin log?             | No; Grafana's request log already has the user; the plugin logs only the outcome.                                                 |
 | D8  | Mask non-string values under credential-like keys?  | Numbers yes, except keys ending in `tokens`, `count`, `limit`, `length`, `ttl`, `expiresin`, `expiresat`; booleans and `null` no. |
@@ -739,3 +758,7 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 57  | Copilot (on af7b27d), [5015168975](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015168975)                       | Preview walk too small for row inference                                                                                                                                                                                                                                                                                                                                                                    | Already fixed in revision 12 (row 52)                                                                                                                                                                                                                                                   |
 | 58  | Copilot (on af7b27d), [5015169048](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015169048)                       | Naming the inspect check in RFC 0013's cache bypass would make `QueryData` call authorization                                                                                                                                                                                                                                                                                                               | `QueryData` clears `inspect` for every caller before cache eligibility, no check; RFC 0013 drops the bypass; definition of done aligned (§6.7, §13) — revision 14                                                                                                                       |
 | 59  | Copilot (on af7b27d), [5015169122](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015169122)                       | The round-trip fuzz property contradicts required masking of malformed structured strings                                                                                                                                                                                                                                                                                                                   | Round-trip only for inputs no rule applies to; required transformations have their own vectors (§10, SEC-INSP-05) — revision 14                                                                                                                                                         |
+| 60  | Copilot (HIGH security, [PR comment on 4046d04](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7946520894) item 1) | Short issued tokens pass the identifier and plain-prose checks                                                                                                                                                                                                                                                                                                                                              | Reduced errors quote no upstream text: only identifiers from a fixed list of well-known error codes and a numeric status; free-text fields stated as `(message hidden)` (§6.4, SEC-INSP-10, D5) — revision 15                                                                           |
+| 61  | Copilot (HIGH security, same comment item 2)                                                                                               | Arbitrary `charset` tokens can carry credentials                                                                                                                                                                                                                                                                                                                                                            | Media types and charsets emitted only from fixed lists, else `other` / dropped (§6.4) — revision 15                                                                                                                                                                                     |
+| 62  | Copilot (HIGH security, same comment item 3)                                                                                               | Counter-suffix exception kept numbers under credential ancestry                                                                                                                                                                                                                                                                                                                                             | Credential ancestry (credential-like ancestor or name/value `value`) overrides the exception (§6.4) — revision 15                                                                                                                                                                       |
+| 63  | Copilot (MEDIUM security, same comment item 4)                                                                                             | `X-Request-Id` and other allow-listed values unconstrained; `Content-Encoding`/`Content-Range` lacked checks                                                                                                                                                                                                                                                                                                | Opaque headers (`ETag`, `X-Request-Id`, `X-Correlation-Id`) removed from the value allow-list; every remaining header has a closed-format check (§6.3 table, SEC-INSP-04) — revision 15                                                                                                 |
