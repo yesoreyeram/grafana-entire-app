@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 22)                                                                                                                                                                                                         |
+| Status         | Draft (revision 23)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -259,7 +259,7 @@ remain (R7 covers an upstream that abuses one):
 | `Accept-Ranges`                                               | `bytes` or `none`                                                                                                                                                                                                                                                                                                                                              |
 | `Cache-Control`                                               | Comma list of the RFC 9111 directives (`max-age`, `s-maxage`, `no-cache`, `no-store`, `no-transform`, `must-revalidate`, `proxy-revalidate`, `must-understand`, `private`, `public`, `immutable`, `stale-while-revalidate`, `stale-if-error`), values digits only, at most 15, at most 6 numeric directives; `private`/`no-cache` field-name arguments dropped |
 | `Vary`                                                        | `*` or a comma list of at most 16 header names, each on a fixed list of standard request headers                                                                                                                                                                                                                                                               |
-| `RateLimit`, `RateLimit-Policy`                               | Structured-field items with only `r`, `t`, `q`, `w` integer parameters; item names dropped                                                                                                                                                                                                                                                                     |
+| `RateLimit`, `RateLimit-Policy`                               | One field line only (a repeated header field fails); at most 2 structured-field items, each with only `r`, `t`, `q`, `w` integer parameters, each at most once and at most 15 digits; item names dropped                                                                                                                                                       |
 | `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`   | Digits only, at most 15                                                                                                                                                                                                                                                                                                                                        |
 
 - `Link` is **not** on it: its URLs can carry cursors and signed query values, and RFC 0010's
@@ -279,14 +279,17 @@ applies).
 **Key rule.** A key is credential-like when, lowercased with every non-alphanumeric character removed,
 it **contains** `token`, `secret`, `password`, `passwd`, `apikey`, `accesskey`, `signingkey`,
 `clientkey`, `privatekey`, `authorization`, `cookie`, `session`, `credential`, `signature`, `jwt`,
-`assertion`, `csrf` or `xsrf`, or **equals** `key`, `sig`, `bearer`, `pwd`, `pass`, `otp`, `auth` or
+`assertion`, `saml`, `csrf` or `xsrf`, or **equals** `key`, `sig`, `bearer`, `pwd`, `pass`, `otp`, `auth` or
 `ticket`; except the exact keys `tokentype` and `sessioncount`. **Name/value pairs:** in an object with a
 `name` or `key` member whose string value is credential-like (or is a credential header name such as
 `Authorization`, `Cookie`, `Proxy-Authorization`), the string **and number** leaves of its `value`, `val` or `data`
 member are masked too (numbers since revision 11, so `{"name":"otp","value":123456}` is masked), whatever the member order (the walk buffers that one object, within the shared
-bounds) (revision 6). So `access_token`, `refreshToken`,
+bounds) (revision 6). The **label** itself (the `name`/`key` value) is shown only if its normalised form
+is on the fixed vocabulary of §6.4's "Key names in previews" or is a fixed credential header name;
+otherwise it is replaced by `"***"`, in previews and inferred data alike (revision 23:
+`{"name":"access_token_<issued>","value":"x"}` → `{"name":"***","value":"***"}`). So `access_token`, `refreshToken`,
 `client-secret`, `X-Api-Key`, `api.key`, `private key` and `sessionId` match; `author`, `passenger`,
-`compass` and `SAMLResponse` don't (R2).
+`compass` don't; `SAMLResponse` matches since revision 23 (R2).
 
 **Key names in previews** (revision 21). In inspect previews (inspectors only) a credential-like key is
 shown by name only when its normalised name is on a fixed vocabulary (`accesstoken`, `refreshtoken`,
@@ -323,6 +326,7 @@ non-space byte, **whatever `Content-Type` says**:
   credential-like names replaced, and every other decoded value run through the same string rules as a
   JSON string (JSON-in-string unwrapping, URL-reference masking, structured-looking or unparsable strings
   masked whole) within the walk's shared bounds, so `data=%7B%22access_token%22…` is masked (revision 17);
+  a credential-like field **name** is shown only from the fixed vocabulary, else as `***` (revision 23);
 - otherwise → value redaction only, as today (HTML, plain text, XML; R3).
 
 **The walk.** `encoding/json` `Decoder` with `UseNumber` (digits above 2^53 kept, HTTP-FR-13), tracking
@@ -337,7 +341,8 @@ double-encoded variants are masked. A string that looks structured (first non-sp
 **or when it fails to parse completely** (a truncated embedded object, revision 8). String values that parse as a URL reference, absolute or relative (`/download?token=…`,
 `?sig=…`, `postgres://u:p@h/db`), lose their userinfo (as `summaryURL` does) and have query and fragment
 parameters whose names match the key rule masked (`X-Amz-Signature`, `sig`, `token`,
-`#access_token=…`) (revision 6). A string that **may be** a URL reference or a parameter list (revision 18: it contains `://`, `?`, `#`
+`#access_token=…`) (revision 6); such a parameter **name** is kept only if it is on the fixed vocabulary,
+else replaced by `***` (revision 23: `?access_token_<issued>=x` → `?***=***`). A string that **may be** a URL reference or a parameter list (revision 18: it contains `://`, `?`, `#`
 or `%`, or contains `=` with `/` or `&`) must sanitise completely, or it is replaced whole by `"***"`:
 the reference must parse with `url.Parse`, and its query **and** fragment must each parse with
 `url.ParseQuery` when they contain `=`. So `https://api.example/%ZZ?access_token=…`,
@@ -420,8 +425,10 @@ publish review shows them.
 
 **Row selection keeps credential ancestry** (revision 10). For an inferred frame, a masking pass masks the
 **whole decoded response** before `frame.rows` selects rows, and rows are selected from that masked
-copy, so `{"session":{"id":"…"}}` with `rows: "$.session"` yields `id: "***"`: the `session` ancestor is
-seen before projection. Frames with explicit `frame.fields` select from the unmasked response as today.
+copy. Since revision 22 a container under a credential-like key is replaced whole, so
+`{"session":{"id":"…"}}` with `rows: "$.session"` selects the string `"***"`: the frame has **no rows**
+and a warning notice "The selected rows are under a field whose name looks like a credential. Map them in
+frame.fields to show them." (revision 23; this is the fail-closed projection). Frames with explicit `frame.fields` select from the unmasked response as today.
 
 **Inferred-data masking is not the preview walk** (revision 12). The masking pass over inferred data
 runs on the already-decoded value tree (`decodeJSON`'s result, bounded by the connection's response
@@ -552,8 +559,12 @@ response fields the manifest didn't map, upstream-issued credentials, infrastruc
 Residual risks (accepted only as stated, not as deferrals of a finding):
 
 - R1. Registry editors see unmapped fields: the feature; they author the mapping.
-- R2. The key rule misses credentials under neutral names (`SAMLResponse`, `code`, `data`). Value
-  redaction still covers Entire's own secrets. Extending the rule is a code change with a test.
+- R2. The key rule misses credentials under neutral names (`code`, `data`, `result`), and in **inferred
+  frames** these reach viewers, not only inspectors. Revision 23 adds `saml` to the "contains" list (so
+  `SAMLResponse` is masked) and treats `code` as credential-like when a sibling key is `state` or
+  `redirect_uri` (the OAuth authorization-response shape). The rest is inherent to a name-based rule;
+  the mitigation is explicit `frame.fields`, which the docs recommend for any API returning credentials.
+  **Owner's decision requested** on accepting this residual for inferred frames (row 85).
 - R3. Non-JSON, non-form bodies (HTML, plain text, XML such as AWS STS `<SessionToken>`) are redacted by
   value only in inspect previews, which only inspectors get; error messages never quote them (revision
   8).
@@ -825,3 +836,9 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 78  | Copilot (LOW, same comment item 3)                                                                                                           | UI copy and e2e still described request IDs and masked other headers                                                                                                                                                                                                                                                                                                                                        | Copy and e2e aligned with `otherHeaders` (§8, §10) — revision 21                                                                                                                                                                                                                              |
 | 79  | Copilot (security, [5015471590](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015471590), on e9903f6)               | Descendant keys under credential ancestry kept (`{"tokens":{"<issued>":{…}}}`)                                                                                                                                                                                                                                                                                                                              | A container under credential ancestry is replaced whole by `"***"`, keys included, in previews and inferred data (§6.4, SEC-INSP-05, SEC-INSP-12) — revision 22                                                                                                                               |
 | 80  | Copilot (security, [5015471690](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015471690), on e9903f6)               | Dropped-key names in the notice                                                                                                                                                                                                                                                                                                                                                                             | Already fixed in revision 21 (row 76): the notice gives a count only                                                                                                                                                                                                                          |
+| 81  | Copilot (HIGH security, [PR comment on 51e598d](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7947229028) item 1)   | Credential-like name/value **labels** kept (`{"name":"access_token_<issued>"}`)                                                                                                                                                                                                                                                                                                                             | Labels shown only from the fixed vocabulary, else `"***"` (§6.4, SEC-INSP-05, SEC-INSP-12) — revision 23                                                                                                                                                                                      |
+| 82  | Copilot (HIGH security, same comment item 2)                                                                                                 | Credential-like URL and form parameter **names** kept                                                                                                                                                                                                                                                                                                                                                       | Names shown only from the fixed vocabulary, else `***`, query, fragment and form alike (§6.4) — revision 23                                                                                                                                                                                   |
+| 83  | Copilot (MEDIUM security, same comment item 3)                                                                                               | `RateLimit`/`RateLimit-Policy` item and parameter counts unbounded, so R7's bound didn't follow                                                                                                                                                                                                                                                                                                             | One field line, at most 2 items, each parameter at most once and ≤ 15 digits (§6.3 table); R7's 8-number bound now holds — revision 23                                                                                                                                                        |
+| 84  | Copilot (MEDIUM security, same comment item 4)                                                                                               | R6 still open                                                                                                                                                                                                                                                                                                                                                                                               | Owner decision pending, unchanged                                                                                                                                                                                                                                                             |
+| 85  | Copilot (HIGH security, same comment item 5)                                                                                                 | R2 leaves neutral-named credentials visible in inferred frames                                                                                                                                                                                                                                                                                                                                              | `saml` added to the rule; `code` credential-like next to `state`/`redirect_uri`; residual restated for inferred frames; **owner decision requested** (§7 R2) — revision 23                                                                                                                    |
+| 86  | Copilot (design, same comment)                                                                                                               | §6.5 still promised `rows: "$.session"` yields an `id` column                                                                                                                                                                                                                                                                                                                                               | Fail-closed projection specified: no rows plus a fixed notice (§6.5) — revision 23                                                                                                                                                                                                            |
