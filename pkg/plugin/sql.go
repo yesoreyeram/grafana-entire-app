@@ -83,11 +83,11 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	m := r.Manifest
 	v.manifest = m
 	if err := checkConnectionFields(m, v); err != nil {
-		return userError(backend.StatusBadRequest, err.Error())
+		return userError(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	stmt, err := compileSQL(m.Driver, qt, v, q.Interval)
 	if err != nil {
-		return userError(backend.StatusBadRequest, err.Error())
+		return userError(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	meta := sqlMeta(origin{manifest: m.Name, revision: r.Revision, draft: draft}, stmt.SQL)
 	db, err := d.sqlDB(m)
@@ -100,7 +100,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	}
 	frame, err = shapeResult(frame, qt)
 	if err != nil {
-		return withMeta(userError(backend.StatusBadRequest, fmt.Sprintf("query %q: %v", qt.ID, err)), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, d.redact(fmt.Sprintf("query %q: %v", qt.ID, err))), q.RefID, meta)
 	}
 	d.frameRedactor().apply(frame)
 	frame.Name = qt.ID

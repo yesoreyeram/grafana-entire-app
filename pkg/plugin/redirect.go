@@ -23,9 +23,10 @@ var credentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie
 // most maxRedirects redirects and only sends credentials to the origin of the
 // first request (AUTH-NFR-02). On a redirect to another scheme, host or port it
 // removes the auth headers and every header whose value contains one of the
-// connection's secrets (API key headers, secret connection fields in custom
-// headers), and refuses the redirect if its URL contains a secret.
-func redirectPolicy(secrets func() []string) func(*http.Request, []*http.Request) error {
+// connection's credentials (API key headers, secret connection fields in custom
+// headers), and refuses the redirect if its URL contains one, including the
+// Basic credential the upstream received (AUTH-NFR-09).
+func redirectPolicy(credentials func() []string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects {
 			return fmt.Errorf("stopped after %d redirects", maxRedirects)
@@ -33,11 +34,11 @@ func redirectPolicy(secrets func() []string) func(*http.Request, []*http.Request
 		if sameOrigin(req.URL, via[0].URL) {
 			return nil
 		}
-		values := nonEmpty(secrets())
-		if containsAny(req.URL.String(), values) {
+		forms := secretForms(credentials())
+		if containsForm(req.URL.String(), forms) {
 			return errSecretInRedirect
 		}
-		dropCredentialHeaders(req.Header, values)
+		dropCredentialHeaders(req.Header, forms)
 		return nil
 	}
 }
@@ -49,37 +50,17 @@ func sameOrigin(a, b *url.URL) bool {
 }
 
 // dropCredentialHeaders removes the auth headers and any header whose value
-// contains a secret.
-func dropCredentialHeaders(h http.Header, secrets []string) {
+// contains one of the secret forms.
+func dropCredentialHeaders(h http.Header, forms []string) {
 	for _, name := range credentialHeaders {
 		h.Del(name)
 	}
 	for name, vals := range h {
 		for _, v := range vals {
-			if containsAny(v, secrets) {
+			if containsForm(v, forms) {
 				h.Del(name)
 				break
 			}
 		}
 	}
-}
-
-// containsAny reports whether s contains any of the values, raw or URL-encoded.
-func containsAny(s string, values []string) bool {
-	for _, v := range values {
-		if strings.Contains(s, v) || strings.Contains(s, url.QueryEscape(v)) || strings.Contains(s, url.PathEscape(v)) {
-			return true
-		}
-	}
-	return false
-}
-
-func nonEmpty(values []string) []string {
-	out := values[:0:0]
-	for _, v := range values {
-		if v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
 }

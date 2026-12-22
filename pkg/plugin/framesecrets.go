@@ -2,11 +2,8 @@ package plugin
 
 import (
 	"encoding/json"
-	"net/url"
-	"strings"
 
 	"github.com/grafana/grafana-plugin-sdk-go/data"
-	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
 // withheldValueNotice tells the user why some values of a frame read ***:
@@ -23,39 +20,59 @@ var maskedJSON = json.RawMessage(`"***"`)
 // withheld whole, since cutting a 1 or 2 byte secret out of it would garble
 // it without making it safe.
 type frameRedactor struct {
-	redactable []string
-	short      []string
+	redactable []string // the forms of the secrets that are cut out
+	short      []string // the forms of the secrets that withhold a value
 }
 
-// frameRedactor collects the connection's secrets and the credential forms
-// the plugin sends.
+// frameRedactor hides the connection's secrets and the credential forms the
+// plugin sends.
 func (d *Datasource) frameRedactor() frameRedactor {
-	var r frameRedactor
-	for _, v := range append(d.secrets(), d.sentCredentials()...) {
-		switch {
-		case v == "":
-		case len(v) < minRedactableLen:
-			r.short = append(r.short, v)
-		default:
-			r.redactable = append(r.redactable, v)
+	return newFrameRedactor(d.credentials())
+}
+
+func newFrameRedactor(secrets []string) frameRedactor {
+	var redactable, short []string
+	for _, v := range secrets {
+		if len(v) < minRedactableLen {
+			short = append(short, v)
+		} else {
+			redactable = append(redactable, v)
 		}
 	}
-	return r
+	return frameRedactor{redactable: secretForms(redactable), short: secretForms(short)}
 }
 
-// apply redacts field names, label keys and values, and every string and
-// JSON value of frame in place. It adds a warning notice when it withheld a
+// apply redacts field names, label keys and values, notices, and every string
+// and JSON value of frame in place. It adds a warning notice when it withheld a
 // value.
 func (r frameRedactor) apply(frame *data.Frame) {
 	if frame == nil || (len(r.redactable) == 0 && len(r.short) == 0) {
 		return
 	}
+	r.notices(frame)
 	withheld := false
 	for _, f := range frame.Fields {
 		withheld = r.field(f) || withheld
 	}
 	if withheld {
 		frame.AppendNotices(data.Notice{Severity: data.NoticeSeverityWarning, Text: withheldValueNotice})
+	}
+}
+
+// notices redacts the frame's notices, which name columns, and columns can be
+// named after an echoed secret (AUTH-NFR-09). A notice that contains a short
+// secret keeps its severity but not its text.
+func (r frameRedactor) notices(frame *data.Frame) {
+	if frame.Meta == nil {
+		return
+	}
+	for i := range frame.Meta.Notices {
+		n := &frame.Meta.Notices[i]
+		text, withheld := r.text(n.Text)
+		if withheld {
+			text = withheldMessage
+		}
+		n.Text = text
 	}
 }
 
@@ -113,10 +130,10 @@ func (r frameRedactor) value(f *data.Field, i int) bool {
 // text returns s with the redactable secrets replaced by ***, or *** alone
 // when s contains a short secret; the bool reports the latter.
 func (r frameRedactor) text(s string) (string, bool) {
-	if containsAnyForm(s, r.short) {
+	if containsForm(s, r.short) {
 		return masked, true
 	}
-	return redactValues(s, r.redactable), false
+	return maskForms(s, r.redactable), false
 }
 
 // json is text for a raw JSON value; a withheld value becomes the JSON
@@ -132,17 +149,4 @@ func (r frameRedactor) json(j json.RawMessage) (json.RawMessage, bool) {
 		return maskedJSON, false
 	}
 	return json.RawMessage(s), false
-}
-
-// containsAnyForm reports whether s contains any of values raw or in an
-// encoding a request carries it in (the forms redactValues replaces).
-func containsAnyForm(s string, values []string) bool {
-	for _, v := range values {
-		for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v), manifest.EscapeJSONString(v)} {
-			if strings.Contains(s, form) {
-				return true
-			}
-		}
-	}
-	return false
 }

@@ -88,7 +88,7 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
 		timeout:       timeout,
-		checkRedirect: redirectPolicy(d.secrets),
+		checkRedirect: redirectPolicy(d.credentials),
 		policy:        d.policy,
 		resolver:      d.resolver,
 		redact:        d.redact,
@@ -264,7 +264,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
-		return withMeta(userError(backend.StatusBadRequest, err.Error()), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, d.redact(err.Error())), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
 	if frame.Meta != nil {
