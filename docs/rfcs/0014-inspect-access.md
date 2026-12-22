@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 19)                                                                                                                                                                                                         |
+| Status         | Draft (revision 20)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -231,13 +231,15 @@ Test tab shows the hidden-details line for everyone: fail closed, not a docs ins
 
 ### 6.3 Header values: allow-list
 
-For inspectors, response headers show a value only when the canonical name is on a fixed allow-list;
-every other header is listed by name with value `***` and `hidden: "not_allowed"`. Credential headers
-(`Set-Cookie`, `Set-Cookie2`, the request's credential names) keep value `***` with
-`hidden: "credential"`, whatever the list says (a test adds `Set-Cookie` to a copy of the list and
-checks it stays masked). **Header names** are classified by their original canonical name, then the
-displayed name is passed through `redact` with short-secret withholding before it is emitted, so a
-connection secret echoed in a name (`X-Token-<secret>`) never appears (revision 18).
+For inspectors, response headers show a value only when the canonical name is on a fixed allow-list.
+**Header names are emitted only from fixed lists** (revision 20; an upstream can put an issued token in a
+name such as `X-Access-Token-<token>`, which no redaction can recognise): a header on the allow-list
+below, or a credential header on the fixed list `Set-Cookie`, `Set-Cookie2`, `Authorization`,
+`Proxy-Authorization`, `WWW-Authenticate`, `Proxy-Authenticate` (value `***`, `hidden: "credential"`,
+whatever the allow-list says; a test adds `Set-Cookie` to a copy of the list and checks it stays
+masked). Every other response header is neither named nor valued: the summary carries only
+`otherHeaders: <count>` ("3 other headers hidden" in the UI). Names that are shown are still passed
+through `redact` with short-secret withholding (revision 18).
 
 Allow-list (revision 15). Every listed header has a **closed-format check**; values still go through
 `redact`, and a value that fails its check is shown as `***` with `hidden: "not_allowed"`. Headers whose
@@ -251,7 +253,6 @@ remain (R7 covers an upstream that abuses one):
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Content-Type`                                                | Safe media type (§6.4): a fixed list of media types and charsets                                                                                                                                                                                                                                                     |
 | `Content-Encoding`                                            | Comma list from `gzip`, `br`, `deflate`, `zstd`, `compress`, `identity`                                                                                                                                                                                                                                              |
-| `Content-Language`                                            | Comma list of BCP 47 tags, each `^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$`                                                                                                                                                                                                                                            |
 | `Content-Length`, `Age`, `Retry-After` (seconds form)         | Digits only, at most 15                                                                                                                                                                                                                                                                                              |
 | `Content-Range`                                               | `^bytes (\d{1,15}-\d{1,15}\|\*)/(\d{1,15}\|\*)$`                                                                                                                                                                                                                                                                     |
 | `Date`, `Expires`, `Last-Modified`, `Retry-After` (date form) | IMF-fixdate only                                                                                                                                                                                                                                                                                                     |
@@ -484,6 +485,7 @@ interface HeaderSummary {
   name: string;
   value: string;
   hidden?: 'credential' | 'not_allowed';
+  // ResponseSummary also gains otherHeaders?: number
 }
 interface ResponseSummary {
   /* … */ bodyCut?: 'invalid_json' | 'limit';
@@ -552,7 +554,10 @@ Residual risks (accepted only as stated, not as deferrals of a finding):
 - R5. SQL driver error text (`sql.go:178-188`) can quote row values; tracked as a separate SQL item.
 - R7. A standards-defined numeric header (`Content-Length`, `Age`, `RateLimit-Remaining`) or date could in
   principle carry an issued number if an upstream abused it; only inspectors see header values, and the
-  value is bounded to digits or a date. Accepted (revision 17).
+  value is bounded to digits, a date, or a token from a fixed list (encodings, cache directives, media
+  types). No allow-listed header admits free alphanumeric text since revision 20 (`Content-Language`
+  removed). The residual is a number of at most 15 digits or a date shown to inspectors only;
+  **owner's decision requested** (Copilot did not accept the revision 17 wording, row 74).
 - R6. **Entries cached before the upgrade.** Builds before this RFC return inspect details through
   `QueryData`, and where an admin turned Grafana query caching on for an Entire connection, an entry an
   editor's Test tab warmed can be replayed to a viewer who posts identical query JSON (with `inspect`,
@@ -612,7 +617,7 @@ margin rule and short-secret withholding (AUTH-NFR-06) all stay and run after th
   not called when no query sets the flag (counting fake); `query` per combination asserts
   presence/absence of `headers`/`body` in marshalled `meta.custom`, the notice and `custom.inspect`,
   none of them for SQL or alerts; header allow-list (every listed name shown, `Link`, `Location`,
-  `Server`, `X-Subject-Token` → `not_allowed`, `Set-Cookie` stays `credential` in a mutated list);
+  `Server`, `X-Subject-Token`, `X-Access-Token-<token>` not named, only counted in `otherHeaders`, `Set-Cookie` stays `credential` in a mutated list);
   `previewBody` vectors: nested keys, strings in arrays under `tokens`, `{"otp":123456}` and `{"token":123456}` masked, a JSON-encoded string wrapping an encoded object, a truncated embedded object (masked whole), XML and HTML error bodies giving no snippet, `max_tokens`/`total_tokens`/`expires_in`/
   `token_type`/`session_count` kept, key separator and case variants (`api.key`, `private key`),
   `{"\u0074oken":…}`, duplicate keys, a secret straddling the 2,048 cut, invalid JSON mid-value, depth 65,
@@ -798,3 +803,6 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 70  | Copilot (security), [5015327991](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015327991)                           | Transport and redirect errors (`Location` with an issued token) bypass the reduced form                                                                                                                                                                                                                                                                                                                     | Reduced errors render transport failures as a fixed class chosen from typed errors, with no URL or Go error text (§6.4, SEC-INSP-10) — revision 18                                                                                                                                            |
 | 71  | Copilot (security), [5015328065](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015328065)                           | Stripping control characters after redaction can rejoin a split secret in the notice                                                                                                                                                                                                                                                                                                                        | Control characters stripped before redaction (§6.5, SEC-INSP-12) — revision 18                                                                                                                                                                                                                |
 | 72  | Codex (P2 security, [5015358600](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015358600))                          | Neutral-named URL query values (`?data=%7B%22access_token%22…`) were kept without walking their decoded JSON                                                                                                                                                                                                                                                                                                | Decoded query and fragment values go through the shared string rules within the recursion bounds; inferred-column vector (§6.4, SEC-INSP-05, SEC-INSP-12) — revision 19                                                                                                                       |
+| 73  | Copilot (HIGH security, [PR comment on 6314684](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7946893201) item 1)   | Neutral URL parameter values carrying encoded JSON with a token                                                                                                                                                                                                                                                                                                                                             | Already fixed in revision 19 (b8fe14d, row 72)                                                                                                                                                                                                                                                |
+| 74  | Copilot (MEDIUM security, same comment item 2)                                                                                               | R7 understated: `Content-Language: en-abc12345` passes and can carry an alphanumeric credential                                                                                                                                                                                                                                                                                                             | `Content-Language` removed from the value allow-list; R7 restated (digits, dates, fixed-list tokens only); owner decision requested (§6.3, §7) — revision 20                                                                                                                                  |
+| 75  | Copilot (MEDIUM security, same comment item 3)                                                                                               | Upstream-issued tokens in header names are displayed                                                                                                                                                                                                                                                                                                                                                        | Header names emitted only from fixed lists; all other headers reduced to a count (`otherHeaders`) (§6.3, §6.6, SEC-INSP-04) — revision 20                                                                                                                                                     |
