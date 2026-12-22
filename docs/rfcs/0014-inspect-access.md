@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 17)                                                                                                                                                                                                         |
+| Status         | Draft (revision 18)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -235,7 +235,9 @@ For inspectors, response headers show a value only when the canonical name is on
 every other header is listed by name with value `***` and `hidden: "not_allowed"`. Credential headers
 (`Set-Cookie`, `Set-Cookie2`, the request's credential names) keep value `***` with
 `hidden: "credential"`, whatever the list says (a test adds `Set-Cookie` to a copy of the list and
-checks it stays masked).
+checks it stays masked). **Header names** are classified by their original canonical name, then the
+displayed name is passed through `redact` with short-secret withholding before it is emitted, so a
+connection secret echoed in a name (`X-Token-<secret>`) never appears (revision 18).
 
 Allow-list (revision 15). Every listed header has a **closed-format check**; values still go through
 `redact`, and a value that fails its check is shown as `***` with `hidden: "not_allowed"`. Headers whose
@@ -323,10 +325,12 @@ double-encoded variants are masked. A string that looks structured (first non-sp
 **or when it fails to parse completely** (a truncated embedded object, revision 8). String values that parse as a URL reference, absolute or relative (`/download?token=…`,
 `?sig=…`, `postgres://u:p@h/db`), lose their userinfo (as `summaryURL` does) and have query and fragment
 parameters whose names match the key rule masked (`X-Amz-Signature`, `sig`, `token`,
-`#access_token=…`) (revision 6). A string that **looks like** a URL reference (contains `://`, or starts
-with `/` or `?` and contains `=`) but does not parse completely (`https://api.example/%ZZ?access_token=…`,
-which Go's `url.Parse` rejects) is replaced whole by `"***"` (revision 16): it can't be sanitised, so it
-isn't quoted. Output is re-encoded
+`#access_token=…`) (revision 6). A string that **may be** a URL reference or a parameter list (revision 18: it contains `://`, `?`, `#`
+or `%`, or contains `=` with `/` or `&`) must sanitise completely, or it is replaced whole by `"***"`:
+the reference must parse with `url.Parse`, and its query **and** fragment must each parse with
+`url.ParseQuery` when they contain `=`. So `https://api.example/%ZZ?access_token=…`,
+`download/%ZZ?access_token=…` and `#access_token=…&bad=%ZZ` are masked whole (revision 16 covered only
+the first form). Output is re-encoded
 with the runtime's JSON string escaper (`manifest.EscapeJSONString`), so `redactValues`' forms match it;
 then `redact` runs over the whole output as well.
 
@@ -342,6 +346,14 @@ up to the last complete token before _p_, then `…`; the raw remainder is never
 inspects (§6.2), so there is no per-caller decision to make there, no extra check (G4), and RFC 0013's
 coalesced failures can't carry an editor's fuller error to a viewer. Only the `POST inspect` route, after
 its check, puts the full masked snippet in its error. Health checks always use the reduced form.
+
+**Transport and redirect errors are value-free** (revision 18). An error from `client.Do` (connection,
+TLS, timeout, redirect policy, a malformed `Location`) can embed a URL the upstream chose, including an
+issued token in a `Location` query. In the reduced form such errors render only as a fixed class:
+`timeout`, `connection refused`, `dns`, `tls`, `redirect refused`, `too many redirects`,
+`host policy`, `response too large` or `transport error`, with no URL, host string or Go error text; the
+class is chosen with `errors.Is`/`errors.As` on typed errors, never by parsing the message. Only the
+`POST inspect` route shows more, and there the error text passes through the same URL and value masking.
 
 **Safe media type** (revision 15). Wherever a content type is shown (reduced errors, the inspect header
 list), only values from fixed lists are emitted, never upstream text. The essence (lowercased
@@ -386,7 +398,8 @@ parses as a URL reference loses userinfo and credential-named query and fragment
 `X-Amz-Signature` are masked (revision 5). The frame gets a warning notice "Column <key> is hidden because its name
 looks like a credential. Map it in frame.fields to show it." (one notice per query, listing at most five
 keys). The key names in that notice are passed through `redact` (connection secrets, with short-secret
-withholding, AUTH-NFR-06), stripped of control characters and cut to 64 characters each, because a key
+withholding, AUTH-NFR-06) **after** control characters are stripped (revision 18: stripping after
+redaction would rejoin `access_token_known-\nsecret` into the secret), then cut to 64 characters each, because a key
 can itself carry a secret (`access_token_<secret>`) and the frame redactor doesn't touch
 `FrameMeta.Notices` (revision 10). Explicitly mapped fields are untouched: the author chose them, and the
 publish review shows them.
@@ -776,3 +789,7 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 65  | Copilot (P2, [5015244208](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015244208), on 4046d04)                     | `Content-Language` was rendered by the media-type rule and would reject `en-US`                                                                                                                                                                                                                                                                                                                             | Already fixed in revision 15 (row 63): `Content-Language` has its own BCP 47 tag-list check in the §6.3 table; vectors `en-US` and `en-US, fr` added to SEC-INSP-04                                                                                                                           |
 | 66  | Copilot (MEDIUM security, [PR comment on 732e97e](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7946696102) item 1) | `X-Total-Count` and a valid `Traceparent` can carry an issued OTP or token                                                                                                                                                                                                                                                                                                                                  | Non-standard `X-Total-Count`, `X-RateLimit-*` and `Traceparent` removed from the value allow-list; only RFC-defined headers remain; R7 records the bounded residual for an upstream abusing a standard numeric header (§6.3, SEC-INSP-04) — revision 17; **owner or reviewer to agree on R7** |
 | 67  | Copilot (MEDIUM security, same comment item 2)                                                                                               | Form values under neutral names (`data=%7B%22access_token%22…`) escaped masking                                                                                                                                                                                                                                                                                                                             | Decoded form values go through the JSON-string rules within the shared bounds, failing closed (§6.4, SEC-INSP-05) — revision 17                                                                                                                                                               |
+| 68  | Copilot (security), [5015327853](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015327853)                           | A connection secret echoed in a header name (`X-Token-<secret>`) is emitted unchanged                                                                                                                                                                                                                                                                                                                       | Names classified by original name, displayed names redacted with short-secret withholding (§6.3, SEC-INSP-04) — revision 18                                                                                                                                                                   |
+| 69  | Copilot (security), [5015327920](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015327920)                           | Path-relative and fragment-only references that fail to parse escaped the fail-closed guard                                                                                                                                                                                                                                                                                                                 | Broader may-be-a-URL test; query and fragment must also parse, else masked whole (§6.4, SEC-INSP-05, SEC-INSP-12) — revision 18                                                                                                                                                               |
+| 70  | Copilot (security), [5015327991](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015327991)                           | Transport and redirect errors (`Location` with an issued token) bypass the reduced form                                                                                                                                                                                                                                                                                                                     | Reduced errors render transport failures as a fixed class chosen from typed errors, with no URL or Go error text (§6.4, SEC-INSP-10) — revision 18                                                                                                                                            |
+| 71  | Copilot (security), [5015328065](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015328065)                           | Stripping control characters after redaction can rejoin a split secret in the notice                                                                                                                                                                                                                                                                                                                        | Control characters stripped before redaction (§6.5, SEC-INSP-12) — revision 18                                                                                                                                                                                                                |
