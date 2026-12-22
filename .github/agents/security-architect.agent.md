@@ -113,3 +113,9 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   keyword (`IN`, `TABLE`, `NEXT VALUE FOR`, field notation, executable comments) that changed meaning.
 - **Verify a dependency's behaviour in its pinned source before accepting or rejecting a finding**
   (`go mod download` and read it; RFC 0012 row 97/98 checked clickhouse-go 2.53 `bind.go`).
+- **Raw upstream answers are an editor's view** (RFC 0014, #95): response headers and body previews go
+  only to users who may run drafts, checked server side and lazily (only when a query asks); every
+  other caller gets the mapped frame and the redacted request. Redaction by value only knows what
+  Entire _sent_: anything quoting an upstream body (previews, error snippets, health messages, inferred
+  columns) must also mask values under credential-like keys structurally, before the cut, and fail
+  closed on malformed input. Header values are allow-listed, never deny-listed.
