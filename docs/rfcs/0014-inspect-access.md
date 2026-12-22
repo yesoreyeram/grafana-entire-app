@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 24)                                                                                                                                                                                                         |
+| Status         | Draft (revision 25)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -241,7 +241,12 @@ masked). Every other response header is neither named nor valued: the summary ca
 `otherHeaders: <count>` ("3 other headers hidden" in the UI). Names that are shown are still passed
 through `redact` with short-secret withholding (revision 18).
 
-Allow-list (revision 15). Every listed header has a **closed-format check**; values still go through
+Allow-list (revision 15). Every **list-valued** header (`Content-Encoding`, `Cache-Control`, `Vary`,
+`RateLimit`, `RateLimit-Policy`) must arrive as one field line with no repeated element, and is emitted
+**canonicalised**: elements sorted in a fixed order and de-duplicated; `Content-Encoding` at most 2
+elements, `Cache-Control` at most 13 (each directive once), `Vary` at most 16. A repeated field line, a
+repeated element or an over-long list makes the value `***` (revision 25: an ordered or repeated list
+such as `gzip, br, gzip` could encode bits). Every listed header has a **closed-format check**; values still go through
 `redact`, and a value that fails its check is shown as `***` with `hidden: "not_allowed"`. Headers whose
 values are opaque upstream strings (`ETag`, `X-Request-Id`, `X-Correlation-Id`) are **not** on it, since an
 opaque value can't be told apart from an issued credential. Revision 16 also removes the non-standard
@@ -296,8 +301,12 @@ shown by name only when its normalised name is on a fixed vocabulary (`accesstok
 `idtoken`, `token`, `apikey`, `clientsecret`, `secret`, `password`, `passwd`, `pwd`, `session`,
 `sessionid`, `sessiontoken`, `cookie`, `authorization`, `credential`, `credentials`, `signature`,
 `sig`, `jwt`, `assertion`, `otp`, `csrftoken`, `xsrftoken`, `privatekey`, `accesskey`, `secretkey`);
-any other credential-like key is shown as `"***"` (its value masked as below). Neutral key names are
-shown as the upstream sent them, after value redaction.
+any other credential-like key is shown as `"***"` (its value masked as below). A vocabulary match is
+emitted in its **canonical spelling** (`access_token`, `refresh_token`, `id_token`, `api_key`,
+`client_secret`, …), never in the upstream's original spelling (revision 25: `access_token_---`
+normalises to `accesstoken` but carries `---`). The same canonical-spelling rule applies to name/value
+labels and to URL query, fragment and form parameter names. Neutral key names are shown as the upstream
+sent them, after value redaction.
 
 **What is masked.** String **and number** leaves under a credential-like key, at any depth, including
 leaves inside arrays and objects below it (revision 8: `{"otp":123456}` → `{"otp":"***"}`). Booleans and
@@ -580,7 +589,8 @@ Residual risks (accepted only as stated, not as deferrals of a finding):
   `RateLimit-Reset` (one number each), `Content-Range` (three), `Cache-Control` (one per directive, at
   most 6 numeric directives), the `RateLimit`/`RateLimit-Policy` `r`/`t`/`q`/`w` parameters (at most 8),
   and three dates: about 23 numbers of at most 15 digits plus 3 dates, shown to inspectors only, never
-  free text. **Owner's decision requested** (Copilot did not accept the earlier wordings, rows 74 and
+  free text. List-valued headers are canonicalised (sorted, de-duplicated, bounded), so they carry only
+  which fixed tokens are present: at most a few bits each (revision 25). **Owner's decision requested** (Copilot did not accept the earlier wordings, rows 74 and
   76).
 - R6. **Entries cached before the upgrade.** Builds before this RFC return inspect details through
   `QueryData`, and where an admin turned Grafana query caching on for an Entire connection, an entry an
@@ -845,3 +855,5 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 87  | Copilot ([5015558887](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015558887), on 51e598d)                         | No aggregate cap across `RateLimit` and `RateLimit-Policy`                                                                                                                                                                                                                                                                                                                                                  | At most 8 parameters across both, else both `***`; over-limit case in SEC-INSP-04 (§6.3) — revision 24                                                                                                                                                                                        |
 | 88  | Copilot ([5015558952](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015558952), on 51e598d)                         | Credential-like name/value labels kept                                                                                                                                                                                                                                                                                                                                                                      | Already fixed in revision 23 (row 81)                                                                                                                                                                                                                                                         |
 | 89  | Copilot ([5015559020](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015559020), on 51e598d)                         | Row selection into a withheld container undefined                                                                                                                                                                                                                                                                                                                                                           | Already fixed in revision 23 (row 86): no rows plus a fixed notice                                                                                                                                                                                                                            |
+| 90  | Copilot (HIGH security, [PR comment on 686fa28](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7947414117) item 1)   | Normalising before the vocabulary check let `access_token_---` emit its original spelling                                                                                                                                                                                                                                                                                                                   | Matches emitted in canonical spelling only, for keys, labels and parameter names (§6.4) — revision 25                                                                                                                                                                                         |
+| 91  | Copilot (MEDIUM security, same comment item 2)                                                                                               | Ordered or repeated list headers (`gzip, br, gzip`) form an unbounded channel outside R7                                                                                                                                                                                                                                                                                                                    | List-valued headers: one field line, no repeats, canonicalised (sorted, de-duplicated) and bounded; R7 updated (§6.3, §7) — revision 25                                                                                                                                                       |
