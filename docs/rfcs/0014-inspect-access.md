@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 11)                                                                                                                                                                                                         |
+| Status         | Draft (revision 12)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -346,10 +346,19 @@ can itself carry a secret (`access_token_<secret>`) and the frame redactor doesn
 `FrameMeta.Notices` (revision 10). Explicitly mapped fields are untouched: the author chose them, and the
 publish review shows them.
 
-**Row selection keeps credential ancestry** (revision 10). For an inferred frame, the walk masks the
+**Row selection keeps credential ancestry** (revision 10). For an inferred frame, a masking pass masks the
 **whole decoded response** before `frame.rows` selects rows, and rows are selected from that masked
 copy, so `{"session":{"id":"…"}}` with `rows: "$.session"` yields `id: "***"`: the `session` ancestor is
 seen before projection. Frames with explicit `frame.fields` select from the unmasked response as today.
+
+**Inferred-data masking is not the preview walk** (revision 12). The masking pass over inferred data
+runs on the already-decoded value tree (`decodeJSON`'s result, bounded by the connection's response
+limit, not the 1 MiB preview window), preserves its structure and applies the same rules (key rule,
+name/value pairs, JSON-in-string, URL references, numbers) without any truncation, so rows beyond the
+preview budget are kept. Its only limit is nesting: JSON-in-string unwrapping and container nesting
+share a depth cap of 64; a subtree or embedded string beyond it is replaced by `"***"` (fail closed)
+with the `entire_preview_masked_total{site="infer",kind="limit"}` count. Work is linear in the decoded
+tree, which the response limit already bounds.
 
 ### 6.6 Interfaces
 
@@ -698,3 +707,4 @@ updated; RFC 0013's text names the inspect check.
 | 49  | Copilot (P2), [5015084297](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015084297)                               | A boolean `inspect()` can't tell denial from unavailability                                                                                                                                                                                                                                                                                                                                                 | `inspect() (bool, error)`: error → `503`, false → `403` (§6.2, §6.6) — revision 10                                                                                                                                                                                                      |
 | 50  | Copilot (P2), [5015084400](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015084400)                               | The route's envelope dropped `DataResponse.Error`                                                                                                                                                                                                                                                                                                                                                           | Envelope carries redacted `error`, `status`, `errorSource`, optional request/response; route answers `200` for every query outcome; TestTab shows the error without falling back (§6.6, §8) — revision 10                                                                               |
 | 51  | Codex (P2, security, [5015093789](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015093789))                       | The name/value rule masked only strings, so `{"name":"otp","value":123456}` kept the number                                                                                                                                                                                                                                                                                                                 | Name/value pairs mask string and number leaves of the sibling `value`; numeric vector (§6.4) — revision 11                                                                                                                                                                              |
+| 52  | Codex (P2, [5015126482](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015126482))                                 | Reusing the bounded preview walk for inferred data would drop rows beyond 1 MiB                                                                                                                                                                                                                                                                                                                             | Separate structure-preserving masking pass on the decoded tree, same rules, no truncation, depth 64 fail-closed; regression for rows beyond the preview budget (§6.5, SEC-INSP-12) — revision 12                                                                                        |
