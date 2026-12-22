@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 28)                                                                                                                                                                                                         |
+| Status         | Draft (revision 29)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -288,7 +288,9 @@ it **contains** `token`, `secret`, `password`, `passwd`, `apikey`, `accesskey`, 
 `ticket`; except the exact keys `tokentype` and `sessioncount`. **Sibling context:** a key `code` is
 credential-like when the same object also has a `state` or `redirect_uri` key (the OAuth authorization
 response shape), so `{"code":"<issued>","state":"s"}` has `code` masked in previews and inferred data
-(revision 27; R2 named it but the rule didn't). **Name/value pairs:** in an object with a
+(revision 27; R2 named it but the rule didn't). The same sibling rule applies to every decoded
+parameter set, URL query, fragment, form body and bare parameter list: `code` is masked when the set
+also has `state` or `redirect_uri`, duplicates included (revision 29: `/callback?code=<issued>&state=s`). **Name/value pairs:** in an object with a
 `name` or `key` member whose string value is credential-like (or is a credential header name such as
 `Authorization`, `Cookie`, `Proxy-Authorization`), the string **and number** leaves of its `value`, `val` or `data`
 member are masked too (numbers since revision 11, so `{"name":"otp","value":123456}` is masked), whatever the member order (the walk buffers that one object, within the shared
@@ -600,9 +602,10 @@ Residual risks (accepted only as stated, not as deferrals of a finding):
   which fixed tokens are present: at most a few bits each (revision 25). **Owner's decision requested** (Copilot did not accept the earlier wordings, rows 74 and
   76).
 - R6. **Entries cached before the upgrade.** Builds before this RFC return inspect details through
-  `QueryData`, and where an admin turned Grafana query caching on for an Entire connection, an entry an
-  editor's Test tab warmed can be replayed to a viewer who posts identical query JSON (with `inspect`,
-  the same rounded time range) until it expires; a cache hit never reaches the plugin, so no plugin
+  `QueryData`, and also **ordinary query results** whose inferred columns, error snippets and frames are
+  not yet masked (revision 29); both kinds of entry are covered by the same mitigation and test. Where an admin turned Grafana query caching on for an Entire
+  connection, such an entry (an editor's Test tab run with `inspect`, or any ordinary query) can be
+  replayed to a viewer who posts identical query JSON for the same rounded time range until it expires; a cache hit never reaches the plugin, so no plugin
   change can stop it. Mitigation (phase 1, SEC-INSP-11): the upgrade notes and the CHANGELOG tell admins
   to clear the query cache of every Entire connection that has caching on (Grafana's per-datasource
   clear-cache action) when upgrading, and the release carrying phases 1 and 2 is cut as a security release so the
@@ -731,7 +734,7 @@ No feature flag: it is a security fix and every change only removes output.
 - **Phase 0 — gate C1:** with evidence (request captures on the minimum and latest supported Grafana,
   Enterprise query and resource caching on), show that `POST` resource calls are never served from a
   Grafana cache, and that clearing a datasource's query cache removes entries warmed by an older build
-  (old-version warm → upgrade → clear → Viewer replay misses, R6). Security sign-off recorded in this
+  (old-version warm → upgrade → clear → Viewer replay misses, R6, for both an inspect query and an ordinary query with an inferred credential column). Security sign-off recorded in this
   RFC. Until then the route answers `503`.
 - **Phases 1 and 2 ship in the same release** (revision 27): the gate alone would leave issued
   credentials reaching viewers through error snippets and inferred columns, so the security release is
@@ -872,3 +875,5 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 94  | Copilot (HIGH security, same comment item 2)                                                                                                 | Phase 1 alone, cut as a security release, would still expose issued credentials via errors and inferred frames                                                                                                                                                                                                                                                                                              | Phases 1 and 2 ship in the same release (§13, R6) — revision 27                                                                                                                                                                                                                               |
 | 95  | Copilot (same comment items 3–4)                                                                                                             | R2, R6, R7 still open                                                                                                                                                                                                                                                                                                                                                                                       | Owner decisions pending, unchanged                                                                                                                                                                                                                                                            |
 | 96  | Copilot ([5015666435](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015666435))                                     | SEC-INSP-04 still expected `X-Token-<secret>` to be shown redacted, contradicting the fixed-name rule                                                                                                                                                                                                                                                                                                       | Acceptance now expects it absent and counted in `otherHeaders` — revision 28                                                                                                                                                                                                                  |
+| 97  | Copilot (HIGH security, [PR comment on 9018d5c](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7947679793) item 1)   | The `code`/`state` sibling rule didn't cover URL, fragment, form or bare parameter sets                                                                                                                                                                                                                                                                                                                     | Rule applies to every decoded parameter set, duplicates included; vectors (§6.4, SEC-INSP-05, SEC-INSP-12) — revision 29                                                                                                                                                                      |
+| 98  | Copilot (HIGH security, same comment item 2)                                                                                                 | R6 described only cached inspect details, not ordinary cached results with unmasked inferred credentials                                                                                                                                                                                                                                                                                                    | R6 and gate C1's test cover both kinds of entry (§7, §13, SEC-INSP-11); owner decision pending — revision 29                                                                                                                                                                                  |
