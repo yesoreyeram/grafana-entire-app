@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 4)                                                                                                                                                                                                          |
+| Status         | Draft (revision 5)                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -308,9 +308,11 @@ form.
 
 When a query has no `frame.fields`, `inferFields` skips every key that matches the key rule, whatever
 its value's type in any row (revision 4: an object, `null` in the first row or a later string row would
-otherwise keep the column), and the values of every remaining inferred column that holds an object or
-array are serialised through §6.4's masking walk before `stringify`, so a nested `access_token` is
-masked. The frame gets a warning notice "Column <key> is hidden because its name
+otherwise keep the column), and every value of the remaining inferred columns goes through §6.4's masking before `stringify`:
+objects and arrays through the walk, and strings through the same string rules (a string that parses as
+a JSON object or array is walked; a string that parses as an absolute URL has credential-named query
+values masked), so a nested `access_token`, a JSON-encoded `{"access_token":…}` and an
+`X-Amz-Signature` are masked (revision 5). The frame gets a warning notice "Column <key> is hidden because its name
 looks like a credential. Map it in frame.fields to show it." (one notice per query, listing at most five
 keys). Explicitly mapped fields are untouched: the author chose them, and the publish review shows them.
 
@@ -485,7 +487,7 @@ margin rule and short-secret withholding (AUTH-NFR-06) all stay and run after th
   BOM with `text/plain` and with `application/json`, `)]}'` prefix, NDJSON, JSON-in-string, double-encoded JSON in an `error` field and in a health message (budget exhausted → `"***"`), signed URL
   value, form body, HTML with `application/json` (value redaction, not empty), numbers above 2^53 kept,
   a secret echoed with `\u` escapes; non-inspector error messages (conventional fields only, the two
-  fixed sentences); `inferFields` dropping a credential-like key whose first-row value is an object or `null`, masking a nested `access_token` in a kept object column, and its notice.
+  fixed sentences); `inferFields` dropping a credential-like key whose first-row value is an object or `null`, masking a nested `access_token` in a kept object column, a JSON-encoded token string and a signed-URL string in kept string columns, and its notice.
 - **Benchmark (acceptance of SEC-INSP-05):** 1 MiB body, 1 MiB masked subtree, depth 64: walk time and
   allocations bounded (recorded in the test, fails above 2× the recorded baseline).
 - **Fuzz:** extend the existing body-preview and error-quote targets in `pkg/plugin` and add
@@ -616,3 +618,4 @@ updated; RFC 0013's text names the inspect check.
 | 26  | Codex (P1, security, [5014762535](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5014762535)) | A Test-tab nonce doesn't stop Grafana's query cache serving an inspector's response to a viewer who posts the same JSON without it; docs are not fail-closed                                                                                                                                                                                                                                                | `QueryData` never returns inspect details; they come only from a `POST inspect` resource route with `no-store`, which answers `503` until gate C1 has evidence that `POST` resource calls aren't cached; `inspectRun` removed (§6.1, §6.2, §6.6, §8, T8, D10) — revision 4 |
 | 27  | Codex (P2, security, [5014762558](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5014762558)) | One-level recursion leaves double-encoded JSON strings unexamined in conventional error fields                                                                                                                                                                                                                                                                                                              | Recursion shares one input and depth budget; a structured-looking string left when it runs out is replaced by `"***"`; double-encoded error and health vectors (§6.4, §10) — revision 4                                                                                    |
 | 28  | Codex (P1, security, [5014762551](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5014762551)) | Inferred credential columns survive when the first-row value is an object or `null`                                                                                                                                                                                                                                                                                                                         | `inferFields` drops every credential-like key whatever the type in any row, and masks nested values of the remaining object columns (§6.5, T12, SEC-INSP-12) — revision 4                                                                                                  |
+| 29  | Codex (P1, security, [5014805977](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5014805977)) | Inferred string values bypassed masking: a JSON-encoded token or a signed URL in a kept column reached viewers                                                                                                                                                                                                                                                                                              | Every inferred value goes through §6.4's masking, strings included (JSON-in-string walked, signed-URL query values masked); vectors added (§6.5, SEC-INSP-12) — revision 5                                                                                                 |
