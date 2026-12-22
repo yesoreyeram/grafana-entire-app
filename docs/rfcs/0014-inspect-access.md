@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 13)                                                                                                                                                                                                         |
+| Status         | Draft (revision 14)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -455,11 +455,13 @@ interface EntireCustomMeta {
 
 ### 6.7 Interaction with other RFCs
 
-- **RFC 0013 (#84):** a non-inspector's `inspect` is cleared before `cached` (its own sanitisation stays
-  as defence in depth); the notice, `custom.inspect` and the metric are applied per caller after `cached`
-  returns. Test: viewer A sends `inspect`, viewer B a plain query, coalesced: B's frame has no notice, a
-  cache hit for A still has it. RFC 0013 should name the inspect check instead of `drafts.allowed`
-  (cross-reference comment on #84).
+- **RFC 0013 (#84):** `QueryData` clears `inspect` for **every** caller before cache eligibility, without
+  any authorization check (§6.1, G4), so `inspect` is never a cache bypass on `QueryData`; the flag is kept
+  only for the per-caller notice, `custom.inspect` and the metric, applied after `cached` returns. The
+  `POST inspect` route bypasses RFC 0013's cache on its own (§6.2). Test: viewer A sends `inspect`, viewer
+  B a plain query, coalesced: B's frame has no notice, a cache hit for A still has it. RFC 0013's §6.4
+  item 2 should drop the `drafts.allowed` bypass for `inspect` accordingly (revision 14; cross-reference
+  comment on #84).
 - **RFC 0010 (#79):** inspected page previews go through `previewBody`; its continuation-aware redaction
   runs in the value-redaction step (after the walk, before the cut). It may add `Link` to the allow-list
   with its masking.
@@ -578,8 +580,11 @@ margin rule and short-secret withholding (AUTH-NFR-06) all stay and run after th
   `FuzzPreviewBody` to `mise.toml`'s `test:fuzz` list (anchor the existing entry as
   `-fuzz='^FuzzPreview$'`, since `-fuzz` refuses a pattern matching two targets, and add
   `-fuzz='^FuzzPreviewBody$'`) and SEC-NFR-05: a planted unique marker under a
-  credential-like key never appears; valid JSON without credential-like keys and not cut parses back to
-  the same value (`UseNumber`).
+  credential-like key never appears; valid JSON to which **no** masking or redaction rule applies
+  (generator excludes credential-like keys and name/value pairs, structured-looking or URL strings, and
+  connection secrets) and that is not cut parses back to the same value (`UseNumber`). Required
+  transformations (masking a malformed structured string such as `{"message":"{"}`, URL masking) are
+  tested by their own vectors (revision 14).
 - **RFC 0013 coalescing test** in §6.7, when both exist.
 - **RTL:** `TestTab` sends `inspect: false` without `canInspect` and renders the hidden-details line;
   with `canInspect` and a `withheld` frame, renders the line too; with `shown`, renders the new
@@ -648,7 +653,7 @@ No feature flag: it is a security fix and every change only removes output.
 
 Definition of done: every SEC-INSP requirement `Done` with its acceptance test; the Viewer e2e passes on
 the minimum and latest supported Grafana in CI; C1 has evidence; README, security docs and screenshots
-updated; RFC 0013's text names the inspect check.
+updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryData`.
 
 ## 14. Dependencies
 
@@ -730,3 +735,7 @@ updated; RFC 0013's text names the inspect check.
 | 53  | Copilot (HIGH security, [PR comment on 3ec9b54](https://github.com/yesoreyeram/grafana-entire-app/pull/95#issuecomment-7946297460) item 1) | A JSON error's scalar `message` can carry XML or a plain-text token to viewers                                                                                                                                                                                                                                                                                                                              | Identifier-only `error`/`code`/`status`; free-text fields only after a plain-prose check (no markup, `=`, `&`, URLs, words over 24 characters), else `(details hidden)` (§6.4, SEC-INSP-10) — revision 13                                                                               |
 | 54  | Copilot (HIGH security, same comment item 2)                                                                                               | `Content-Type` parameters (`text/plain; access_token=…`) reach errors and the inspect header list                                                                                                                                                                                                                                                                                                           | Safe media-type rendering (`type/subtype` and a validated `charset` only, else `unknown`) and per-header format checks for every allow-listed header (§6.3, §6.4, SEC-INSP-04, SEC-INSP-10) — revision 13                                                                               |
 | 55  | Copilot (MEDIUM, same comment item 3)                                                                                                      | Preview limits conflict with inferred-frame projection                                                                                                                                                                                                                                                                                                                                                      | Already fixed in revision 12 (row 52): separate structure-preserving pass, no truncation                                                                                                                                                                                                |
+| 56  | Copilot (security, on af7b27d), [5015168905](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015168905)             | Name/value numeric credentials kept                                                                                                                                                                                                                                                                                                                                                                         | Already fixed in revision 11 (row 51)                                                                                                                                                                                                                                                   |
+| 57  | Copilot (on af7b27d), [5015168975](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015168975)                       | Preview walk too small for row inference                                                                                                                                                                                                                                                                                                                                                                    | Already fixed in revision 12 (row 52)                                                                                                                                                                                                                                                   |
+| 58  | Copilot (on af7b27d), [5015169048](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015169048)                       | Naming the inspect check in RFC 0013's cache bypass would make `QueryData` call authorization                                                                                                                                                                                                                                                                                                               | `QueryData` clears `inspect` for every caller before cache eligibility, no check; RFC 0013 drops the bypass; definition of done aligned (§6.7, §13) — revision 14                                                                                                                       |
+| 59  | Copilot (on af7b27d), [5015169122](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5015169122)                       | The round-trip fuzz property contradicts required masking of malformed structured strings                                                                                                                                                                                                                                                                                                                   | Round-trip only for inputs no rule applies to; required transformations have their own vectors (§10, SEC-INSP-05) — revision 14                                                                                                                                                         |
