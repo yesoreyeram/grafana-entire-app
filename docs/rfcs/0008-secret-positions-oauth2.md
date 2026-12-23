@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 26)                                                                                                                                                                                                         |
+| Status         | Draft (revision 27)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -219,13 +219,15 @@ covers it.
 `addQueryValue`'s multi-value fast path reads `v.params[m[1]]` before `config.` is resolved
 (`pkg/plugin/runtime.go:232-245`). For `?tenant=${config.tenant}` a Viewer sending
 `params: {"config.tenant": ["other-tenant"]}` therefore picks the tenant, whatever the connection says.
-This RFC requires, before any placement or binding check is meaningful: undeclared param keys are
-refused (`unknown_param`, user error 400), so `config.*` and `__*` can never be param keys; and every
-renderer (`lookup`, `value`, `addQueryValue`) resolves `config.*` and the `__from`/`__to` names from
-the connection and time range only, never from `params`. Regression: the request above fails with
-`unknown_param` and, for an `oauth2` connection, the mock API receives nothing. The gap exists today for
-every connection, so it is to be tracked as its own issue and fixed ahead of this RFC (phase 1 at the
-latest).
+This RFC requires, before any placement or binding check is meaningful, the contract SEC-FR-11 already
+ships on `mvp` (#81, `pkg/plugin/params.go`): param keys **reserved** for connection fields (`config.`)
+and built-ins (`__`) are refused (user error 400, "param … is reserved"), and **other undeclared keys
+are ignored**, never rendered, so saved panels keep working after a manifest drops a parameter; and
+every renderer (`lookup`, `value`, `addQueryValue`) resolves `config.*` and the `__from`/`__to` names
+from the connection and time range only, never from `params`. Regression: the request above is refused
+as reserved and, for an `oauth2` connection, the mock API receives nothing; a request with an unrelated
+undeclared key (`params: {"stale": ["x"]}`) runs and the key appears nowhere in the upstream request
+(revision 27).
 
 **Redirects** (AUTH-SEC-08). Placement is also enforced on what a redirect would send, because
 today's guard (`redirectPolicy`, `pkg/plugin/redirect.go:28-42`) returns early for same-origin
@@ -654,8 +656,14 @@ so the IdP sees up to N replicas × the per-replica rates below.
   token embedded in a longer number (`123456` in `91234567`) or written another way (`1e21` for the
   token `1000000000000000000000`). For `oauth2` connections the body is therefore decoded with
   `UseNumber`, keeping each number's **literal text** until token matching is done, and a JSON number
-  node is redacted when its literal contains a digit-only secret or token, **or** its exact decimal
-  value (`math/big`, so exponents and fractions compare exactly) equals one. This runs on the decoded
+  node is redacted when a digit-only secret or token equals or is **contained in** any of three
+  spellings: its literal; the plain decimal expansion of its exact value (`math/big`, no exponent, so
+  `1e16` is checked as `10000000000000000` and contains the token `1000000000000000`); and the plain
+  decimal expansion of the `float64` it will become (`strconv.FormatFloat(f, 'f', -1, 64)`), so a
+  literal that rounds into a token-bearing value (`9999999999999999` → `10000000000000000`) is caught
+  too. The expansion is bounded: a literal whose exponent puts its expansion beyond 1 100 digits (past
+  `float64` range, which overflows or underflows anyway) is withheld whenever the connection has a
+  digit-only secret or token, never expanded (revision 27). This runs on the decoded
   tree **before** frames, error snippets and inspector previews are produced, nested values included:
   in frames the value is nulled with a frame notice; in snippets and previews the node is re-encoded
   as `"***"`. Conversion to `float64` happens only afterwards. Ahead of AUTH-NFR-08 for other secrets.
@@ -735,7 +743,7 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
 | T24 | An API redirect inside `apiBase` changes a tenant query value (`?tenant=a` → `?tenant=b`).                                                   | A hop whose query differs from the first request's, repeated values compared in order, is refused (`redirect_query_changed`); a hop that changes the method or drops the body is refused (`redirect_method_changed`).                               | AUTH-SEC-07             |
 | T25 | A registry editor runs a draft that reroutes requests under the bound base, bypassing publish review.                                        | Draft runs on `oauth2` connections refused when Compare reports a breaking or security-relevant change (`draft_unreviewed_change`).                                                                                                                 | AUTH-FR-13              |
 | T26 | Save & test calls a distinct, side-effecting endpoint a query user couldn't call.                                                            | `oauth2` manifests can't declare a `health` request; Save & test runs a named query (`healthQuery`) through the query path.                                                                                                                         | AUTH-FR-15              |
-| T27 | A query user overrides a connection field by sending a `config.*` param.                                                                     | Undeclared param keys refused (`unknown_param`); `config.*` resolved only from the connection.                                                                                                                                                      | AUTH-FR-11              |
+| T27 | A query user overrides a connection field by sending a `config.*` param.                                                                     | Reserved `config.*`/`__*` param keys refused (SEC-FR-11, done on `mvp`); other undeclared keys ignored, never rendered; `config.*` resolved only from the connection.                                                                               | AUTH-FR-11              |
 
 **Residual risks.**
 
@@ -1075,3 +1083,7 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 127 | Codex (security, [4997702219](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997702219), P2) and Copilot (security, [4997736200](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997736200)) | Comparing redirect queries as a multiset lets `?tenant=a&tenant=b` → `?tenant=b&tenant=a` change first- or last-value routing                                                                                                                | Values of each name compared in order; reversed-duplicate redirect case in AUTH-SEC-07 (§6.4, T24) — revision 26                                                                                                                                      |
 | 128 | Copilot (security, [4997736164](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997736164))                                                                                                                          | A same-URL 301/302/303 turns a token-bearing `POST` into a body-less `GET`, losing a body-routed tenant selector                                                                                                                             | `oauth2` hops must keep method and body (only 307/308 for body-bearing requests), else `redirect_method_changed`; 301/302/303 regressions in AUTH-SEC-07 (§6.4, T24, §6.7 refusal set) — revision 26                                                  |
 | 129 | Copilot ([4998522937](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4998522937))                                                                                                                                    | AUTH-FR-13 still said `configDigest` binds the typed effective value, contradicting §6.3 revision 25                                                                                                                                         | AUTH-FR-13 now names the stored representation and the `"1"`/`" 1 "`, `"1000"`/`"1e3"` vectors — revision 26                                                                                                                                          |
+| 130 | Copilot (security, PR comment on 3a056fe, HIGH)                                                                                                                                                                                             | A digit-only token inside the expanded decimal of `1e16`, or of the `float64` a literal rounds to, matched neither the literal nor exact-value equality                                                                                      | Containment checked in the literal, the exact plain expansion and the `float64` plain expansion; expansions past 1 100 digits withheld; `1e16`/`9999999999999999` regressions (§6.5, AUTH-SEC-03) — revision 27                                       |
+| 131 | Copilot (security, [5014574424](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r5014574424))                                                                                                                          | §6.1 prerequisite refused every undeclared key, contradicting SEC-FR-11 (#81)                                                                                                                                                                | Aligned with SEC-FR-11: reserved `config.*`/`__*` keys refused, other undeclared keys ignored and never rendered; stale-key regression; T27 (§6.1) — revision 27                                                                                      |
+| 132 | Copilot (security, [5014574331](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r5014574331))                                                                                                                          | AUTH-FR-11 acceptance said undeclared keys fail with `unknown_param`                                                                                                                                                                         | AUTH-FR-11 now states the SEC-FR-11 contract and tests both the reserved refusal and the ignored stale key — revision 27                                                                                                                              |
+| 133 | Copilot (security, [4997736115](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997736115))                                                                                                                          | `"1"` and `"1.0"` digest alike as typed values while the URL text differs                                                                                                                                                                    | Already fixed by revision 25 (row 125): `configDigest` hashes the stored representation; answered in the thread                                                                                                                                       |
