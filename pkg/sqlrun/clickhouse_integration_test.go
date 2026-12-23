@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -31,10 +30,7 @@ func clickhouseTestEndpoint(t *testing.T) *sqlconn.Endpoint {
 	if host == "" {
 		t.Skip("ENTIRE_TEST_CLICKHOUSE_HOST is not set")
 	}
-	port, err := strconv.Atoi(os.Getenv("ENTIRE_TEST_CLICKHOUSE_PORT"))
-	if err != nil {
-		port = 9000
-	}
+	port := testPort("ENTIRE_TEST_CLICKHOUSE_PORT", 9000)
 	return &sqlconn.Endpoint{
 		Driver:   manifest.DriverClickHouse,
 		Host:     host,

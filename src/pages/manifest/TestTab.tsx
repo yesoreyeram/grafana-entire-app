@@ -12,6 +12,8 @@ interface Props {
   connections: Connection[];
   draft?: Manifest;
   hasSavedDraft: boolean;
+  /** Whether the user may run unpublished drafts; the backend refuses other users (SEC-FR-09). */
+  canTestDrafts: boolean;
   dirty: boolean;
   /** Absent when the user can't edit manifests. */
   onSaveDraft?: () => void;
@@ -39,12 +41,21 @@ interface RunResult {
 }
 
 /** Runs a query through a real connection, against the published manifest or the saved draft. */
-export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft, onNewConnection }: Props) {
+export function TestTab({
+  connections,
+  draft,
+  hasSavedDraft,
+  canTestDrafts,
+  dirty,
+  onSaveDraft,
+  onNewConnection,
+}: Props) {
   const s = usePageStyles();
+  const draftRunnable = canTestDrafts && hasSavedDraft;
   const [uid, setUid] = useState<string | undefined>(connections[0]?.uid);
-  const [target, setTarget] = useState<'draft' | 'published'>(hasSavedDraft ? 'draft' : 'published');
+  const [target, setTarget] = useState<'draft' | 'published'>(draftRunnable ? 'draft' : 'published');
   const [queryId, setQueryId] = useState<string>();
-  const [params, setParams] = useState<Record<string, string>>({});
+  const [params, setParams] = useState<ReadonlyMap<string, string>>(new Map());
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RunResult>();
   // The run in flight. Unsubscribing aborts its HTTP request, and Grafana then
@@ -82,13 +93,12 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
     setRunning(true);
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
-    const values: Record<string, string | string[]> = {};
-    for (const p of query.params ?? []) {
-      const v = params[p.key];
-      if (v) {
-        values[p.key] = p.type === 'multiselect' ? v.split(',').map((x) => x.trim()) : v;
-      }
-    }
+    const values = Object.fromEntries(
+      (query.params ?? []).flatMap((p) => {
+        const v = params.get(p.key);
+        return v ? [[p.key, p.type === 'multiselect' ? v.split(',').map((x) => x.trim()) : v]] : [];
+      })
+    );
     inFlight.current = getBackendSrv()
       .fetch<{ results: Record<string, QueryResult> }>({
         url: '/api/ds/query',
@@ -103,7 +113,7 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
               datasource: { uid, type: DATASOURCE_TYPE },
               queryId: query.id,
               params: values,
-              draft: target === 'draft',
+              draft: draftRunnable && target === 'draft',
               // Ask for the response headers and body start, which dashboards don't get (OBS-FR-05).
               inspect: true,
             },
@@ -157,10 +167,14 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
             <RadioButtonGroup
               options={[
                 { label: 'Published', value: 'published' },
-                { label: 'Saved draft', value: 'draft', description: hasSavedDraft ? undefined : 'Save a draft first' },
+                {
+                  label: 'Saved draft',
+                  value: 'draft',
+                  description: draftUnavailableReason(canTestDrafts, hasSavedDraft),
+                },
               ]}
               value={target}
-              disabledOptions={hasSavedDraft ? [] : ['draft']}
+              disabledOptions={draftRunnable ? [] : ['draft']}
               onChange={(v) => setTarget(v as 'draft' | 'published')}
             />
           </Field>
@@ -172,7 +186,7 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
               value={query?.id ?? null}
               onChange={(o) => {
                 setQueryId(o.value);
-                setParams({});
+                setParams(new Map());
               }}
             />
           </Field>
@@ -186,8 +200,8 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
               <Input
                 width={20}
                 placeholder={p.placeholder ?? (p.options ?? []).join(', ')}
-                value={params[p.key] ?? ''}
-                onChange={(e) => setParams({ ...params, [p.key]: e.currentTarget.value })}
+                value={params.get(p.key) ?? ''}
+                onChange={(e) => setParams(new Map(params).set(p.key, e.currentTarget.value))}
               />
             </Field>
           ))}
@@ -257,4 +271,12 @@ export function TestTab({ connections, draft, hasSavedDraft, dirty, onSaveDraft,
       )}
     </Stack>
   );
+}
+
+/** Why the saved draft can't be tested, or undefined when it can. */
+function draftUnavailableReason(canTestDrafts: boolean, hasSavedDraft: boolean): string | undefined {
+  if (!canTestDrafts) {
+    return 'Only users who can edit manifests can test drafts';
+  }
+  return hasSavedDraft ? undefined : 'Save a draft first';
 }

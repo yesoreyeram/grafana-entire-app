@@ -48,3 +48,30 @@ test('select params offer only the declared options and send the chosen value', 
   const sent = (await queryRequest).postDataJSON();
   expect(sent.queries[0].params.completed).toBe('true');
 });
+
+// Values are checked on the server whoever sends the query (MAN-FR-19): an API call can't send a
+// select value the manifest doesn't offer, while a value that came from a dashboard variable can.
+test('the backend refuses param values that do not fit their type', async ({ page }) => {
+  const runTodos = (params: Record<string, string>, extra: Record<string, unknown> = {}) =>
+    page.request.post('/api/ds/query', {
+      data: {
+        from: 'now-1h',
+        to: 'now',
+        queries: [{ refId: 'A', datasource: { uid: 'jsonplaceholder' }, queryId: 'todos', params, ...extra }],
+      },
+    });
+
+  const refused = (await (await runTodos({ completed: 'maybe' })).json()).results.A;
+  expect(refused.status).toBe(400);
+  expect(refused.error).toContain('param "Completed" must be one of the options, not "maybe"');
+
+  const fromVariable = (await (await runTodos({ completed: 'maybe' }, { variableParams: ['completed'] })).json())
+    .results.A;
+  // The value passes the options check and reaches the API, which answers for itself.
+  expect(fromVariable.error).toContain('returned 400');
+  expect(fromVariable.error).not.toContain('must be one of the options');
+
+  const valid = (await (await runTodos({ completed: 'true' })).json()).results.A;
+  expect(valid.error).toBeUndefined();
+  expect(valid.frames[0].data.values.length).toBeGreaterThan(0);
+});

@@ -1,19 +1,11 @@
 // The manifest JSON Schema (MAN-FR-10): one schema for the editor's autocomplete and inline errors and for
 // both validators. pkg/manifest/schema.go embeds a copy and formats its errors the same way (MAN-NFR-02).
-import Ajv, { ErrorObject, ValidateFunction } from 'ajv';
+import type { ErrorObject } from 'ajv';
 import schema from '../schemas/manifest.schema.json';
+import { validate } from './generated/validateManifest';
 
 export const MANIFEST_SCHEMA = schema;
 export const MANIFEST_SCHEMA_ID = schema.$id;
-
-let compiled: ValidateFunction | undefined;
-
-function validator(): ValidateFunction {
-  if (!compiled) {
-    compiled = new Ajv({ allErrors: true, allowUnionTypes: true, strict: true }).compile(schema);
-  }
-  return compiled;
-}
 
 /** A JSON pointer to the value an error is about; "/" is the manifest itself. */
 const at = (error: ErrorObject) => error.instancePath || '/';
@@ -55,7 +47,6 @@ export interface SchemaReport {
 const sortedUnique = (messages: string[]) => Array.from(new Set(messages)).sort();
 
 export function checkSchema(value: unknown): SchemaReport {
-  const validate = validator();
   if (validate(value)) {
     return { shape: [], other: [] };
   }

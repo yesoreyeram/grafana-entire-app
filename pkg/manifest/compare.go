@@ -91,10 +91,18 @@ func (s *ChangeSummary) compareQuery(pq, nq QueryType) {
 		case typeOrString(np.Type) != typeOrString(p.Type):
 			s.breaking("Query %q: param %q changed from %s to %s", id, p.Key, typeOrString(p.Type), typeOrString(np.Type))
 		}
+		if ok && np.mustBeSet() && !p.mustBeSet() {
+			s.breaking("Query %q: param %q must now be set: saved queries without a value will fail", id, p.Key)
+		}
 	}
 	prevParams := lastByKey(pq.Params, inputKey)
 	for _, p := range nq.Params {
-		if _, ok := prevParams[p.Key]; !ok {
+		if _, ok := prevParams[p.Key]; ok {
+			continue
+		}
+		if p.mustBeSet() {
+			s.breaking("Query %q: required param %q added: saved queries don't set it and will fail", id, p.Key)
+		} else {
 			s.change("Query %q: param %q added", id, p.Key)
 		}
 	}
@@ -106,6 +114,8 @@ func (s *ChangeSummary) compareQuery(pq, nq QueryType) {
 			s.breaking("Query %q: column %q removed", id, f.Name)
 		case typeOrString(nf.Type) != typeOrString(f.Type):
 			s.breaking("Query %q: column %q changed from %s to %s", id, f.Name, typeOrString(f.Type), typeOrString(nf.Type))
+		case nf.Unit != f.Unit:
+			s.change("Query %q: column %q unit changed from %s to %s", id, f.Name, unitOrDetected(f.Unit), unitOrDetected(nf.Unit))
 		}
 	}
 	if !reflect.DeepEqual(pq.Request, nq.Request) {
@@ -124,10 +134,15 @@ func (s *ChangeSummary) compareConnectionFields(prev, next []Input) {
 	for _, f := range next {
 		pf, ok := prevByKey[f.Key]
 		switch {
+		case !ok && f.mustBeSet():
+			s.breaking("Required connection field %q added: connections fail until it is set", f.Key)
 		case !ok:
 			s.change("Connection field %q added", f.Key)
 		case typeOrString(pf.Type) != typeOrString(f.Type):
 			s.breaking("Connection field %q changed from %s to %s: existing values may not fit", f.Key, typeOrString(pf.Type), typeOrString(f.Type))
+		}
+		if ok && f.mustBeSet() && !pf.mustBeSet() {
+			s.breaking("Connection field %q must now be set: connections without a value will fail", f.Key)
 		}
 	}
 	nextByKey := lastByKey(next, inputKey)
@@ -180,12 +195,30 @@ func urlValue(m *Manifest) string {
 
 func inputKey(i Input) string { return i.Key }
 
+// mustBeSet reports whether every saved query or connection must set the
+// input itself: it is required and has no default (REG-FR-18).
+func (i Input) mustBeSet() bool {
+	if !i.Required || i.Default == nil || i.Default == "" {
+		return i.Required
+	}
+	list, ok := i.Default.([]any)
+	return ok && len(list) == 0
+}
+
 // typeOrString is an input's or a column's type; string when it declares none.
 func typeOrString(t string) string {
 	if t == "" {
 		return "string"
 	}
 	return t
+}
+
+// unitOrDetected names a time field's epoch unit; "detected" when it has none (HTTP-FR-11).
+func unitOrDetected(u string) string {
+	if u == "" {
+		return "detected"
+	}
+	return u
 }
 
 func orNone(s string) string {

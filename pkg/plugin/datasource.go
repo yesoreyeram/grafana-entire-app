@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -39,28 +37,20 @@ var Registry ManifestSource = newGrafanaRegistry()
 // admins and editors can't change it. Read once per plugin process.
 var HostPolicy = netguard.Load(os.Getenv)
 
-// NewDatasource creates one connection: its own settings plus the name of a
-// manifest in the app's registry. The manifest itself is not stored here; the
-// published definition is resolved from the registry when needed.
-//
-// Invalid settings don't fail instance creation: the error is kept and
-// reported by Save & test and by every query, where users can see it.
-func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, metrics: Metrics, uid: s.UID, tracker: connections}
-	ds.err = ds.configure(ctx, s)
-	ds.tracker.add(ds)
-	ds.logConfigured(ctx)
-	return ds, nil
-}
+// errNoHostPolicy fails a connection created without a host policy, so a
+// wiring mistake refuses every request instead of allowing every host.
+var errNoHostPolicy = errors.New("no host policy is configured for this connection")
 
 // Datasource is one connection.
 type Datasource struct {
 	uid           string
 	logger        runtimeLogger
-	metrics       queryObserver    // nil means no metrics
-	now           func() time.Time // the clock queries are timed with; nil means time.Now
+	metrics       connectionObserver // nil means no metrics
+	now           func() time.Time   // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
+	policy        *netguard.Policy  // the hosts requests and database dials may reach (SEC-FR-01)
+	resolver      netguard.Resolver // resolves hosts before the policy checks their addresses
 	client        *http.Client
 	responseLimit int64
 	sqlOptions    sqlrun.Options
@@ -68,6 +58,8 @@ type Datasource struct {
 	err           error
 	tracker       *connectionSet // live connections of the process, for Shutdown
 	disposeOnce   sync.Once
+	// ignoredSecrets holds the secret fields already logged as ignored (AUTH-FR-03).
+	ignoredSecrets sync.Map
 }
 
 // configure loads the settings and builds the connection's HTTP client with
@@ -85,18 +77,22 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 	if d.responseLimit, err = settings.ResponseLimit(); err != nil {
 		return err
 	}
-	if err := HostPolicy.Err(); err != nil {
+	if d.policy == nil {
+		return errNoHostPolicy
+	}
+	if err := d.policy.Err(); err != nil {
 		return err
 	}
-	if d.sqlOptions, err = sqlOptions(settings, timeout, HostPolicy); err != nil {
+	if d.sqlOptions, err = d.sqlOptionsFor(settings, timeout); err != nil {
 		return err
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
 		timeout:       timeout,
-		checkRedirect: redirectPolicy(d.secrets),
-		policy:        HostPolicy,
-		resolver:      net.DefaultResolver,
+		checkRedirect: redirectPolicy(d.credentials),
+		policy:        d.policy,
+		resolver:      d.resolver,
 		redact:        d.redact,
+		report:        d.reportingTransport,
 	})
 	if err != nil {
 		return err
@@ -165,20 +161,27 @@ func (d *Datasource) Dispose() {
 type queryModel struct {
 	QueryID string         `json:"queryId"`
 	Params  map[string]any `json:"params"`
-	// Draft runs the manifest's unpublished draft (used by the manifest editor's Test tab).
+	// Draft runs the manifest's unpublished draft (used by the manifest editor's
+	// Test tab). Only registry editors may set it (SEC-FR-09).
 	Draft bool `json:"draft"`
 	// Inspect asks for the upstream's response headers and the start of its
 	// body (the Test tab's response details, OBS-FR-05). Every query a user
 	// can run may set it; it only keeps other frames small.
 	Inspect bool `json:"inspect"`
+	// VariableParams lists the params whose value came from a dashboard
+	// variable (set by the frontend when it resolves them). They skip only the
+	// options check (MAN-FR-19): a variable can hold any value, so options are
+	// never an allow-list.
+	VariableParams []string `json:"variableParams"`
 }
 
 // QueryData runs every query. Panels, alert rules and recorded queries all
 // arrive here, so they all go through the same backend path.
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	response := backend.NewQueryDataResponse()
+	drafts := queryDraftAccess(req)
 	for _, q := range req.Queries {
-		response.Responses[q.RefID] = d.safeQuery(ctx, q)
+		response.Responses[q.RefID] = d.safeQuery(ctx, q, drafts)
 	}
 	return response, nil
 }
@@ -186,7 +189,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 // safeQuery runs one query, turns a panic into an error for that query only,
 // so the other queries of the request keep their results (REL-NFR-01), and
 // logs (OBS-FR-01) and counts (OBS-FR-02) the outcome.
-func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res backend.DataResponse) {
+func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery, drafts draftAccess) (res backend.DataResponse) {
 	rec := &queryRecord{refID: q.RefID}
 	started := d.clock()
 	defer func() {
@@ -198,41 +201,43 @@ func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery) (res ba
 		d.logQuery(ctx, rec, res, elapsed)
 		d.observer().observeQuery(rec, res, elapsed)
 	}()
-	return d.runCancellable(ctx, q, rec)
+	return d.runCancellable(ctx, q, rec, drafts)
 }
 
 // query runs one query, noting in rec what the log line reports as it
-// learns it.
-func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord) backend.DataResponse {
+// learns it. A draft runs only if drafts allows it (SEC-FR-09).
+func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord, drafts draftAccess) backend.DataResponse {
 	var qm queryModel
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
 		return userError(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
 	rec.queryID, rec.draft = qm.QueryID, qm.Draft
+	if qm.Draft && !drafts.allowed {
+		return draftRefused()
+	}
 	r, err := d.runnable(ctx, qm.Draft)
 	if err != nil {
 		return classifiedError(err, err.Error())
 	}
 	m := r.Manifest
 	rec.manifest, rec.revision, rec.kind = m.Name, r.Revision, m.Kind
+	d.noteIgnoredSecrets(ctx, m)
 	qt, ok := m.Query(qm.QueryID)
 	if !ok {
 		return userError(backend.StatusBadRequest, fmt.Sprintf("unknown query %q", qm.QueryID))
 	}
 	rec.knownQuery = true
-	params := map[string]any{}
-	for _, p := range qt.Params {
-		if p.Default != nil {
-			params[p.Key] = p.Default
-		}
-	}
-	for k, v := range qm.Params {
-		params[k] = v
+	params, err := queryParams(qt, qm.Params)
+	if err != nil {
+		return userError(backend.StatusBadRequest, err.Error())
 	}
 	if err := checkRequiredParams(qt, params); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
-	v := vars{params: params, settings: d.settings, from: q.TimeRange.From, to: q.TimeRange.To}
+	if err := checkParamValues(qt, params, qm.VariableParams); err != nil {
+		return userError(backend.StatusBadRequest, err.Error())
+	}
+	v := vars{params: params, settings: d.settings, query: qt, from: q.TimeRange.From, to: q.TimeRange.To}
 	if m.Kind == manifest.KindSQL {
 		return d.sqlQuery(ctx, q, r, qt, v, qm.Draft)
 	}
@@ -243,9 +248,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	creds := credentialsOf(m)
 	ex := exchange{request: summarizeRequest(req, creds, d.redact)}
-	started := time.Now()
-	res, err := doJSON(d.client, req, d.responseLimit)
-	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
+	started := d.clock()
+	res, err := doJSON(d.client, req, d.responseLimit, d.redact)
+	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(d.clock().Sub(started))}
 	if qm.Inspect {
 		ex.response.inspect(res, creds, d.redact)
 	}
@@ -259,10 +264,14 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
-		return withMeta(userError(backend.StatusBadRequest, err.Error()), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, d.redact(err.Error())), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
+	if frame.Meta != nil {
+		meta.Notices = append(meta.Notices, frame.Meta.Notices...)
+	}
 	frame.SetMeta(meta)
+	d.frameRedactor().apply(frame)
 	return backend.DataResponse{Frames: data.Frames{frame}}
 }
 
@@ -276,32 +285,6 @@ func withMeta(res backend.DataResponse, refID string, meta *data.FrameMeta) back
 	return res
 }
 
-// secrets lists this connection's credential values: API key, token, password,
-// TLS client key and secret connection fields.
-func (d *Datasource) secrets() []string {
-	if d.settings == nil {
-		return nil
-	}
-	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password, d.settings.TLSClientKey}
-	for _, v := range d.settings.SecretConfig {
-		out = append(out, v)
-	}
-	return out
-}
-
-// redact hides secrets from the query inspector and from error messages, which
-// can echo the request URL or the upstream's response (AUTH-NFR-01).
-func (d *Datasource) redact(s string) string {
-	for _, v := range d.secrets() {
-		if len(v) >= 3 {
-			s = strings.ReplaceAll(s, url.QueryEscape(v), "***")
-			s = strings.ReplaceAll(s, url.PathEscape(v), "***")
-			s = strings.ReplaceAll(s, v, "***")
-		}
-	}
-	return s
-}
-
 // CheckHealth backs "Save & test"; a panic fails the check instead of the
 // call (REL-NFR-01).
 func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequest) (res *backend.CheckHealthResult, err error) {
@@ -311,17 +294,28 @@ func (d *Datasource) CheckHealth(ctx context.Context, _ *backend.CheckHealthRequ
 			res, err = panicHealthResult(), nil
 		}
 	}()
-	return d.checkHealth(ctx)
+	res, err = d.checkHealth(ctx)
+	d.warnShortSecret(res)
+	return res, err
 }
 
-// checkHealth parses the manifest and, if the manifest declares a health
-// request, sends it; sql connections run SELECT 1.
+// checkHealth resolves the published manifest, checks the connection against
+// it and warns about secret fields whose readable values are ignored
+// (AUTH-FR-03).
 func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResult, error) {
 	r, err := d.manifest(ctx, false)
 	if err != nil {
 		return d.unhealthy(err)
 	}
-	m := r.Manifest
+	ignored := d.noteIgnoredSecrets(ctx, r.Manifest)
+	res, err := d.checkManifestHealth(ctx, r.Manifest)
+	warnIgnoredSecrets(res, ignored)
+	return res, err
+}
+
+// checkManifestHealth sends the manifest's health request, if it declares
+// one; sql connections run SELECT 1.
+func (d *Datasource) checkManifestHealth(ctx context.Context, m *manifest.Manifest) (*backend.CheckHealthResult, error) {
 	if m.Kind == manifest.KindSQL {
 		return d.sqlHealth(ctx, m)
 	}
@@ -334,12 +328,12 @@ func (d *Datasource) checkHealth(ctx context.Context) (*backend.CheckHealthResul
 			Message: fmt.Sprintf("Manifest %s loaded with %d queries (no health request declared).", m.Name, len(m.Queries)),
 		}, nil
 	}
-	now := time.Now()
+	now := d.clock()
 	req, err := buildRequest(ctx, m, m.Health, vars{params: map[string]any{}, settings: d.settings, from: now.Add(-time.Hour), to: now})
 	if err != nil {
 		return d.unhealthy(err)
 	}
-	if _, err := doJSON(d.client, req, d.responseLimit); err != nil {
+	if _, err := doJSON(d.client, req, d.responseLimit, d.redact); err != nil {
 		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil
@@ -369,12 +363,18 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 }
 
 // callResource serves GET /manifest: the resolved manifest for the query
-// editor, so the browser reads the same version the backend runs.
+// editor, so the browser reads the same version the backend runs. With
+// ?draft=true it serves the unpublished draft, to registry editors only
+// (SEC-FR-09).
 func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	if req.Path != "manifest" {
 		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound, ErrorSource: backend.ErrorSourceDownstream})
 	}
-	r, err := d.manifest(ctx, req.URL == "manifest?draft=true")
+	draft := wantsDraft(req.URL)
+	if draft && !resourceDraftAccess(req).allowed {
+		return sender.Send(draftRefusedResource())
+	}
+	r, err := d.manifest(ctx, draft)
 	if err != nil {
 		src := sourceOf(err)
 		body, _ := json.Marshal(map[string]string{"message": err.Error()})

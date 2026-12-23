@@ -45,7 +45,7 @@ func (d *Datasource) log(ctx context.Context) runtimeLogger {
 }
 
 // observer returns the connection's metrics, or a no-op when it has none.
-func (d *Datasource) observer() queryObserver {
+func (d *Datasource) observer() connectionObserver {
 	if d.metrics == nil {
 		return nopMetrics{}
 	}
@@ -133,7 +133,8 @@ func statusOf(res backend.DataResponse) int {
 
 // logConfigured records a connection's creation (lifecycle, info) or, when
 // its settings are invalid, a warning; the settings error is redacted because
-// it can quote a setting's value.
+// it can quote a setting's value. A secret too short to redact gets a warning
+// of its own (AUTH-NFR-06), so operators learn why messages lack details.
 func (d *Datasource) logConfigured(ctx context.Context) {
 	logger := d.log(ctx)
 	if d.err != nil {
@@ -141,4 +142,7 @@ func (d *Datasource) logConfigured(ctx context.Context) {
 		return
 	}
 	logger.Info("Connection configured", "datasourceUid", d.uid, "manifest", d.settings.Manifest)
+	if d.hasShortSecret() {
+		logger.Warn("Connection has a secret shorter than 3 characters; error details are withheld", "datasourceUid", d.uid)
+	}
 }

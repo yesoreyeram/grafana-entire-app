@@ -2,7 +2,6 @@ package plugin
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,27 +42,46 @@ const testManifest = `{
   ]
 }`
 
+// newDS is a connection to url over testManifest with the test dependencies.
 func newDS(t *testing.T, url string, jsonData map[string]any, secure map[string]string) *Datasource {
+	t.Helper()
+	return newDSWith(t, testDeps(t), url, jsonData, secure)
+}
+
+// newDSWith is newDS with the dependencies d; its manifest is testManifest.
+func newDSWith(t *testing.T, d deps, url string, jsonData map[string]any, secure map[string]string) *Datasource {
 	t.Helper()
 	if _, ok := jsonData["manifest"]; !ok {
 		jsonData["manifest"] = "demo"
 	}
-	b, _ := json.Marshal(jsonData)
-	inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{URL: url, JSONData: b, DecryptedSecureJSONData: secure})
-	ds := inst.(*Datasource)
 	m, err := manifest.Parse(testManifest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ds.source = staticSource{m}
-	return ds
+	d.source = staticSource{m}
+	return newTestDatasource(t, d, url, jsonData, secure)
 }
 
+// registryEditor is the user the manifest editor's Test tab runs as: the
+// only role that may run drafts (SEC-FR-09).
+var registryEditor = &backend.User{Login: "admin", Role: "Admin"}
+
+// run runs one query as a registry editor.
 func run(t *testing.T, ds *Datasource, queryJSON string) backend.DataResponse {
 	t.Helper()
-	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{Queries: []backend.DataQuery{{
-		RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()},
-	}}})
+	return runAs(t, ds, registryEditor, nil, queryJSON)
+}
+
+// runAs runs one query as user, with the request headers Grafana sets.
+func runAs(t *testing.T, ds *Datasource, user *backend.User, headers map[string]string, queryJSON string) backend.DataResponse {
+	t.Helper()
+	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{
+		PluginContext: backend.PluginContext{User: user},
+		Headers:       headers,
+		Queries: []backend.DataQuery{{
+			RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,10 +207,9 @@ func TestURLModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, _ := json.Marshal(map[string]any{"manifest": "u", "config": c.config})
-			inst, _ := NewDatasource(context.Background(), backend.DataSourceInstanceSettings{URL: c.instance, JSONData: b})
-			ds := inst.(*Datasource)
-			ds.source = staticSource{m}
+			d := testDeps(t)
+			d.source = staticSource{m}
+			ds := newTestDatasource(t, d, c.instance, map[string]any{"manifest": "u", "config": c.config}, nil)
 			res := run(t, ds, `{"queryId":"q"}`)
 			if res.Error != nil {
 				t.Fatalf("query failed: %v", res.Error)

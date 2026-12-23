@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
@@ -17,10 +16,8 @@ import (
 // maxSummaryBodyChars is how much of a request or response body a summary quotes.
 const maxSummaryBodyChars = 2048
 
-// previewWindowBytes is how much of a body is redacted before a preview is cut
-// to maxSummaryBodyChars: enough for that many runes of any width plus room
-// for a secret, even a PEM key, that starts just before the cut.
-const previewWindowBytes = maxSummaryBodyChars*utf8.UTFMax + 16<<10
+// maxQuotedRequestBytes is how much of a request body is read for its summary.
+const maxQuotedRequestBytes = 1 << 20
 
 // masked replaces a credential in summaries, logs and error messages.
 const masked = "***"
@@ -134,25 +131,27 @@ func summaryBody(req *http.Request, redact redactFunc) string {
 		return ""
 	}
 	defer body.Close()
-	b, err := io.ReadAll(io.LimitReader(body, previewWindowBytes+1))
+	b, err := io.ReadAll(io.LimitReader(body, maxQuotedRequestBytes+1))
 	if err != nil {
 		return ""
 	}
-	return preview(b, redact)
+	more := len(b) > maxQuotedRequestBytes
+	if more {
+		b = b[:maxQuotedRequestBytes]
+	}
+	return quoteBody(b, more, redact)
 }
 
-// preview quotes the start of a body. Secrets are redacted before the text is
-// cut, so a secret that straddles the cut can't leave its first characters
-// behind; a cut body ends with an ellipsis.
+// preview quotes the start of a whole body, such as a response's.
 func preview(b []byte, redact redactFunc) string {
-	cut := len(b) > previewWindowBytes
-	if cut {
-		b = b[:previewWindowBytes]
-	}
-	text := redact(strings.ToValidUTF8(string(b), ""))
-	if r := []rune(text); len(r) > maxSummaryBodyChars {
-		text, cut = string(r[:maxSummaryBodyChars]), true
-	}
+	return quoteBody(b, false, redact)
+}
+
+// quoteBody quotes the start of a body for a summary, redacted before it is
+// cut (redactThenCut); more says b is only the start of the body. A cut quote
+// ends with an ellipsis.
+func quoteBody(b []byte, more bool, redact redactFunc) string {
+	text, cut := redactThenCut(b, more, maxSummaryBodyChars, redact)
 	if cut {
 		text += "…"
 	}
