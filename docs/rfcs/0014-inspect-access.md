@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 31)                                                                                                                                                                                                         |
+| Status         | Draft (revision 32)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
@@ -33,7 +33,8 @@ The flag exists for the manifest editor's Test tab (OBS-FR-05, UI-FR-13), whose 
 mapping against what the API returned: a **registry editor's** job. This RFC:
 
 - serves inspect details only from a `POST inspect` resource route, never through `QueryData` (so
-  Grafana's query cache can't replay them), and only to users who may run drafts (SEC-FR-09's predicate today; RFC 0004's
+  Grafana's query cache can't store new ones; entries a build before this RFC cached stay replayable until
+  they expire or are cleared, R6), and only to users who may run drafts (SEC-FR-09's predicate today; RFC 0004's
   `drafts:run` check once it lands), never alerting or requests without a user; everyone else still gets
   the query result, the redacted request summary, status, timing and size, plus an info notice;
 - shows response-header **values** only for a few headers whose values come from fixed vocabularies
@@ -592,8 +593,9 @@ response fields the manifest didn't map, upstream-issued credentials, infrastruc
 | T13 | Logging inspect runs leaks who looked at what.                                                          | Log field `inspect` (outcome only) only; Grafana's request log already has the user.                                                                                              | SEC-INSP-08              |
 
 Limits (revision 30). Under the owner rule of 2026-12-23 no residual risk is accepted on a credential
-path; R2, R6 and R7, which earlier revisions left for the owner, are closed by a fix or by cutting the
-part that carried them (§15 D11–D13). What remains are limits of the feature, not open findings:
+path; R2 and R7, which earlier revisions left for the owner, are closed by a fix or by cutting the part
+that carried them (§15 D11, D13). R6 is **deferred, not closed**: it predates this RFC and its fix is its
+own backlog security item (§15 D12). What remains are limits of the feature, not open findings:
 
 - R1. Registry editors see unmapped fields: the feature; they author the mapping and could map any field
   into a frame anyway.
@@ -607,7 +609,7 @@ inspect` preview, which only registry editors receive (R1); every viewer-facing 
   8). Same reasoning as R2.
 - R4. Removed with §6.5 (it described inferred frames).
 - R5. SQL driver error text (`sql.go:178-188`) can quote row values; tracked as a separate SQL item.
-- R6 (cut in revision 31). **Entries cached before the upgrade.** Builds before this RFC return inspect
+- R6 (deferred in revision 31, open in the backlog). **Entries cached before the upgrade.** Builds before this RFC return inspect
   details through `QueryData`; where an admin turned Grafana Enterprise query caching on for an Entire
   connection, such an entry can be replayed to a viewer who posts identical query JSON until it expires,
   and a cache hit never reaches the plugin. This exposure exists in today's builds and this RFC neither
@@ -899,3 +901,5 @@ updated; RFC 0013's text no longer treats `inspect` as a cache bypass on `QueryD
 | 102 | RFC run (R7, rows 66, 74, 77, 83, 91)                                                                                                                  | Capped upstream numbers and dates in header values remained a bounded channel                                                                                                                                                                                                                                                                                                                               | Only fixed-vocabulary tokens emitted; number- and date-valued headers by name only; parsed values to the backlog (§6.3, SEC-INSP-04) — revision 30                                                                                                                                                    |
 | 103 | Codex (P1 security, [5033253604](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5033253604))                                    | The banner fallback doesn't stop a Viewer replaying a pre-upgrade cache entry through `/api/ds/query` until an admin acts                                                                                                                                                                                                                                                                                   | Agreed: nothing the plugin does can block a Grafana cache hit. R6's clear, banner and gate C2 are cut into their own `RFC backlog` security item (#70), which must start from an enforced bypass; R6 is a pre-existing exposure this RFC doesn't create (§7, §13, §15 D12, SEC-INSP-11) — revision 31 |
 | 104 | Codex (P2, [5033253625](https://github.com/yesoreyeram/grafana-entire-app/pull/95#discussion_r5033253625))                                             | The documented cache clean is global, not per datasource, and needs `datasources:*`                                                                                                                                                                                                                                                                                                                         | Recorded as evidence for the backlog item; the per-connection clear is gone from this RFC with the cut of row 103 — revision 31                                                                                                                                                                       |
+| 105 | Copilot (MEDIUM, PR comment on 8c968d1, item 1)                                                                                                        | R6 was called closed and §1 said the query cache can't replay inspect details, though pre-upgrade entries stay replayable                                                                                                                                                                                                                                                                                   | R6 is described as deferred to its own backlog item, not closed; §1 qualified — revision 32                                                                                                                                                                                                           |
+| 106 | Copilot (MEDIUM, same comment, item 2)                                                                                                                 | SEC-INSP-05 still required masking in inferred frames after the §6.5 cut                                                                                                                                                                                                                                                                                                                                    | Its acceptance vectors now cover previews only; inferred frames are the backlog follow-up's — revision 32                                                                                                                                                                                             |
