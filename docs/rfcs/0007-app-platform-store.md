@@ -69,8 +69,7 @@ Evidence in the code today:
    writes as successes. This is RFC 0004 T13 and the reason RFC 0006 defers enforcement (its Appendix A, T11).
 2. **One size budget for the whole org.** The settings document is bounded at 4 MiB (REG-NFR-01;
    `maxAPIBytes` is 8 MiB in `pkg/registry/grafana.go`). An entry keeps its current revision, a draft
-   and 10 history revisions, so a 256 KiB manifest (`manifest.MaxBytes`) can grow to ~3 MiB alone;
-   RFC 0001 §12 notes that large composite manifests "need the App Platform store".
+   and 10 history revisions, so a 256 KiB manifest (`manifest.MaxBytes`) can grow to ~3 MiB alone.
 3. **Every cache miss reads everything.** The datasource resolves one manifest by fetching the whole
    settings document (`pkg/plugin/registry.go`, `fetch`), so read cost grows with the registry, not with
    the manifest a query needs.
