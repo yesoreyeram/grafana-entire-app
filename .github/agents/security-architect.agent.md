@@ -111,6 +111,10 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   value is placed into a language the plugin only lexes (SQL), accept it only in an explicit allow-list
   of neighbouring-token pairs and refuse everything else. Each review round of a deny-list found another
   keyword (`IN`, `TABLE`, `NEXT VALUE FOR`, field notation, executable comments) that changed meaning.
+  Better still, **generate the syntax around the value** instead of placing it in author text (RFC 0012
+  revision 18: a compiler-generated projection ended 17 rounds of position findings), and keep every
+  keyword next to it a manifest literal: `select` options are not an allow-list for dashboard
+  variables (MAN-FR-19), so a param-chosen keyword is caller text (RFC 0012 revision 20).
 - **Verify a dependency's behaviour in its pinned source before accepting or rejecting a finding**
   (`go mod download` and read it; RFC 0012 row 97/98 checked clickhouse-go 2.53 `bind.go`).
 - **Raw upstream answers are an editor's view** (RFC 0014, #95): response headers and body previews go
