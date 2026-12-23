@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 17)                                                                                                                                                                                                                                       |
+| Status         | Draft (revision 18)                                                                                                                                                                                                                                       |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -27,8 +27,8 @@ This RFC adds an **opt-in, in-process query result cache** in the backend dataso
    from the signed-in user. Every auth type that is or may become user-scoped (forwarded OAuth identity,
    AUTH-FR-07; anything not on an explicit allow-list) disables the cache for that connection, fail
    closed, decided on the server from the built HTTP client options.
-3. **Never cached:** draft runs (SEC-FR-09), alert evaluations (`FromAlert`), registry editors' Test-tab
-   inspect runs, errors, partial or truncated results, `Cache-Control: no-store`/`private` answers,
+3. **Never cached:** draft runs (SEC-FR-09), alert evaluations (`FromAlert`), every run by a registry editor
+   (published or draft, Test tab or dashboard; revision 18), errors, partial or truncated results, `Cache-Control: no-store`/`private` answers,
    health checks and resource calls.
 4. **The key is what is actually sent**: the rendered HTTP request (method, final URL, headers, body
    digest, nothing masked) or the compiled SQL statement and its bound arguments, plus a floor
@@ -103,7 +103,8 @@ cached means AUTH-FR-07 can't later open a cross-user leak by accident.
 - G3. Off unless the admin, the publisher and the connection all allow it; any doubt disables it.
 - G4. Bounded, observable memory; no org or connection can evict another's entries while it stays
   within its own share, except global LRU when every org is at or below its fair share.
-- G5. Alerting, drafts and editors' Test-tab runs always see fresh data.
+- G5. Alerting, drafts and every registry editor's run (so every editor Test-tab run, published or
+  draft, whatever route the Test tab uses) always see fresh data from this cache.
 
 **Non-goals**
 
@@ -133,8 +134,10 @@ cached means AUTH-FR-07 can't later open a cross-user leak by accident.
    the instance is recreated): no entry made with the old key is ever served.
 5. **Alert rule on the same query.** The evaluation bypasses the cache and stores nothing, so a stale hit
    can never hold an alert in `Normal`.
-6. **Publisher tests a draft.** Draft runs never read or write the cache; inspect details come only from
-   RFC 0014's `POST inspect` route, which never touches it.
+6. **Publisher tests a draft or the published query.** A registry editor's runs never read, write or
+   join the cache (`registry_editor`, §6.4 item 2), so the Test tab is fresh for both targets whether it
+   posts to `/api/ds/query` (today, `src/pages/manifest/TestTab.tsx:102-118`, `draft: false`,
+   `inspect: true`) or to RFC 0014's `POST inspect` route, and after RFC 0014's `403`/`503` fallback.
 7. **Forwarded identity (future AUTH-FR-07).** A connection forwarding the user's token is user-scoped and
    never cached, whatever the manifest's `cache.ttl` says; the editor explains why.
 
@@ -299,13 +302,21 @@ A query is **eligible** only if all hold; otherwise it is a bypass with one reas
 2. Not a draft (`draft`). `inspect` is **never** a bypass (revision 15, RFC 0014 cross-check): RFC 0014
    (#95) makes `QueryData` clear `inspect` for every caller, with no authorization check, and serves
    inspect details only from its `POST inspect` resource route, which never reads or writes this cache.
-   So no caller, registry editor or not, can use `inspect` to skip the cache (the viewer bypass D4
+   So no caller can use `inspect` to skip the cache (the viewer bypass D4
    rejects), and no check runs for it. Concretely, `cached` passes the closure a **sanitised copy** of the query model with `Inspect` false
    for every eligible request, and the closure reads only that parameter (a closure that captured the
    caller's model would still see `Inspect: true`; the regression test below
    enforce it), so `responseSummary.inspect`
    (`pkg/plugin/datasource.go:245-246`) never runs on a path that can store or share: inspect details
    never enter a cached or coalesced frame.
+   **Not from a registry editor** (`registry_editor`, revision 18): a request whose
+   `requestOrigin.drafts` is true (`access.CanUseDrafts`: an org `Admin`, never a `FromAlert` request,
+   `pkg/access/access.go:21-23`) neither reads, writes nor joins a flight, published or draft, inspect
+   or not. The decision comes from the signed-in user Grafana sets, never from a client field, so it is
+   no viewer lever (D4), and it needs no RFC 0014 route: the Test tab posts published runs to
+   `/api/ds/query` today (`src/pages/manifest/TestTab.tsx:102-118`) and falls back there under RFC 0014
+   (§8 of that RFC), and both stay fresh (D8). Registry editors are org admins, so the extra upstream
+   load is their own dashboards' calls, exactly today's.
 3. No `FromAlert` header (`alert`). Today `queryDraftAccess` reads it and keeps only `allowed`
    (`pkg/plugin/drafts.go:27-29`); this RFC widens that struct to a per-request `requestOrigin`
    (`drafts bool`, `fromAlert bool`) passed into `cached`, so every lookup, coalescing and store decision
@@ -521,6 +532,7 @@ the same bytes from the upstream; the threats are about serving something **othe
 | T30 | Upstream freshness limits (`no-cache`, `max-age`) ignored for up to the TTL.                                                                                                 | Not stored on `no-cache`; TTL capped by `s-maxage`/`max-age`/`Expires`.                                                                                                                                                                                             | SCL-CACHE-07               |
 | T31 | A secret echoed into a number, boolean or time cell is stored unredacted.                                                                                                    | Connections with any secret made only of typed-value characters bypass permanently (`typed_secret`, §6.4).                                                                                                                                                          | SCL-CACHE-07               |
 | T32 | A forged `FromAlert` forces every call upstream on queries without free params.                                                                                              | G2 extended: Grafana must strip a browser-sent `FromAlert`, else caching can't be enabled.                                                                                                                                                                          | SCL-CACHE-05               |
+| T33 | A registry editor tests a published query and is served a stale cached result, so a fix or an upstream change looks broken or working when it isn't.                         | `registry_editor` bypass on every editor run, decided from the Grafana user, whatever route the Test tab uses (§6.4 item 2, D8).                                                                                                                                    | SCL-CACHE-05               |
 
 Nothing here weakens an existing control: every request that reaches the upstream goes through the same
 path as today (validation, host policy at dial time, redaction, governor).
@@ -548,8 +560,10 @@ path as today (validation, host policy at dial time, redaction, governor).
   query inspector's Stats tab shows, and `custom.cache: {ageSeconds, ttlSeconds, fromOriginalCall}`. The existing
   `custom.request`/`custom.response` summaries on a hit describe the original call; `custom.cache` says
   so (`"fromOriginalCall": true`).
-- **Test tab.** Registry editors' runs are always fresh; when the query declares `cache.ttl`, a short line
-  "Test runs never use the cache" sits under the Run button.
+- **Test tab.** Registry editors' runs are always fresh (the server-side `registry_editor` bypass, §6.4
+  item 2); when the query declares `cache.ttl`, a short line "Your runs never use the cache" sits under
+  the Run button for them. Other users' published runs may be hits: the Test tab shows "Cached result,
+  N s old" from `custom.cache` on a hit, and never claims freshness for them.
 - Components: `@grafana/ui` `FieldSet`, `Field`, `Switch`, `Input`; no deprecated `Select` (UI-NFR-06).
 
 ## 9. Observability
@@ -559,7 +573,7 @@ path as today (validation, host policy at dial time, redaction, governor).
   thing, as are `entire_registry_cache_*_total`):
   - `entire_query_cache_lookups_total{result}`: `hit`, `miss`, `coalesced`, `bypass`;
   - `entire_query_cache_bypass_total{reason}`: `draft`, `alert`, `user_scoped`,
-    `not_allowlisted_auth`, `caller_credential`, `caller_header`, `multi_request`, `no_org`, `closed`, `flight_cap`, `typed_secret`, `propagated_context`, `no_ttl`, `connection_off`; `sum(bypass_total) == lookups_total{result="bypass"}`;
+    `not_allowlisted_auth`, `caller_credential`, `caller_header`, `multi_request`, `no_org`, `closed`, `flight_cap`, `typed_secret`, `propagated_context`, `registry_editor`, `no_ttl`, `connection_off`; `sum(bypass_total) == lookups_total{result="bypass"}`;
   - `entire_query_cache_stores_total{outcome}`: `stored`, `too_large`, `not_cacheable`, `no_store`,
     `share`, `purged`;
   - `entire_query_cache_evictions_total{cause}`: `lru`, `org_share`, `connection_share`, `fair_share`, `expired`,
@@ -591,7 +605,12 @@ path as today (validation, host policy at dial time, redaction, governor).
 - **Key:** fuzz `decode(encode(x)) == x` for the canonical encoder; property test that equal keys imply
   byte-identical rendered requests (HTTP and SQL); table tests that each floor input changes the key;
   reflection test that every `DataSourceInstanceSettings` field is in the settings digest.
-- **Eligibility:** one test per bypass reason; `inspect` from a non-editor is not a bypass; the auth
+- **Eligibility:** one test per bypass reason; `inspect` from a non-editor is not a bypass; **editor
+  published-run regression** (revision 18): with a fresh entry warmed by a viewer, a registry editor's
+  published run through `/api/ds/query`, with `inspect: true` and without, and through the `POST inspect`
+  route once RFC 0014 lands, each reaches the counting upstream, gets no `custom.cache`, leaves the
+  entry unchanged and doesn't join a viewer's in-flight leader; a viewer's identical run is still a hit;
+  RTL: the Test tab shows the cache line only to editors and "Cached result" on a viewer's hit; the auth
   allow-list test; `FromAlert` bypasses read and write; forwarding check on the built client options.
 - **Integration** (`pkg/mockapi`, a counting handler): ten identical queries → one call; settings save →
   miss; publish → miss; upstream 503 → not stored and shared with current followers only; RFC 0010
@@ -647,22 +666,25 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 
 ## 14. Dependencies
 
-- None blocking. Without RFC 0011, coalescing still bounds identical misses; when both land, §6.4 item 3
+- None blocking. G5's Test-tab freshness doesn't depend on RFC 0014 (#95): the `registry_editor` bypass
+  holds on today's `/api/ds/query` Test tab, on RFC 0014's `POST inspect` route and on its fallback
+  (revision 18). Without RFC 0011, coalescing still bounds identical misses; when both land, §6.4 item 3
   and §6.6 apply. RFC 0008's `oauth2` joins the allow-list when it lands.
 - AUTH-FR-07 must not ship without the eligibility function marking it user-scoped; its requirement row
   now says so.
 
 ## 15. Decisions on the open questions
 
-| #   | Question                                                                | Decision (stricter on security)                                                                                                                                                                                     |
-| --- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | Default when the admin enables caching and the connection says nothing? | Follow the manifest: admin and publisher both opted in; the connection can switch it off. User-scoped connections stay off regardless.                                                                              |
-| D2  | Cache alert evaluations?                                                | Never, read or write.                                                                                                                                                                                               |
-| D3  | Cache errors?                                                           | Never stored; shared only with followers of the same in-flight call. A successful empty result is stored like any success.                                                                                          |
-| D4  | Viewer "refresh, bypass cache" control?                                 | No: it is a cache-busting lever and TTLs are short by design. `inspect` is never a bypass (revision 15).                                                                                                            |
-| D5  | Honour upstream `Cache-Control`?                                        | Yes, only to restrict: `no-store`/`private` → not stored and leader only; `no-cache`, unparseable directives → not stored; `s-maxage`/`max-age`/`Expires` cap the TTL; never to lengthen it. No revalidation in v1. |
-| D6  | Time alignment?                                                         | Yes, opt-in per query (`cache.align`, phase 3): the range is snapped before rendering so the bytes sent match the key; never implicit.                                                                              |
-| D7  | What do coalesced followers get when the leader fails?                  | The leader's result, unless the failure was the leader's own cancellation or deadline; then one follower becomes leader.                                                                                            |
+| #   | Question                                                                     | Decision (stricter on security)                                                                                                                                                                                                                                                                                    |
+| --- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D1  | Default when the admin enables caching and the connection says nothing?      | Follow the manifest: admin and publisher both opted in; the connection can switch it off. User-scoped connections stay off regardless.                                                                                                                                                                             |
+| D2  | Cache alert evaluations?                                                     | Never, read or write.                                                                                                                                                                                                                                                                                              |
+| D3  | Cache errors?                                                                | Never stored; shared only with followers of the same in-flight call. A successful empty result is stored like any success.                                                                                                                                                                                         |
+| D4  | Viewer "refresh, bypass cache" control?                                      | No: it is a cache-busting lever and TTLs are short by design. `inspect` is never a bypass (revision 15).                                                                                                                                                                                                           |
+| D5  | Honour upstream `Cache-Control`?                                             | Yes, only to restrict: `no-store`/`private` → not stored and leader only; `no-cache`, unparseable directives → not stored; `s-maxage`/`max-age`/`Expires` cap the TTL; never to lengthen it. No revalidation in v1.                                                                                                |
+| D6  | Time alignment?                                                              | Yes, opt-in per query (`cache.align`, phase 3): the range is snapped before rendering so the bytes sent match the key; never implicit.                                                                                                                                                                             |
+| D7  | What do coalesced followers get when the leader fails?                       | The leader's result, unless the failure was the leader's own cancellation or deadline; then one follower becomes leader.                                                                                                                                                                                           |
+| D8  | How do registry editors' Test-tab runs stay fresh before and after RFC 0014? | Server-side bypass for every registry editor's run (`registry_editor`, revision 18), not a client `fresh` flag or a rollout dependency on RFC 0014's route: it is decided from the Grafana user, can't be forged by a viewer, and covers the route, its `403`/`503` fallback and today's `/api/ds/query` Test tab. |
 
 ## 16. Review log
 
@@ -750,3 +772,4 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 80  | Copilot (MEDIUM security, PR comment on ea1f4b7, item 1)                                                                                                          | `doJSON` keeps only the final response's headers, so a redirect hop's `no-store` or `Vary: *` is lost and the final answer is stored and shared                                                                                                                                                                       | Any followed redirect makes the run leader-only and unstored; hit and concurrent-follower tests (§6.2, SCL-CACHE-07) — revision 17                                                                                                                                                                                                                                               |
 | 81  | Copilot (MEDIUM security, same comment, item 2)                                                                                                                   | The unkeyed per-span `traceparent` defeats `Vary: traceparent`                                                                                                                                                                                                                                                        | Any `Vary` header makes the run leader-only and unstored; distinct-context hit and follower tests — revision 17                                                                                                                                                                                                                                                                  |
 | 82  | Copilot (LOW, same comment, item 3)                                                                                                                               | The alignment rule still listed `inspect` as a bypass                                                                                                                                                                                                                                                                 | Removed — revision 17                                                                                                                                                                                                                                                                                                                                                            |
+| 83  | Copilot (MEDIUM, [PR comment on 59aed3d](https://github.com/yesoreyeram/grafana-entire-app/pull/84#issuecomment-8001391622))                                      | Published Test-tab runs go to `/api/ds/query` with `draft: false`, `inspect: true` (`TestTab.tsx:102-118`); `inspect` is cleared and isn't a bypass, so a warmed entry is served despite G5 and §8's freshness promise; RFC 0014's route is still a proposal                                                          | Confirmed on `mvp`. Every registry editor's run bypasses server-side (`registry_editor`, from `requestOrigin.drafts`); no dependency on RFC 0014, and its fallback is covered too; §8 claims freshness only for editors; editor published-run regression (§5, §6.4, §8, §10, §14, T33, D8, SCL-CACHE-05) — revision 18                                                           |
