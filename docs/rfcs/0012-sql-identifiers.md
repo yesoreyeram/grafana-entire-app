@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                        |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 20)                                                                                                                                                                                                                          |
+| Status         | Draft (revision 21)                                                                                                                                                                                                                          |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                            |
 | Created        | 2026-12-21                                                                                                                                                                                                                                   |
 | Area           | sql, manifest, security, ui                                                                                                                                                                                                                  |
@@ -278,9 +278,13 @@ editors, the only people who can run drafts (SEC-FR-09), can already run any tem
     one, a type change to `identifier`; and **any addition, removal or change of a query's `project`**
     (revision 20): removing `project` returns all of `S`'s columns, and retargeting `columns` or `orderBy`
     to another param can widen what a viewer can pick, without any SQL change;
-  - **breaking:** removing an allowed name, changing `kind` or `multi`, removing `project`, removing a
-    `keep` name, or retargeting `columns`/`orderBy` (dashboards' saved values or result shapes stop
-    matching).
+  - **breaking:** removing an allowed name, changing `kind` or `multi`, adding or removing `project`,
+    **any change to a `keep` list** (a name added, removed or moved; revision 21), or retargeting
+    `columns`/`orderBy` (dashboards' saved values or result shapes stop matching). An added `keep` column
+    changes the result shape even though it widens nothing: with `format: time_series` a text or boolean
+    column turns a wide frame into a long one that `ToTimeSeries` (`pkg/sqlrun/timeseries.go`) pivots
+    into labelled series, and a numeric one adds a series, so saved field overrides, transformations and
+    alert reductions stop matching.
 
 ## 7. Security considerations
 
@@ -343,7 +347,8 @@ existing bind-path lexer gaps (Appendix A) are unchanged by this RFC and tracked
 - Runtime tests: forged values (not in `allow`, a list on a single param, a CSV value, a repeated
   `multi` value) refused with zero statements executed; a stored manifest with `kind: "table"` refused
   (`identifier_gated`); a time-series query with `keep: ["time"]` and a single picked metric returns a
-  time-series frame.
+  time-series frame; adding a text `keep` column (`host`) to that query returns labelled series, the shape
+  change SQL-IDN-10's breaking fixture names.
 - Jest/RTL: `ParamField` static options and appended variables; `applyTemplateVariables` with an
   identifier param; validators. e2e (`@grafana/plugin-e2e`): pick a column, run, switch it through a
   dashboard variable (revision 20: column, not table).
@@ -577,6 +582,7 @@ D2, D4, D5, D9, D11, D12, D14–D16, D18 and D19 belonged to the cut parts and a
 | 142 | Copilot ([4999749918](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999749918), review of 5fa0f9c)                                                                                   | `sql/schemas` has no discovery statement or cache key                                                                                                                                                                                                                | Cut with the browser (Appendix B), carried in its open list                                                                                                                                                                                                                                                                                                           |
 | 143 | Copilot ([4999749974](https://github.com/yesoreyeram/grafana-entire-app/pull/82#discussion_r4999749974), review of 5fa0f9c)                                                                                   | Phase 1 tests and docs still name table pickers; rollout omits SQL-IDN-12                                                                                                                                                                                            | Fixed: e2e and samples use a column picker; phase 1 lists SQL-IDN-12 (§9, §12, SQL-IDN-08, SQL-IDN-12)                                                                                                                                                                                                                                                                |
 | 144 | Convergence check (revision 20)                                                                                                                                                                               | Copilot rounds 23 → 19 → 14 → 17 → 14 new findings; 15 of this round's 22 fall in session pinning/lexing or the phase-2 catalog design, and 6 came from revision 18's projection fields (`direction`, `project`)                                                     | Cut both clusters into Appendices A and B (D22, D23) instead of adding mechanism; `direction` reduced to a literal; RFC is phase 1 only                                                                                                                                                                                                                               |
+| 145 | Copilot (P2, [PR comment on 58afcd0](https://github.com/yesoreyeram/grafana-entire-app/pull/82#issuecomment-8006426614))                                                                                      | Adding a `keep` column is not flagged as breaking, yet on a `time_series` query a text column turns the wide frame into labelled series via `ToTimeSeries`                                                                                                           | Confirmed on `mvp` (`pkg/sqlrun/timeseries.go`: a long frame goes through `LongToWideWithLimit`). Fixed in revision 21: any change to a `keep` list (added, removed or moved name) and adding `project` are breaking; SQL-IDN-10 gains Go/TS compare fixtures for an added `keep` name and §9 a runtime test of the shape change (§6.6, §9, SQL-IDN-10)               |
 
 ## Appendix A. Cut in revision 20: lexical session pinning and lexer alignment
 
