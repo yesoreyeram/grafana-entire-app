@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                  |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 29)                                                                                                                                                                                                    |
+| Status         | Draft (revision 30)                                                                                                                                                                                                    |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                      |
 | Created        | 2026-12-21                                                                                                                                                                                                             |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                          |
@@ -39,7 +39,7 @@ same idea to **every** credential:
   (§6.1).
 - `LoadPluginSettings` parses them into an opaque type with no plain-string accessor, so no code path can
   send a credential without going through the one check (§6.3). The backend sends a bound secret only
-  when the request matches all three, on the first request and on every redirect hop; otherwise the
+  when the request matches all three, and never follows a redirect with it (revision 30); otherwise the
   query fails **before any network call** with a value-free, actionable error (§6.4, §6.5).
 - Because Grafana replaces a `secureJsonData` key whole and never returns it, **nobody can change a
   binding without re-entering the secret** (phase 0 gate a). Raw, unbound secrets are refused (fail
@@ -232,11 +232,11 @@ Whether that kind fits the manifest **actually run** is checked later, in the pr
 site, and a mismatch is refused there (`credential_kind_changed`), so a temporary kind change that is
 reverted needs no settings reload:
 
-| Envelope                                    | Keys                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsSkipVerify`, `serverName`, `authType`, `basicUser`, `positions`, `proxy`, `setId`                                                                                                                                                                                                                  |
-| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                                                                                                                                                                                                             |
-| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `manifest`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`; `manifest` keeps RFC 0008's manifest-reference and revision-pin check) **plus `proxy` and `templatesDigest`** (the amendments of §6.9); no `setId` and no `clientCertDigest`, because an `oauth2` connection has no other credential and no client certificate (below) |
+| Envelope                                    | Keys                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsSkipVerify`, `serverName`, `authType`, `basicUser`, `positions`, `proxy`, `setId`                                                                                                                                                                                                                                                                                                             |
+| SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                                                                                                                                                                                                                                                                                                        |
+| OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `manifest`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`, `requestDigest`, kept with RFC 0008's preimage and `requests_changed` check (revision 30); `manifest` keeps RFC 0008's manifest-reference and revision-pin check) **plus `proxy` and `templatesDigest`** (the amendments of §6.9); no `setId` and no `clientCertDigest`, because an `oauth2` connection has no other credential and no client certificate (below) |
 
 - `apiBase`: the canonical **rendered** base URL (RFC 0008 §6.3 renderer), so non-secret `template`
   fields such as a tenant are included. A base URL can't contain a secret (§6.2). **A base-URL query is
@@ -389,7 +389,7 @@ changed as RFC 0008 describes.
 
   Redaction doesn't read values either: `models.Settings.Redactor()` returns a redactor built inside
   `pkg/models` from every envelope's secret, raw envelope string and old raw key; and
-  `ContainsCredential(s string) bool` serves the redirect guard. Nothing else returns a value.
+  `ContainsCredential(s string) bool` serves RFC 0008's OAuth2 redirect guard. Nothing else returns a value.
 
 - Every reader calls `Use`: `setAuth`, `requestURL`'s API key, `vars.lookup` (header and query
   rendering), `configValue` (bodies), `sqlValue` (SQL parameters), `sqlconn.FromSettings`, and the
@@ -420,12 +420,9 @@ credential in the request's used set:
    a caller-supplied parameter (`qm.Params`) or connection field rendered by `request.query` into a
    bound base-query key fails before any request (revision 23, first-hop trap test). Values a caller
    picks for keys the base URL doesn't bind are request content within the bound destination
-   (§14 Q13, R7). An https→http change is a different origin. On a redirect hop the request's
-   **complete query** is checked too (revision 22): every key, including keys that aren't in the base
-   URL, must keep exactly the ordered value list of the initial request (no key added, removed or
-   changed), else `redirect_outside_api_base`. A connection-derived `?tenant=a` from `request.query`
-   isn't in `apiBase`, so without this a same-prefix redirect to `?tenant=b` would carry the retained
-   credential to another tenant with every digest unchanged. **Path rule for credential-bearing
+   (§14 Q13, R7). An https→http change is a different origin. No redirect hop is followed on a
+   credential-bearing request (revision 30, "Redirects" below), so a connection-derived `?tenant=a`
+   can't be swapped for `?tenant=b` by a same-prefix redirect. **Path rule for credential-bearing
    requests:** within the prefix, the path must equal the bound path byte for byte; after it, a
    dot-segment in any spelling (`.`, `..`, `%2e`, `%2E`, `%252e`, mixed) is refused, while encoded
    separators (`%2F`, `%5C`) are **allowed**, because today a parameter value `a/b` is sent as one
@@ -445,22 +442,20 @@ too. Failures are **downstream** errors (REL-FR-01) with status 400, raised befo
 dial. An unparseable `bound.*` value or a credential the auth type needs with only an old raw key is
 `credential_unbound`.
 
-**Redirects.** `redirectPolicy` is set once per client (`datasource.go:94`), so it reads the used set
-from the redirected request's context (Go copies the context to each hop). When the set is non-empty:
-
-- every hop's canonical URL is checked against each used credential's `apiBase` (rule 2 above, the
-  complete-query rule included) and a hop outside it is **refused** (`redirect_outside_api_base`, RFC 0008's reason), same origin or not,
-  instead of followed without credentials;
-- every hop's URL, **inside** the prefix too, goes through RFC 0008's bounded layer-by-layer decoding
-  guard (§6.1 there; whichever RFC lands first builds it, so it's a phase 1 deliverable here): a used
-  credential found in the hop's path, a query name, or a query value other than a bound `query:<name>`
-  position is refused (`secret_in_redirect`), so a same-prefix redirect can't move a header-only secret
-  into the URL;
-- the `Referer` header is removed on **every** redirect, same origin included, when the used set is
-  non-empty: Go builds it from the previous URL, so a hop from `?api_key=…` would otherwise carry the key
-  in an unbound header; a query-credential redirect regression test covers it;
-- a `307`/`308` to another origin whose request had a body is refused unconditionally, because Go
-  re-sends the body (`GetBody`) and a body may carry a secret field (as RFC 0008 §6.1 does).
+**Redirects: none for a credential-bearing request** (revision 30). `redirectPolicy` is set once per
+client (`datasource.go:94`), so it reads the used set from the redirected request's context (Go copies
+the context to each hop). When the set is non-empty, **every** redirect hop is refused before it is sent
+(`credential_redirect`), same origin and same prefix included: `CheckRedirect` returns the error, so Go
+issues no follow-up request and the credential never leaves the first request. This replaces revisions
+12–29's in-prefix redirect rules (complete-query check, decoding guard, `Referer` removal, `307`/`308`
+body rule), which kept drawing findings in one area (rows 33, 60, 67, 82, 109): a followed hop can also
+change the method and drop the body that carried a tenant (Codex 5039411204), with every digest
+unchanged. Refusing is what RFC 0008 §14 Q14 already decided for short-secret connections. Following
+in-prefix redirects for bound credentials, with a method- and body-preservation check, is a line item in
+the `RFC backlog` (#70). The upstream's `Location` is never echoed in the error. Tests: a `301`, `302`,
+`303`, `307` and `308`, same origin and same prefix, on a GET with an API key in the query and on a
+bearer-authenticated POST whose body routes by `${config.tenant}`, each refused with the trap target
+reached zero times.
 
 Today's cross-origin stripping (`redirect.go:36-41`) stays as a second layer, and requests with an empty
 used set behave as today.
@@ -681,16 +676,17 @@ host and path changes for non-OAuth2 credentials (§6.9).
 - **RFC 0008 (#74).** Shares the field names, `configDigest`, the strict parser (one parser, three key
   sets, §6.1), `caDigest`, the
   canonical renderer, `bindingKeys`, the reason vocabulary (`api_address_changed`, `ca_changed`,
-  `redirect_outside_api_base`, plus this RFC's `credential_unbound`, `tls_changed`,
+  plus this RFC's `credential_unbound`, `tls_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
-  `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `credential_set_mismatch`, `request_changed`, `auth_type_changed`; RFC 0008's `client_secret_unbound` and
-  `oauth2_client_cert` stay for OAuth2) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
+  `credential_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
+  `credential_set_mismatch`, `request_changed`, `auth_type_changed`; RFC 0008's `client_secret_unbound`,
+  `oauth2_client_cert`, `redirect_outside_api_base`, `secret_in_redirect`, `redirect_query_changed` and
+  `redirect_method_changed` stay for OAuth2, whose in-prefix redirects RFC 0008 governs) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
   are deliberate: OAuth2 refuses `serverName`, `http` and skip-verify outright, other credentials bind
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
   digest of its auth block, other credentials bind their positions. Amendments RFC 0008 needs: classify
   host and path changes as breaking for every credential (§6.8); adopt the strict parser and write its
-  envelope in JCS (§6.1); bind `proxy` and `templatesDigest` for OAuth2 too, checked whenever an access token,
+  envelope in JCS (§6.1); bind `proxy` and `templatesDigest` for OAuth2 too, in addition to RFC 0008's `requestDigest` (kept, revision 30), checked whenever an access token,
   cached or fresh, is sent (RFC 0008's `oauth2_secret_field` prohibition stays, so no `setId`); keep RFC 0008's
   `oauth2_client_cert` refusal and count as a configured client certificate `jsonData.tlsAuth`, a stored
   `tlsClientCert`, a raw `tlsClientKey` or a `bound.tlsClientKey` (revision 28; so no `clientCertDigest`
@@ -719,31 +715,31 @@ identity they prove). **Actors:** connection
 admin (enters secrets), datasource writer without the secret, manifest publisher, draft runner, viewer,
 upstream API or database, network observer, an older plugin build during rollback.
 
-| #   | Threat                                                                                                                                                         | Mitigation                                                                                                                                        | Requirement                |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| T1  | A datasource writer changes the `input` URL or a `template` field to a host they control.                                                                      | `apiBase` bound in the envelope; checked at the send site before any DNS lookup or dial.                                                          | AUTH-BIND-02               |
-| T2  | A publisher moves a `static`/`template` base URL; every connection sends its credential there.                                                                 | Same check; `Compare` marks it breaking and says connections stop.                                                                                | AUTH-BIND-02, AUTH-BIND-08 |
-| T3  | Same-origin path change or redirect reaches another tenant on a shared gateway.                                                                                | `apiBase` includes the path prefix, checked at a `/` boundary on the first request and every hop; outside hops refused.                           | AUTH-BIND-02               |
-| T4  | A writer turns on skip-verify, sets `serverName` or swaps the CA to impersonate the bound host.                                                                | Transport as resolved by the SDK is bound; stored CA must be re-entered with a new secret.                                                        | AUTH-BIND-03               |
-| T5  | A writer sets SQL `tlsMode: disable` or a new host/port; the password goes in clear text or elsewhere.                                                         | `sqlTarget` and `tlsMode` bound; checked in `FromSettings` before any driver opens.                                                               | AUTH-BIND-05               |
-| T6  | A publisher moves an API key or a `secret` field into the query string or another header.                                                                      | `positions` bound and enforced by `use`; `Compare` marks it breaking.                                                                             | AUTH-BIND-04               |
-| T7  | A raw secret written through the API or provisioning is used without a binding.                                                                                | Old keys never sent; unbound refused (fail closed).                                                                                               | AUTH-BIND-01               |
-| T8  | A code path reads a credential without the check (body, SQL param, health check, new code).                                                                    | Plain fields removed; one accessor recording the used set; one send-site check; lint test on `DecryptedSecureJSONData` and `BoundSecret` methods. | AUTH-BIND-12               |
-| T9  | A secret placed in the base URL becomes part of `apiBase` and of a host an attacker picks.                                                                     | Secret references in `url.value` and `path` refused at publish and run time (§6.2).                                                               | AUTH-BIND-02               |
-| T10 | A cross-origin `307`/`308` re-sends a body carrying a secret field.                                                                                            | Refused when the request had a body and a non-empty used set.                                                                                     | AUTH-BIND-02               |
-| T11 | A writer forges editor-visible state to hide a moved destination.                                                                                              | Status comes from `GET credential-status`, computed from the stored envelopes; no `jsonData` copy is trusted.                                     | AUTH-BIND-07               |
-| T12 | The editor's prompt trains admins to re-bind to an attacker's host.                                                                                            | Primary action restores the bound address; re-entry that moves the destination needs a confirmation naming the new host.                          | AUTH-BIND-07               |
-| T13 | A draft with another base URL or positions uses the connection's secret.                                                                                       | Destination and positions come from the manifest actually run; no draft exemption.                                                                | AUTH-BIND-06               |
-| T14 | The envelope (with the secret) leaks via errors, logs, spans, frames or the inspector.                                                                         | `secrets()` covers secret, raw envelope and old keys; refusal messages name keys and reasons, never values; parser errors are fixed strings.      | AUTH-BIND-11               |
-| T15 | Parser differentials (case-insensitive keys, duplicates) let a crafted envelope mean two things.                                                               | Strict parser: exact case, no duplicates or unknown keys, JCS input only; Go/TS differential fuzzing.                                             | AUTH-BIND-01               |
-| T16 | Go and the browser canonicalise URLs differently, so a binding passes or fails wrongly.                                                                        | One renderer (RFC 0008 §6.3), shared fixtures and fuzz target; this RFC adds SQL target fixtures.                                                 | AUTH-BIND-02               |
-| T17 | A rolled-back build reads an envelope as a raw secret, or sends old keys still stored, unchecked.                                                              | New `bound.*` keys; old keys reset by the editor on save and by the purge tool; purge is a rollback prerequisite with a test.                     | AUTH-BIND-01, AUTH-BIND-10 |
-| T18 | Query or Save & test errors shown to query-only users reveal a bound tenant path.                                                                              | Query and Save & test errors carry key and reason only; addresses only from the writer-only `credential-status`; query-only health-call test.     | AUTH-BIND-09               |
-| T19 | A huge or deeply nested envelope costs memory or CPU on every instance load.                                                                                   | 8 KiB cap, flat schema, parsed once per settings version (instance), not per query.                                                               | AUTH-BIND-01               |
-| T20 | A writer replaces only the TLS client certificate and key, or the Basic username, and a gateway routes that identity to their tenant at the unchanged address. | `clientCertDigest` and `basicUser` bound (§6.1) and checked at the send site; stored client certificate re-entered with a new secret.             | AUTH-BIND-03               |
-| T21 | A publisher changes only a parameter `default` that a credential-bearing template renders (`X-Tenant: ${tenant}`).                                             | Parameter definitions are part of `templatesDigest` (`request_changed`); `Compare` marks the change breaking.                                     | AUTH-BIND-08               |
-| T22 | A publisher changes only a connection field's default (used when the stored value is empty or `null`) or its type.                                             | Every field's type and default are in `configDigest` (`config_changed`); `Compare` marks both breaking.                                           | AUTH-BIND-01, AUTH-BIND-08 |
-| T23 | A publisher changes only a credential-bearing SQL statement; a pool opened earlier runs it with the bound password.                                            | `templatesDigest` checked per query before execution, new or reused pool (`request_changed`).                                                     | AUTH-BIND-05               |
+| #   | Threat                                                                                                                                                         | Mitigation                                                                                                                                                | Requirement                |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| T1  | A datasource writer changes the `input` URL or a `template` field to a host they control.                                                                      | `apiBase` bound in the envelope; checked at the send site before any DNS lookup or dial.                                                                  | AUTH-BIND-02               |
+| T2  | A publisher moves a `static`/`template` base URL; every connection sends its credential there.                                                                 | Same check; `Compare` marks it breaking and says connections stop.                                                                                        | AUTH-BIND-02, AUTH-BIND-08 |
+| T3  | Same-origin path change or redirect reaches another tenant on a shared gateway.                                                                                | `apiBase` includes the path prefix, checked at a `/` boundary on the first request; every redirect of a credential-bearing request refused (revision 30). | AUTH-BIND-02               |
+| T4  | A writer turns on skip-verify, sets `serverName` or swaps the CA to impersonate the bound host.                                                                | Transport as resolved by the SDK is bound; stored CA must be re-entered with a new secret.                                                                | AUTH-BIND-03               |
+| T5  | A writer sets SQL `tlsMode: disable` or a new host/port; the password goes in clear text or elsewhere.                                                         | `sqlTarget` and `tlsMode` bound; checked in `FromSettings` before any driver opens.                                                                       | AUTH-BIND-05               |
+| T6  | A publisher moves an API key or a `secret` field into the query string or another header.                                                                      | `positions` bound and enforced by `use`; `Compare` marks it breaking.                                                                                     | AUTH-BIND-04               |
+| T7  | A raw secret written through the API or provisioning is used without a binding.                                                                                | Old keys never sent; unbound refused (fail closed).                                                                                                       | AUTH-BIND-01               |
+| T8  | A code path reads a credential without the check (body, SQL param, health check, new code).                                                                    | Plain fields removed; one accessor recording the used set; one send-site check; lint test on `DecryptedSecureJSONData` and `BoundSecret` methods.         | AUTH-BIND-12               |
+| T9  | A secret placed in the base URL becomes part of `apiBase` and of a host an attacker picks.                                                                     | Secret references in `url.value` and `path` refused at publish and run time (§6.2).                                                                       | AUTH-BIND-02               |
+| T10 | A cross-origin `307`/`308` re-sends a body carrying a secret field.                                                                                            | Every redirect refused when the used set is non-empty (revision 30), so no hop re-sends or drops a body.                                                  | AUTH-BIND-02               |
+| T11 | A writer forges editor-visible state to hide a moved destination.                                                                                              | Status comes from `GET credential-status`, computed from the stored envelopes; no `jsonData` copy is trusted.                                             | AUTH-BIND-07               |
+| T12 | The editor's prompt trains admins to re-bind to an attacker's host.                                                                                            | Primary action restores the bound address; re-entry that moves the destination needs a confirmation naming the new host.                                  | AUTH-BIND-07               |
+| T13 | A draft with another base URL or positions uses the connection's secret.                                                                                       | Destination and positions come from the manifest actually run; no draft exemption.                                                                        | AUTH-BIND-06               |
+| T14 | The envelope (with the secret) leaks via errors, logs, spans, frames or the inspector.                                                                         | `secrets()` covers secret, raw envelope and old keys; refusal messages name keys and reasons, never values; parser errors are fixed strings.              | AUTH-BIND-11               |
+| T15 | Parser differentials (case-insensitive keys, duplicates) let a crafted envelope mean two things.                                                               | Strict parser: exact case, no duplicates or unknown keys, JCS input only; Go/TS differential fuzzing.                                                     | AUTH-BIND-01               |
+| T16 | Go and the browser canonicalise URLs differently, so a binding passes or fails wrongly.                                                                        | One renderer (RFC 0008 §6.3), shared fixtures and fuzz target; this RFC adds SQL target fixtures.                                                         | AUTH-BIND-02               |
+| T17 | A rolled-back build reads an envelope as a raw secret, or sends old keys still stored, unchecked.                                                              | New `bound.*` keys; old keys reset by the editor on save and by the purge tool; purge is a rollback prerequisite with a test.                             | AUTH-BIND-01, AUTH-BIND-10 |
+| T18 | Query or Save & test errors shown to query-only users reveal a bound tenant path.                                                                              | Query and Save & test errors carry key and reason only; addresses only from the writer-only `credential-status`; query-only health-call test.             | AUTH-BIND-09               |
+| T19 | A huge or deeply nested envelope costs memory or CPU on every instance load.                                                                                   | 8 KiB cap, flat schema, parsed once per settings version (instance), not per query.                                                                       | AUTH-BIND-01               |
+| T20 | A writer replaces only the TLS client certificate and key, or the Basic username, and a gateway routes that identity to their tenant at the unchanged address. | `clientCertDigest` and `basicUser` bound (§6.1) and checked at the send site; stored client certificate re-entered with a new secret.                     | AUTH-BIND-03               |
+| T21 | A publisher changes only a parameter `default` that a credential-bearing template renders (`X-Tenant: ${tenant}`).                                             | Parameter definitions are part of `templatesDigest` (`request_changed`); `Compare` marks the change breaking.                                             | AUTH-BIND-08               |
+| T22 | A publisher changes only a connection field's default (used when the stored value is empty or `null`) or its type.                                             | Every field's type and default are in `configDigest` (`config_changed`); `Compare` marks both breaking.                                                   | AUTH-BIND-01, AUTH-BIND-08 |
+| T23 | A publisher changes only a credential-bearing SQL statement; a pool opened earlier runs it with the bound password.                                            | `templatesDigest` checked per query before execution, new or reused pool (`request_changed`).                                                             | AUTH-BIND-05               |
 
 **Residual risks.**
 
@@ -819,8 +815,8 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - `entire_secret_refused_total{manifest, reason}` (RFC 0008's counter, introduced here if this lands
   first) with reasons `credential_unbound`, `api_address_changed`, `tls_changed`, `ca_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
-  `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `credential_set_mismatch`, `request_changed`, `auth_type_changed`, `redirect_outside_api_base`. Draft runs aren't
+  `credential_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
+  `credential_set_mismatch`, `request_changed`, `auth_type_changed` (RFC 0008 adds its OAuth2 reasons). Draft runs aren't
   counted (`observeQuery` already skips them).
 - One `warn` log line per connection instance and reason, with `datasourceUid`, manifest, key name and
   reason; never the secret, envelope, URL path or host. The query span gets a `credential_refused`
@@ -835,7 +831,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - Lint test: no `DecryptedSecureJSONData` outside `pkg/models`; `BoundSecret` exposes no raw value.
 - Runtime tests against `pkg/mockapi` and a trap server that fails the test if reached: changed input
   URL, changed tenant field, static URL changed by a new revision, a `path` template leaving the prefix,
-  same-origin redirect outside the prefix, cross-origin `307` with a body, https→http, skip-verify on, CA
+  any redirect of a credential-bearing request (revision 30, §6.4), https→http, skip-verify on, CA
   swapped, `serverName` set, API key moved to query, secret field moved from header to query, secret in
   `url.value` or `path`, raw old key, malformed envelope, draft with another URL or API key position,
   health check with a moved URL.
@@ -846,8 +842,8 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - Binding details (revision 12): a duplicated base-query key on the first request and on a redirect is
   refused; `credential-status` reports simultaneous mismatches and the bound and current transport; the
   TLS-only downgrade confirmation works after a page reload.
-- Revision 13: an in-prefix redirect
-  from `?api_key=…` sends no `Referer`; an `oauth2Client` with `proxy` parses.
+- Revision 13 (superseded by revision 30): an in-prefix redirect
+  from `?api_key=…` is refused, so no hop and no `Referer` is sent; an `oauth2Client` with `proxy` parses.
 - Kind change without reload: load an HTTP and a SQL envelope once, run a manifest of the other kind and
   assert `credential_kind_changed` in the preflight and at the send site before any network call or dial
   (counted in the metric), then restore the original kind and assert the same loaded envelope works
@@ -857,8 +853,8 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   unmigrated connection) reaches the trap server before the purge, not after; the purge's dry run prints
   no values; the new build refuses a connection holding old keys next to valid envelopes.
 - Binding details: base-URL query tenant changed; base changed from `/api` to `/api/other`; a non-secret
-  request-routing field changed (`config_changed`); proxy switched on; same-prefix redirect putting a
-  header-only secret into the path or a query value; `a%2Fb` after the prefix passes and `%2e%2e` is
+  request-routing field changed (`config_changed`); proxy switched on; a same-prefix redirect refused
+  (`credential_redirect`, revision 30); `a%2Fb` after the prefix passes and `%2e%2e` is
   refused; Save & test with no health request and with a health request that skips a moved secret field;
   SQL Server routed login and a reconnect to another port refused; a CA-only change on a string-provisioned
   connection refused; header positions compared case-insensitively (stored lower-case).
@@ -876,7 +872,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - Revision 22: changing a number connection field used in `request.query` from `"1"` to `" 1 "` is
   refused with `config_changed` (Go/TS digest vectors include this pair, whose digests must differ); a
   same-prefix redirect from a connection-derived `?tenant=a` (not in the base URL) to `?tenant=b`, and
-  one that adds or drops a query key, is refused with `redirect_outside_api_base` and the trap server
+  one that adds or drops a query key, is refused with `credential_redirect` (revision 30) and the trap server
   gets nothing; a query with `params: {"config.tenant": ["other"]}` or `{"__x": …}` is refused (400)
   before any request, and an undeclared param named like a routing field is ignored, so neither
   changes routing nor reaches a credential without `Use`; an `oauth2Client` without `manifest` fails
@@ -1001,7 +997,9 @@ Decided in this draft (stricter option on security, under the owner's decision o
    certificate is refused instead (RFC 0008's `oauth2_client_cert`, revision 28): binding it there
    kept producing composition findings, so that combination is cut to the `RFC backlog`.
 7. **Refuse or strip a credential on a redirect outside the binding?** **Refuse**, as RFC 0008: a
-   silently unauthenticated follow-up hides the problem.
+   silently unauthenticated follow-up hides the problem. Revision 30 goes further: **every** redirect
+   of a credential-bearing request is refused (`credential_redirect`), inside the binding too, because
+   the in-prefix rules kept drawing findings; following them safely is in the `RFC backlog` (#70).
 8. **A `jsonData` display copy of the bindings?** **No** (revision 2): it can be forged to hide a
    warning; the editor asks the backend (`credential-status`).
 9. **Bind secret-field positions before RFC 0008's placements?** **Yes**, as observed positions
@@ -1142,3 +1140,5 @@ Decided in this draft (stricter option on security, under the owner's decision o
 | 106 | Copilot (same comment, closing note)                                                                                                                                                                                                                                                                             | Glossary, §4 non-goal and §14 Q6 still said the client key isn't bound; the SQL connection settings still store it raw                                                                                   | Glossary, §4, §7 assets, R2 and Q6 corrected; `sql-connector.md` notes the proposed move to `bound.*` envelopes — revision 28                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | 107 | Codex (P2, [5037641137](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5037641137))                                                                                                                                                                                                       | `sqlTarget` used the plain `defaultPorts` table, but `FromSettings` dials ClickHouse on the TLS default 9440, so a port-less TLS ClickHouse connection would be refused (`sql_target_changed`)           | Confirmed on `mvp` (`DefaultPort(driver, withTLS)`, `defaultSqlPort(driver, tlsMode)`). `sqlTarget` binds the effective TLS-aware port, same helpers in Go and TypeScript; fixtures for ClickHouse without a port under every TLS mode (§6.1, AUTH-BIND-05) — revision 29                                                                                                                                                                                                                                                                                            |
 | 108 | RFC 0008 cross-check (merged in #74, 2026-12-23)                                                                                                                                                                                                                                                                 | §6.9's amendments to RFC 0008 were to be posted on #74, now merged                                                                                                                                       | This RFC is the amendment: its epic step records them on RFC 0008 (§6.9); references updated — revision 29                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 109 | Codex (P1, [5039411204](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5039411204))                                                                                                                                                                                                       | A same-prefix `301`/`302`/`303` turns a bound POST into a GET and drops a tenant-routing body while keeping the credential                                                                               | Confirmed (Go rewrites the method and drops the body). Fifth finding on in-prefix redirects (rows 33, 60, 67, 82), so cut, not patched: every redirect of a credential-bearing request is refused (`credential_redirect`), same prefix included; the in-prefix rules are removed; following redirects with a method/body check goes to the `RFC backlog` (#70) (§6.4, §9, §14 Q7, AUTH-BIND-02) — revision 30                                                                                                                                                        |
+| 110 | Codex (P2, [5039411215](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5039411215))                                                                                                                                                                                                       | The `oauth2Client` key set dropped RFC 0008's `requestDigest`                                                                                                                                            | Fixed: the key set is RFC 0008's, `requestDigest` included with its preimage and check, plus `proxy` and `templatesDigest`; §6.9 says so (§6.1, §6.9) — revision 30                                                                                                                                                                                                                                                                                                                                                                                                  |
