@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 25)                                                                                                                                                                                            |
+| Status         | Draft (revision 26)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -191,6 +191,7 @@ HTTP credential:
   "clientCertDigest": "none",
   "tlsSkipVerify": false,
   "serverName": "",
+  "authType": "bearer",
   "basicUser": "",
   "positions": ["authorization"],
   "proxy": false,
@@ -292,8 +293,7 @@ ${config.tenantKey}` with a literal tenant removes the routing secret from the u
   breaking (§6.8). This settles
   §14 Q12 the strict way.
 - `sqlTarget`: the driver, the lower-case IDNA host and the port with the driver's default filled in
-  (`defaultPorts`, `endpoint.go:38`). For a connection string (RFC 0002) it's the string's effective
-  target (§6.9).
+  (`defaultPorts`, `endpoint.go:38`).
 - **Transport as the SDK resolves it.** `caDigest` is `sha256:` plus lower-case hex of the CA PEM the
   client actually trusts, so `none` unless `jsonData.tlsAuthWithCACert` is set (HTTP) or the SQL TLS
   settings use a custom CA; `tlsSkipVerify` and `serverName` are the values `HTTPClientOptions` puts
@@ -366,10 +366,7 @@ changed as RFC 0008 describes.
   - `Binding() Binding`: the non-secret bound values, for the checks and `credential-status`.
 
   Redaction doesn't read values either: `models.Settings.Redactor()` returns a redactor built inside
-  `pkg/models` from every envelope's secret, raw envelope string and old raw key, and, for
-  `bound.connectionString` and a legacy `connectionString`, the **parsed password** and its encoded forms
-  too (the envelope's `secret` is the whole string, so a password echoed alone would otherwise pass),
-  with RFC 0002's short-secret withholding and fragment redactor applied to it; and
+  `pkg/models` from every envelope's secret, raw envelope string and old raw key; and
   `ContainsCredential(s string) bool` serves the redirect guard. Nothing else returns a value.
 
 - Every reader calls `Use`: `setAuth`, `requestURL`'s API key, `vars.lookup` (header and query
@@ -450,15 +447,17 @@ manifest declares no health request (`pkg/plugin/datasource.go:310-314`), and a 
 `secret` fields queries use. Before any health result or network call, Save & test therefore runs a
 **binding preflight**, which separates absent from stored credentials: every **stored** `bound.*`
 envelope (the active auth type's credential and any `secret` field) must parse and match the current
-`apiBase`, `configDigest`, `templatesDigest`, transport (client certificate included), `basicUser` and positions, and **all stored envelopes must
+`apiBase`, `configDigest`, `templatesDigest`, transport (client certificate included), the current
+effective `authType`, `basicUser` and positions, and **all stored envelopes must
 share one `setId`** (a partial API update fails here even when the health request doesn't use the
 replaced secret, and when there is no health request; both tested); a **missing** envelope fails only for the active auth
 type's credential, a `required` secret field, or a field the health request uses. An optional secret
 field that was never set stays allowed, as `checkRequiredFields` allows it today
 (`pkg/plugin/required.go`); a query that later needs it fails then with `credential_unbound`. Otherwise
 Save & test fails with the value-free reason. Tests cover a manifest without a health request, a health
-request that doesn't use a moved secret field, and an unset optional secret used only by another query
-(passes).
+request that doesn't use a moved secret field, an unset optional secret used only by another query
+(passes), and an auth-type change (`bearer` → `none`, revision 26) with a stored bearer envelope, both
+with no health request and with a health request that omits the secret (each fails, 0 requests).
 
 **Drafts** (SEC-FR-09, AUTH-BIND-06). Draft runs get no exemption: a draft whose base URL, API key
 position or secret-field positions differ from what a credential was entered for is refused with the
@@ -555,7 +554,7 @@ Grafana's authorization API as RFC 0004 does (fail closed: no ID token or no ans
   key in the same update.
 - **Old keys are purged, not kept.** The binding-aware build can't write settings, so removal is done by
   the writers that can: (1) the config editor resets every old credential key (`password`, `token`,
-  `apiKey`, `config.*`, a credential-bearing `connectionString`, and their per-service forms
+  `apiKey`, `config.*`, and their per-service forms
   `services.<svc>.*` once RFC 0001 lands) in the same `updateBound` call on any save of a connection that still has one,
   not only the key being replaced; (2) `scripts/purge-legacy-secrets.mjs`, shipped with phase 1, uses a
   service-account token to reset those keys on every `yesoreyeram-entire-datasource` connection through
@@ -632,17 +631,10 @@ host and path changes for non-OAuth2 credentials (§6.9).
 - **RFC 0001 (#61).** Its per-service binding in `jsonData` protects against **registry editors**
   (who lack `datasources:write`). Envelopes protect against **datasource writers** too. Per-service keys
   (`services.<svc>.bound.password`) are envelopes with the service's own destination; the two compose.
-- **RFC 0002 (#62).** A connection string carries host and password together, but **not** the CA, which
-  stays a separately writable `secureJsonData` key: a writer with a network position could swap the CA
-  and impersonate the unchanged host. So a credential-bearing string is **not exempt**: it is stored as
-  `bound.connectionString`, a SQL envelope whose `secret` is the string, `sqlTarget` its effective
-  target, and `tlsMode`, `caDigest` and `proxy` the transport it was provisioned with; a CA-only change is
-  refused (`ca_changed`), tested. A separately stored password next to a string is `bound.password` with
-  the same `sqlTarget`. String-provisioned connections are read-only in the editor (RFC 0002 §4.6) and
-  `GET sql/effective` is org-admin-only, so both are **provisioning-only**: the generator computes the
-  envelopes from the string with RFC 0002's parser fixtures; the editor offers no re-entry for them and
-  says "This connection is provisioned; change its provisioning file". This closes the retargeting gap
-  §4.6 there accepts. A cross-RFC note is left on #62.
+- **RFC 0002 (#62)** was dismissed on 2026-12-23 (revision 26 cross-check), so there is no stored
+  connection string and no `bound.connectionString` key: SQL credentials are only `bound.password` and
+  the other `bound.*` envelopes above. The editor-only import idea left in the `RFC backlog` (#70) fills
+  the separate fields, which are bound like any other.
 - **RFC 0004 (#69).** §6.8's draft gate stays; binding is an extra, independent check. RFC 0004's
   statement that `manifests:publish` is credential-bearing becomes narrower: a publisher can still change
   what a query sends **within** the bound destination and positions, not where it goes.
@@ -779,8 +771,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
 - Binding details (revision 12): a duplicated base-query key on the first request and on a redirect is
   refused; `credential-status` reports simultaneous mismatches and the bound and current transport; the
   TLS-only downgrade confirmation works after a page reload.
-- Revision 13: a password echoed alone from a `bound.connectionString` is redacted; a legacy
-  `connectionString` blocks the connection, is purged and counted by the dry run; an in-prefix redirect
+- Revision 13: an in-prefix redirect
   from `?api_key=…` sends no `Referer`; an `oauth2Client` with `proxy` parses.
 - Kind change without reload: load an HTTP and a SQL envelope once, run a manifest of the other kind and
   assert `credential_kind_changed` in the preflight and at the send site before any network call or dial
@@ -1053,3 +1044,6 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 94  | Copilot (security, [4999179467](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4999179467))                                                                                                                                                                                               | §13 called SEC-FR-11 met, but the reviewed tree had no `pkg/plugin/params.go`                                                                                                                            | The claim is true on `mvp` (210c541, #81); the branch was behind, so `mvp` is merged into it in revision 24 and the reviewed tree now has the control; §13 says so                                                                                                                                                                                                                                                                     |
 | 95  | Codex (P1 security, [5014562239](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5014562239))                                                                                                                                                                                              | A writer can switch `jsonData.authType` from `bearer` to `none`, dropping the routing `Authorization` header while a bound `secret` field is still sent                                                  | Every HTTP envelope binds the effective `authType`; a mismatch refuses with `auth_type_changed` before any network call; API-update regression (§6.1, AUTH-BIND-01, AUTH-BIND-03) — revision 25                                                                                                                                                                                                                                        |
 | 96  | Copilot (security, [5014601935](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5014601935))                                                                                                                                                                                               | AUTH-BIND-07 named `tlsClientCert` and `tlsClientKey` as `jsonData` fields                                                                                                                               | Only the `tlsAuth` flag is in `jsonData`; certificate and key are `secureJsonData` keys (§6.6, AUTH-BIND-07) — revision 25                                                                                                                                                                                                                                                                                                             |
+| 97  | Copilot (security, HIGH, PR comment on 847880c, item 1)                                                                                                                                                                                                                                                          | The Save & test preflight did not compare the new HTTP `authType`, so a `bearer` → `none` update could pass with no health request or one that omits the secret                                          | Preflight now matches every stored HTTP envelope against the current effective `authType`; no-health and health-omits-secret regressions added (§6, AUTH-BIND-01) — revision 26                                                                                                                                                                                                                                                        |
+| 98  | Codex (P2, [5033298741](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5033298741)) and Copilot (MEDIUM, PR comment on 847880c, item 2)                                                                                                                                                   | The complete HTTP envelope example omitted the now-required `authType`, so the parser test vector was invalid                                                                                            | `"authType": "bearer"` added to the example — revision 26                                                                                                                                                                                                                                                                                                                                                                              |
+| 99  | RFC 0002 cross-check (dismissed in #62, 2026-12-23)                                                                                                                                                                                                                                                              | The RFC still defined `bound.connectionString`, its parsed-password redaction and its tests for a feature that will not be built                                                                         | Removed; §6.9 records the dismissal, and AUTH-BIND-01 and AUTH-BIND-11 no longer mention connection strings — revision 26                                                                                                                                                                                                                                                                                                              |
