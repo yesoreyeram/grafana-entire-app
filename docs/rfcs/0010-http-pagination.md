@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 42)                                                                                                                                                                                                                                                                    |
+| Status         | Draft (revision 43)                                                                                                                                                                                                                                                                    |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                      |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                             |
 | Area           | manifest, http, security, observability, ui                                                                                                                                                                                                                                            |
@@ -383,8 +383,8 @@ release admission                          // also on every error and cancellati
   200 KiB of headers on every page with tiny bodies stops with `bytes`.
 - **Per-page read limit.** `doJSON`'s limit becomes the **remaining** byte budget, so a hostile page
   can't allocate past the total (`readBody` already reads at most `limit+1`).
-- **Raw bodies** are dropped after rows are extracted, except page 1's and the last page's when the
-  query is inspected (Test tab); their bytes count against the budget.
+- **Raw bodies** are dropped after rows are extracted, for every page, inspected or not (§6.5,
+  revision 43): no upstream body leaves the loop except as frame rows.
 - **Bounded decoding.** The paged path never decodes a page with `json.Unmarshal` or a whole-document
   decode: it decodes with a streaming `json.Decoder` (token by token, `UseNumber`) that charges
   **every** value it builds, unselected subtrees included, against a per-query budget of 1 000 000
@@ -518,22 +518,30 @@ path. It covers:
   `malformed_response`, `status_<code>`, `budget` or `refused`. A malformed upstream response that Go
   quotes in its error text therefore can't reach a span.
 - **Summaries and frame metadata.** `custom.request.url` (page 1's summary) and every `custom.pages[].url`
-  are `paginatedURL`; `executedQueryString` is `<METHOD> <origin>`. Headers and bodies in the summaries are
+  are `paginatedURL`; `executedQueryString` is `<METHOD> <origin>`. Request headers in the summaries are
   redacted exactly like today's page-1 summary (connection secrets in every percent-encoded spelling, as
   SEC-FR-07 and RFC 0008's redaction rules require).
+- **No upstream echoes** (revision 43). Redaction knows connection secrets, not every manifest literal,
+  and an upstream can echo a literal path segment or query key in a response header or body. So a
+  paginated query returns **no** upstream response header, response body preview or error-body snippet
+  in any output, inspected or not, 2xx or error: `custom.response` and every `custom.pages[]` entry
+  carry only status, class, rows, bytes and duration. To see a raw response, an editor runs the request
+  without `pagination` (today's single-request behaviour, unchanged by this RFC). Frame rows are the
+  upstream's answer and are returned as today; credentials belong only in secret connection fields
+  (RFC 0008), never as manifest literals.
 - **Logs and errors.** The query log line records the origin only. Error messages returned in the frame,
   for **every** page including page 1, name the host, the page number and the class above, never the URL
-  or Go's error text; error-body snippets are redacted like page 1's today.
+  or Go's error text; no error-body snippet is included.
 
 Non-paginated queries keep today's `traceableURL`, `summaryURL` and error text unchanged. Tests
 (HTTP-PAG-18): a manifest with a literal token path segment, a literal token as a `request.query` key, a
 secret-like query value and a page-1 path value; an upstream that returns a malformed HTTP response
-echoing the literal key; none of these appears in any span attribute or event, `custom.request`,
-`custom.pages`, `executedQueryString`, log line or frame error.
+echoing the literal key; a 200 page and a 500 page whose headers and bodies echo the literal path
+segment and query key; none of these appears in any span attribute or event, `custom.request`,
+`custom.response`, `custom.pages`, `executedQueryString`, log line or frame error.
 
-**Inspection metadata is bounded.** Inspected queries keep response headers only for page 1 and the last
-page, at most 16 KiB of headers per page and 64 KiB per query (the rest replaced by a "headers
-truncated" marker); per-page summaries of the other pages carry status, rows, bytes and duration only.
+**Inspection metadata is bounded.** Inspected paginated queries keep no response headers or bodies
+(above); each per-page summary carries status, class, rows, bytes and duration only.
 
 **RFC 0009 (#78).** When it lands, its single send-site check (canonical API base with path prefix,
 positions) runs on every page as well; nothing here weakens it, and it isn't a prerequisite because
@@ -577,7 +585,7 @@ func CheckPagedPath(path string) error // strict selector syntax for paginated q
 type pageStop string // end, max_pages, bytes, time, budget, refused, error, cancelled
 type pageResult struct {
     rows      []any
-    pages     []exchange // summaries; bodies only for page 1 and the last page when inspected
+    pages     []exchange // summaries: origin, status, class, rows, bytes, duration; never headers or bodies
     bytes     int
     stop      pageStop
     truncated bool
@@ -587,7 +595,7 @@ func checkPageURL(u, base *url.URL, forms []string, apiKeyParam string) error //
 func refuseRedirects(*http.Request, []*http.Request) error              // pagedClient's CheckRedirect
 ```
 
-**Frame metadata.** `custom.request` and `custom.response` stay page 1's (backward compatible with
+**Frame metadata.** `custom.request` and `custom.response` stay page 1's, in the origin-only, header- and body-free form of §6.5 (same shape, backward compatible with
 `TestTab.tsx` and the query inspector); `custom.pagination = {pages, stop, truncated}` is always set;
 `custom.pages[]` (per-page summaries) is sent **only when the query is inspected**, so dashboard frames
 stay small. The TypeScript types in `RequestDetails.tsx` gain both.
@@ -637,13 +645,13 @@ unchanged.
   **Pages** section: a compact table built from `@grafana/ui` (`InteractiveTable`) with page number,
   status, rows, bytes and duration, and the stop reason as a `Badge` (`end` green, `max_pages` orange,
   errors red, as `StatusBadge` in `RequestDetails.tsx` does) and an accessible label ("Pages of this
-  query"). Each row expands (`renderExpandedRow`) into the existing `RequestDetails` for that page; only
-  page 1 and the last page include response bodies. Truncation shows an `Alert` with severity
+  query"). Each row expands (`renderExpandedRow`) into the page's origin-only request summary; no page
+  shows response headers or bodies (§6.5), and a hint says to turn pagination off to see a raw response. Truncation shows an `Alert` with severity
   `warning`; a refused redirect or a budget stop one with severity `error`, each with the reason and the
   fix. When inferred columns ignored keys first seen after the first row, a short text under the table
   says so.
 - **Query editor and panels.** No new controls; truncation shows as Grafana's standard frame notice on
-  the panel. The query inspector's executed query reads `GET https://…/v1/items (+4 pages)`.
+  the panel. The query inspector's executed query reads `GET https://api.example.com (+4 pages)`, the origin only (§6.5).
 - **Docs.** The manifest reference (README, MAN-NFR-03) gets one example per strategy and says that
   paginated requests follow no redirect.
 
@@ -1026,6 +1034,8 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 227 | Copilot (MEDIUM 1, [comment](https://github.com/yesoreyeram/grafana-entire-app/pull/79#issuecomment-8011425703) on 60a6175) | Span `exception.message` is `redact(err.Error())` (`tracing.go` on `mvp`); a malformed response echoing a literal query-key credential reaches the span                                                                                               | Confirmed. Revision 42: paginated span errors carry only `exception.type` and a fixed `page <n> of <host>: <class>` message, never Go's error text; malformed-response fixture (§6.5, HTTP-PAG-18)                                                                                                                                                       |
 | 228 | Copilot (MEDIUM 2, same comment)                                                                                            | Page-1 `summaryURL` keeps query keys; `custom.request` and `executedQueryString` expose the URL                                                                                                                                                       | Confirmed (`exchange.go:summaryURL` on `mvp`). Third round of findings on URL exposure, so the area is narrowed rather than patched: every URL of a paginated query is `paginatedURL` (origin only) in spans, summaries, `custom.pages`, `executedQueryString`, logs and errors, enforced by one function and a lint test (§6.5, §9, §10, HTTP-PAG-18)   |
 | 229 | Copilot (same comment)                                                                                                      | T11 in §7 still says spans record query keys                                                                                                                                                                                                          | Fixed in revision 42: T11 states the origin-only rule                                                                                                                                                                                                                                                                                                    |
+| 230 | Copilot (MEDIUM 1, [comment](https://github.com/yesoreyeram/grafana-entire-app/pull/79#issuecomment-8012688913) on ecec457) | Redaction knows connection secrets, not manifest literals (`redact.go` on `mvp`); a 200 inspection body or header or a 500 error body echoing a literal path segment or query key is kept                                                             | Confirmed. Stricter fix in revision 43: paginated queries return no upstream response header, body preview or error-body snippet in any output; summaries carry status, class, rows, bytes and duration only; raw bodies dropped for every page; 200/500 echo fixtures (§6.3, §6.5, §8, HTTP-PAG-13, HTTP-PAG-18)                                        |
+| 231 | Copilot (MEDIUM 2, same comment)                                                                                            | §8's executed-query example shows `/v1/items`, contradicting origin-only output                                                                                                                                                                       | Fixed in revision 43: `GET https://api.example.com (+4 pages)`; every example outside the historical appendix checked                                                                                                                                                                                                                                    |
 
 ## Appendix A. Cut in revision 40: cursor and link strategies (history)
 
