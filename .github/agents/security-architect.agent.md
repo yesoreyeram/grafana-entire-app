@@ -98,3 +98,28 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   real databases: a fuzz target that re-lexes with our own lexer can't find a shared misunderstanding.
 - **Anything a caller can make the plugin re-read is throttled per key**, not only single-flighted
   (RFC 0012 §6.4): random values otherwise cost one backend read each.
+
+- **A shared cache keys on what is sent, never on a list of inputs** (RFC 0013, #84): key results on the
+  rendered request (HTTP method, URL, headers, body digest with credentials masked; compiled SQL and
+  bound args) plus a floor of org, UID, an HMAC digest of the **whole** instance settings (unparsed:
+  top-level `URL`, basic-auth fields, raw `jsonData`, every secret), plugin build and manifest revision.
+  Never cache anything user-scoped (allow-list of auth types, checked on the built client options, fail
+  closed), drafts, alert evaluations, errors or partial results. A client-settable flag (`inspect`) is
+  never a cache bypass for ordinary viewers. Budgets nest per org and per connection, so one tenant can't
+  evict another; coalesced followers share the leader's result instead of retrying in a burst.
+- **Recognise safe syntax positively; never enumerate dangerous ones** (RFC 0012 rows 34–89): when a
+  value is placed into a language the plugin only lexes (SQL), accept it only in an explicit allow-list
+  of neighbouring-token pairs and refuse everything else. Each review round of a deny-list found another
+  keyword (`IN`, `TABLE`, `NEXT VALUE FOR`, field notation, executable comments) that changed meaning.
+- **Verify a dependency's behaviour in its pinned source before accepting or rejecting a finding**
+  (`go mod download` and read it; RFC 0012 row 97/98 checked clickhouse-go 2.53 `bind.go`).
+- **Raw upstream answers are an editor's view** (RFC 0014, #95): response headers and body previews go
+  only to users who may run drafts, checked server side and lazily (only when a query asks); every
+  other caller gets the mapped frame and the redacted request. Redaction by value only knows what
+  Entire _sent_: anything quoting an upstream body (previews, error snippets, health messages, inferred
+  columns) must also mask values under credential-like keys structurally, before the cut, and fail
+  closed on malformed input. Header values are allow-listed, never deny-listed.
+- **No accepted residual risk on credential paths** (owner, 2026-12-23: "Agree what ever recommended.
+  Consider no compromise in security."): when an RFC offers "accept the residual risk" versus "bind or
+  refuse", take bind or refuse (RFC 0008 R5 became `requestDigest`, revision 28). The
+  reviews an RFC needs before it merges are in docs/rfcs/README.md, step 3.

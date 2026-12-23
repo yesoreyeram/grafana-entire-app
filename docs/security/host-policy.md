@@ -56,6 +56,24 @@ self-hosted APIs live there; deny them with `denied_hosts` if connections must s
   resolved address.
 - An invalid policy fails closed: every connection reports the config error and sends nothing.
 
+## Monitoring refusals (SEC-FR-08)
+
+Every refusal, from a query, a Save & test, a redirect hop or a database dial, writes one `warn`
+line `Host policy refused a request` with `datasourceUid`, `connector` (`http` or `sql`), `host`
+(as the request or the settings gave it, never the address it resolved to) and `rule`, and counts
+`entire_host_policy_refusals_total{rule,connector}`. The rules are:
+
+| Rule               | Refused because                                                              |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `denied_host`      | the target is in `denied_hosts` or is a cloud metadata hostname              |
+| `not_allowed`      | `allowed_hosts` is set and the target matches neither its names nor networks |
+| `internal_address` | the target resolves to a built-in denied address                             |
+| `scheme`           | the scheme is not `https`, or is `http` while `allow_http` is off            |
+
+Hosts are not metric labels, so series stay bounded; find the host and the connection in the log
+line. A database driver may dial again after a refusal, and each refused dial is reported. A rising
+`internal_address` or `denied_host` count is worth an alert: someone is probing internal targets.
+
 ## Proxies
 
 - `HTTP_PROXY`/`HTTPS_PROXY` set on the Grafana server: the plugin connects to the proxy the

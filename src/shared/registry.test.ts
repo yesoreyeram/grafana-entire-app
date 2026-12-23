@@ -101,7 +101,7 @@ describe('connections', () => {
           uid: 's',
           name: 'Shop',
           type: 'yesoreyeram-entire-datasource',
-          jsonData: { manifest: 'shop', host: 'db', port: 5433, database: 'shop', username: 'ro' },
+          jsonData: { manifest: 'shop', host: 'db', port: 5433, database: 'shop', username: 'ro', tlsMode: 'disable' },
         },
         { uid: 'n', name: 'New', type: 'yesoreyeram-entire-datasource' },
       ]),
@@ -123,7 +123,7 @@ describe('connections', () => {
         manifest: 'shop',
         authType: undefined,
         config: undefined,
-        sql: { host: 'db', port: 5433, database: 'shop', username: 'ro' },
+        sql: { host: 'db', port: 5433, database: 'shop', tlsMode: 'disable', username: 'ro' },
       },
       {
         uid: 'n',

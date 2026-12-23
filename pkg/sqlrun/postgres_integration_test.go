@@ -2,9 +2,9 @@ package sqlrun
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +28,7 @@ func postgresTestEndpoint(t *testing.T) *sqlconn.Endpoint {
 	if host == "" {
 		t.Skip("ENTIRE_TEST_POSTGRES_HOST is not set")
 	}
-	port, err := strconv.Atoi(os.Getenv("ENTIRE_TEST_POSTGRES_PORT"))
-	if err != nil {
-		port = 5432
-	}
+	port := testPort("ENTIRE_TEST_POSTGRES_PORT", 5432)
 	return &sqlconn.Endpoint{
 		Driver:   manifest.DriverPostgres,
 		Host:     host,
@@ -40,6 +37,16 @@ func postgresTestEndpoint(t *testing.T) *sqlconn.Endpoint {
 		Username: os.Getenv("ENTIRE_TEST_POSTGRES_USER"),
 		Password: os.Getenv("ENTIRE_TEST_POSTGRES_PASSWORD"),
 	}
+}
+
+// testPort reads a test database's port from env, or fallback when it is
+// unset or not a port. Scanning into a uint16 refuses values above 65535.
+func testPort(env string, fallback uint16) uint16 {
+	var port uint16
+	if _, err := fmt.Sscan(os.Getenv(env), &port); err != nil || port == 0 {
+		return fallback
+	}
+	return port
 }
 
 // policyDialer allows the test database's network (loopback or a container

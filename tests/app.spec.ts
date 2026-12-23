@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { definitionEditor, replaceDefinition } from './editor';
 import { pick } from './pickers';
 
 const APP = '/a/yesoreyeram-entire-app';
@@ -95,23 +96,42 @@ test.describe('Manifest editor unsaved changes (UI-FR-10)', () => {
   });
 });
 
+test.describe('Manifest editor without the registry (UI-FR-17)', () => {
+  test('offers nothing to save until the registry loads', async ({ page }) => {
+    await page.goto(`${APP}/manifests`);
+    const tile = page.getByRole('main').getByRole('button', { name: /jsonplaceholder/ });
+    await expect(tile).toBeVisible();
+
+    const settings = '**/api/plugins/yesoreyeram-entire-app/settings';
+    await page.route(settings, (route) => route.fulfill({ status: 500, json: { message: 'Database is locked' } }));
+    await tile.click();
+    await expect(page.getByText('Could not load the manifest')).toBeVisible();
+    await expect(page.getByText('Database is locked')).toBeVisible();
+    await expect(definitionEditor(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Publish', exact: true })).toHaveCount(0);
+
+    await page.unroute(settings);
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByText('Valid manifest')).toBeVisible();
+    await expect(definitionEditor(page)).toContainText('jsonplaceholder.typicode.com');
+  });
+
+  test('refuses the name of the create form (REG-FR-17)', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await page.getByRole('textbox', { name: /Name/ }).fill('new');
+    await expect(page.getByText('"new" is reserved. Choose another name.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+  });
+});
+
 test.describe('Manifest schema in the editor (MAN-FR-10)', () => {
-  const editor = (page: import('@playwright/test').Page) => page.locator('.monaco-editor').first();
-
-  async function replaceDefinition(page: import('@playwright/test').Page, text: string) {
-    await editor(page).click();
-    await page.keyboard.press('ControlOrMeta+A');
-    await page.keyboard.press('Delete');
-    await page.keyboard.insertText(text);
-  }
-
   test('suggests manifest properties', async ({ page }) => {
     await page.goto(`${APP}/manifests/new`);
     await replaceDefinition(page, '{\n  \n}');
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('End');
     await page.keyboard.press('Control+Space');
-    const suggestions = editor(page).locator('.suggest-widget');
+    const suggestions = definitionEditor(page).locator('.suggest-widget');
     await expect(suggestions.getByText('schemaVersion', { exact: true })).toBeVisible();
     await expect(suggestions.getByText('queries', { exact: true })).toBeVisible();
   });
@@ -119,7 +139,7 @@ test.describe('Manifest schema in the editor (MAN-FR-10)', () => {
   test('marks properties the schema does not know', async ({ page }) => {
     await page.goto(`${APP}/manifests/new`);
     await replaceDefinition(page, '{"queries": [{"id": "a", "reqest": {"path": "/a"}}]}');
-    await expect(editor(page).locator('.squiggly-warning, .squiggly-error').first()).toBeVisible();
+    await expect(definitionEditor(page).locator('.squiggly-warning, .squiggly-error').first()).toBeVisible();
     await page.getByRole('textbox', { name: /Name/ }).click();
     await expect(page.getByText('/queries/0: unknown property "reqest"')).toBeVisible();
   });

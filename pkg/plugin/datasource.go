@@ -45,8 +45,8 @@ var errNoHostPolicy = errors.New("no host policy is configured for this connecti
 type Datasource struct {
 	uid           string
 	logger        runtimeLogger
-	metrics       queryObserver    // nil means no metrics
-	now           func() time.Time // the clock queries are timed with; nil means time.Now
+	metrics       connectionObserver // nil means no metrics
+	now           func() time.Time   // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
 	policy        *netguard.Policy  // the hosts requests and database dials may reach (SEC-FR-01)
@@ -83,15 +83,16 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 	if err := d.policy.Err(); err != nil {
 		return err
 	}
-	if d.sqlOptions, err = sqlOptions(settings, timeout, d.policy, d.resolver); err != nil {
+	if d.sqlOptions, err = d.sqlOptionsFor(settings, timeout); err != nil {
 		return err
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
 		timeout:       timeout,
-		checkRedirect: redirectPolicy(d.secrets),
+		checkRedirect: redirectPolicy(d.credentials),
 		policy:        d.policy,
 		resolver:      d.resolver,
 		redact:        d.redact,
+		report:        d.reportingTransport,
 	})
 	if err != nil {
 		return err
@@ -167,6 +168,11 @@ type queryModel struct {
 	// body (the Test tab's response details, OBS-FR-05). Every query a user
 	// can run may set it; it only keeps other frames small.
 	Inspect bool `json:"inspect"`
+	// VariableParams lists the params whose value came from a dashboard
+	// variable (set by the frontend when it resolves them). They skip only the
+	// options check (MAN-FR-19): a variable can hold any value, so options are
+	// never an allow-list.
+	VariableParams []string `json:"variableParams"`
 }
 
 // QueryData runs every query. Panels, alert rules and recorded queries all
@@ -228,6 +234,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	if err := checkRequiredParams(qt, params); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
+	if err := checkParamValues(qt, params, qm.VariableParams); err != nil {
+		return userError(backend.StatusBadRequest, err.Error())
+	}
 	v := vars{params: params, settings: d.settings, query: qt, from: q.TimeRange.From, to: q.TimeRange.To}
 	if m.Kind == manifest.KindSQL {
 		return d.sqlQuery(ctx, q, r, qt, v, qm.Draft)
@@ -255,9 +264,12 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
-		return withMeta(userError(backend.StatusBadRequest, err.Error()), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, d.redact(err.Error())), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
+	if frame.Meta != nil {
+		meta.Notices = append(meta.Notices, frame.Meta.Notices...)
+	}
 	frame.SetMeta(meta)
 	d.frameRedactor().apply(frame)
 	return backend.DataResponse{Frames: data.Frames{frame}}

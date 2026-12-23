@@ -25,6 +25,9 @@ interface PackageJSON {
 // and moderate, which the validator's osv-scanner reports from pnpm-lock.yaml. 5.x comes only with
 // @grafana/ui's react-router-dom 5, which the validator attributes to Grafana.
 const MIN_REACT_ROUTER = [7, 18, 3];
+// parse5 before 8.1.1 crashes on crafted HTML (CVE-2026-133245); the plugin validator's osv-scanner
+// fails the package on it, though only jsdom in the unit tests uses it.
+const MIN_PARSE5 = [8, 1, 1];
 
 function readJSON<T>(file: string): T {
   return JSON.parse(readFileSync(file, 'utf8')) as T;
@@ -88,6 +91,13 @@ describe('plugin packaging', () => {
 
       expect(versions.length).toBeGreaterThan(0);
       expect(vulnerable).toEqual([]);
+    });
+
+    it('locks parse5 only at a version without known advisories', () => {
+      const versions = lockedVersions(lockfile, 'parse5');
+
+      expect(versions.length).toBeGreaterThan(0);
+      expect(versions.filter((v) => isBefore(v, MIN_PARSE5))).toEqual([]);
     });
 
     it('lists every ignored advisory in docs/security/audit-exceptions.md', () => {

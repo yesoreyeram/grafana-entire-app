@@ -91,8 +91,8 @@ func TestQueryFramesKeepDataWithoutSecrets(t *testing.T) {
 
 func TestFrameRedactor(t *testing.T) {
 	const secret = `s3c"ret/1`
-	long := frameRedactor{redactable: []string{secret}}
-	short := frameRedactor{short: []string{"Zq"}}
+	long := newFrameRedactor([]string{secret})
+	short := newFrameRedactor([]string{"Zq"})
 	str := func(s string) *string { return &s }
 	raw := func(s string) *json.RawMessage { j := json.RawMessage(s); return &j }
 
@@ -135,7 +135,7 @@ func TestFrameRedactor(t *testing.T) {
 }
 
 func TestFrameRedactorLabels(t *testing.T) {
-	r := frameRedactor{redactable: []string{"secret-host"}, short: []string{"Zq"}}
+	r := newFrameRedactor([]string{"secret-host", "Zq"})
 	f := data.NewField("value", data.Labels{"host": "db.secret-host.local", "Zq": "x"}, []float64{1})
 	frame := data.NewFrame("q", f)
 	r.apply(frame)
@@ -149,7 +149,7 @@ func TestFrameRedactorLabels(t *testing.T) {
 }
 
 func TestFrameRedactorReplacesJSONItCantKeepValid(t *testing.T) {
-	r := frameRedactor{redactable: []string{"12345"}}
+	r := newFrameRedactor([]string{"12345"})
 	frame := data.NewFrame("q", data.NewField("v", nil, []json.RawMessage{json.RawMessage(`{"n":123456}`)}))
 	r.apply(frame)
 	if got := frame.Fields[0].At(0).(json.RawMessage); string(got) != string(maskedJSON) {
@@ -214,13 +214,7 @@ func FuzzFrameRedactorJSON(f *testing.F) {
 		if !json.Valid([]byte(value)) || secret == "" {
 			return
 		}
-		r := frameRedactor{}
-		if len(secret) < minRedactableLen {
-			r.short = []string{secret}
-		} else {
-			r.redactable = []string{secret}
-		}
-		got, _ := r.json(json.RawMessage(value))
+		got, _ := newFrameRedactor([]string{secret}).json(json.RawMessage(value))
 		if !json.Valid(got) {
 			t.Fatalf("json(%q) with secret %q = %q, not valid JSON", value, secret, got)
 		}

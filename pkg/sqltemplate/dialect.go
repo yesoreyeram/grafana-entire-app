@@ -70,12 +70,10 @@ var dialects = map[string]Dialect{
 		hashComments:        true,
 	},
 	MSSQL: {
-		Name:           MSSQL,
-		placeholder:    func(n int) string { return "@p" + strconv.Itoa(n) },
-		rawPlaceholder: regexp.MustCompile(`^@[pP][0-9]`),
-		timeGroup: func(col string, s int64) string {
-			return fmt.Sprintf("DATEADD(second, DATEDIFF_BIG(second, '1970-01-01', %s) / %d * %d, '1970-01-01')", col, s, s)
-		},
+		Name:               MSSQL,
+		placeholder:        func(n int) string { return "@p" + strconv.Itoa(n) },
+		rawPlaceholder:     regexp.MustCompile(`^@[pP][0-9]`),
+		timeGroup:          mssqlTimeGroup,
 		bracketIdentifiers: true,
 	},
 	ClickHouse: {
@@ -103,3 +101,16 @@ func DialectFor(driver string) (Dialect, error) {
 	}
 	return d, nil
 }
+
+// mssqlTimeGroup floors a column to buckets of s seconds counted from 1970.
+// DATEADD takes an int, which overflows for second offsets after 2038, so the
+// bucket start (a bigint) is added as whole days plus the seconds left over
+// (SQL-FR-13). The result is datetime2, whose range covers every column type.
+func mssqlTimeGroup(col string, s int64) string {
+	bucket := fmt.Sprintf("(DATEDIFF_BIG(second, '1970-01-01', %s) / %d * %d)", col, s, s)
+	return fmt.Sprintf("DATEADD(second, CAST(%s %% %d AS int), DATEADD(day, CAST(%s / %d AS int), CAST('1970-01-01' AS datetime2)))",
+		bucket, secondsPerDay, bucket, secondsPerDay)
+}
+
+// secondsPerDay is the length of a SQL Server day; it has no leap seconds.
+const secondsPerDay = 86400
