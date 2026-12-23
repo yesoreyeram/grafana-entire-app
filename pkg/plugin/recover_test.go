@@ -77,10 +77,13 @@ func TestPanicFailsOnlyItsQuery(t *testing.T) {
 	now := time.Now()
 	tr := backend.TimeRange{From: now.Add(-time.Hour), To: now}
 
-	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{Queries: []backend.DataQuery{
-		{RefID: "A", JSON: []byte(`{"queryId":"raw","draft":true}`), TimeRange: tr},
-		{RefID: "B", JSON: []byte(`{"queryId":"raw"}`), TimeRange: tr},
-	}})
+	resp, err := ds.QueryData(context.Background(), &backend.QueryDataRequest{
+		PluginContext: backend.PluginContext{User: registryEditor},
+		Queries: []backend.DataQuery{
+			{RefID: "A", JSON: []byte(`{"queryId":"raw","draft":true}`), TimeRange: tr},
+			{RefID: "B", JSON: []byte(`{"queryId":"raw"}`), TimeRange: tr},
+		},
+	})
 	if err != nil {
 		t.Fatalf("QueryData failed for the whole request: %v", err)
 	}
@@ -127,7 +130,9 @@ func TestPanicInHandlersIsReportedNotRaised(t *testing.T) {
 					got = r
 					return nil
 				})
-				err := ds.CallResource(context.Background(), &backend.CallResourceRequest{Path: "manifest", URL: "manifest?draft=true"}, sender)
+				err := ds.CallResource(context.Background(), &backend.CallResourceRequest{
+					PluginContext: backend.PluginContext{User: registryEditor}, Path: "manifest", URL: "manifest?draft=true",
+				}, sender)
 				if err != nil || got == nil || got.Status != http.StatusInternalServerError {
 					t.Fatalf("want 500 response, got %+v, %v", got, err)
 				}

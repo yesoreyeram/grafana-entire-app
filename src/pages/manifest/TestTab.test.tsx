@@ -40,7 +40,16 @@ const mockFetch = (result: Observable<unknown>) =>
   (getBackendSrv as jest.Mock).mockReturnValue({ fetch: jest.fn(() => result) });
 
 const runTest = async () => {
-  render(<TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />);
+  render(
+    <TestTab
+      name="demo"
+      connections={[connection]}
+      draft={manifest}
+      hasSavedDraft={false}
+      canTestDrafts
+      dirty={false}
+    />
+  );
   fireEvent.click(screen.getByRole('button', { name: /run/i }));
   return screen.findByTestId('test-request');
 };
@@ -86,7 +95,16 @@ describe('TestTab request view (UI-FR-06)', () => {
   it('falls back to the error alone when the backend sent no request summary', async () => {
     mockFetch(throwError(() => ({ data: { message: 'datasource not found' } })));
 
-    render(<TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />);
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={manifest}
+        hasSavedDraft={false}
+        canTestDrafts
+        dirty={false}
+      />
+    );
     fireEvent.click(screen.getByRole('button', { name: /run/i }));
 
     expect(await screen.findByText('datasource not found')).toBeInTheDocument();
@@ -104,7 +122,16 @@ describe('TestTab cancellation (REL-FR-05)', () => {
 
   it('cancels the run in flight from the Cancel button', async () => {
     const aborted = pendingRun();
-    render(<TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />);
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={manifest}
+        hasSavedDraft={false}
+        canTestDrafts
+        dirty={false}
+      />
+    );
     fireEvent.click(screen.getByRole('button', { name: /run/i }));
 
     fireEvent.click(await screen.findByRole('button', { name: /cancel/i }));
@@ -117,7 +144,14 @@ describe('TestTab cancellation (REL-FR-05)', () => {
   it('cancels the run in flight when the tab closes', () => {
     const aborted = pendingRun();
     const { unmount } = render(
-      <TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={manifest}
+        hasSavedDraft={false}
+        canTestDrafts
+        dirty={false}
+      />
     );
     fireEvent.click(screen.getByRole('button', { name: /run/i }));
 
@@ -127,7 +161,16 @@ describe('TestTab cancellation (REL-FR-05)', () => {
   });
 
   it('has no Cancel button when nothing runs', () => {
-    render(<TestTab name="demo" connections={[connection]} draft={manifest} hasSavedDraft={false} dirty={false} />);
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={manifest}
+        hasSavedDraft={false}
+        canTestDrafts
+        dirty={false}
+      />
+    );
     expect(screen.queryByRole('button', { name: /cancel/i })).not.toBeInTheDocument();
   });
 });
@@ -189,5 +232,47 @@ describe('RequestDetails (UI-FR-06)', () => {
   ])('labels status %s as %s', (status, label) => {
     render(<RequestDetails request={request} response={{ status, durationMs: 1, bytes: 0 }} />);
     expect(screen.getByText(label)).toBeInTheDocument();
+  });
+});
+
+describe('TestTab draft runs (SEC-FR-09)', () => {
+  const renderTab = (canTestDrafts: boolean) =>
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={manifest}
+        hasSavedDraft
+        canTestDrafts={canTestDrafts}
+        dirty={false}
+      />
+    );
+  const sentDraftFlag = (fetch: jest.Mock) =>
+    (fetch.mock.calls[0] as unknown as [{ data: { queries: Array<{ draft: boolean }> } }])[0].data.queries[0].draft;
+
+  it('runs the saved draft by default for users who can edit manifests', () => {
+    const fetch = jest.fn(() => of({ data: { results: { A: { frames: [frame(200)] } } } }));
+    (getBackendSrv as jest.Mock).mockReturnValue({ fetch });
+
+    renderTab(true);
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+
+    expect(screen.getByRole('radio', { name: 'Saved draft' })).toBeChecked();
+    expect(sentDraftFlag(fetch)).toBe(true);
+  });
+
+  it('only offers the published manifest to other users, and says why', async () => {
+    const fetch = jest.fn(() => of({ data: { results: { A: { frames: [frame(200)] } } } }));
+    (getBackendSrv as jest.Mock).mockReturnValue({ fetch });
+
+    renderTab(false);
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+
+    expect(screen.getByRole('radio', { name: 'Published' })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Saved draft' })).toBeDisabled();
+    expect(sentDraftFlag(fetch)).toBe(false);
+
+    fireEvent.mouseEnter(screen.getByRole('radio', { name: 'Saved draft' }));
+    expect(await screen.findByText(/only users who can edit manifests can test drafts/i)).toBeInTheDocument();
   });
 });

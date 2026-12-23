@@ -50,11 +50,11 @@ func isCancelled(res backend.DataResponse) bool {
 // request, and answers a failure caused by the cancellation as cancelled.
 // A query that succeeded keeps its result even if the cancellation came
 // right after it.
-func (d *Datasource) runCancellable(ctx context.Context, q backend.DataQuery, rec *queryRecord) backend.DataResponse {
+func (d *Datasource) runCancellable(ctx context.Context, q backend.DataQuery, rec *queryRecord, drafts draftAccess) backend.DataResponse {
 	if callerCancelled(ctx) {
 		return cancelledResponse(nil)
 	}
-	res := d.query(ctx, q, rec)
+	res := d.query(ctx, q, rec, drafts)
 	if res.Error != nil && callerCancelled(ctx) {
 		return cancelledResponse(res.Frames)
 	}

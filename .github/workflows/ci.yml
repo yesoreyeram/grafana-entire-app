@@ -151,7 +151,8 @@ jobs:
       - run: mise run audit:frontend
       - run: mise run govulncheck
       - name: gosec
-        run: gosec -quiet -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
+        # -nosec: the Grafana plugin validator ignores #nosec comments, so CI does too (CI-FR-07).
+        run: gosec -quiet -nosec -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
       - uses: github/codeql-action/upload-sarif@v4
         if: always() && hashFiles('gosec.sarif') != ''
         with:
@@ -200,15 +201,20 @@ jobs:
           PLUGIN_ID: ${{ steps.metadata.outputs.plugin-id }}
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
-      # Every analyzer the plugin catalog runs on the packaged zip (CI-FR-03). Errors fail the job;
-      # warnings such as "unsigned plugin" are reported only. The source-code analyzers
-      # (-sourceCodeUri: osv-scanner, gosec, code rules) are not run yet: see CI-FR-03 in
-      # docs/requirements/ci-release.md. The security job covers those with pnpm audit, gosec,
-      # govulncheck and CodeQL.
+      # Every analyzer the plugin catalog runs (CI-FR-03): the package analyzers on the zip and the
+      # source-code analyzers (osv-scanner on pnpm-lock.yaml and go.mod, gosec, govulncheck, code
+      # rules, virus scan) on the tracked source, as the catalog sees it from the repository: a
+      # `git archive` copy, so node_modules and build output are not scanned. Errors (including high
+      # and critical advisories) fail the job; warnings such as "unsigned plugin" are reported only.
       - name: Validate plugin
         run: |
-          docker run --pull=always -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
-            grafana/plugin-validator-cli /archive.zip
+          source_dir="${RUNNER_TEMP}/source"
+          mkdir -p "${source_dir}"
+          git archive HEAD | tar -x -C "${source_dir}"
+          docker run --pull=always \
+            -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
+            -v "${source_dir}:/src:ro" \
+            grafana/plugin-validator-cli -sourceCodeUri file:///src /archive.zip
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 

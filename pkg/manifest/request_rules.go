@@ -87,6 +87,9 @@ func validateRequest(where string, r *Request) error {
 	if err := checkPathTemplate(r.Path); err != nil {
 		return fmt.Errorf("%s: %w", where, err)
 	}
+	if err := checkBodyTemplate(r.Body); err != nil {
+		return fmt.Errorf("%s: %w", where, err)
+	}
 	names := make([]string, 0, len(r.Headers))
 	for name := range r.Headers {
 		names = append(names, name)

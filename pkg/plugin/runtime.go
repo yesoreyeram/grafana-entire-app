@@ -22,6 +22,8 @@ type vars struct {
 	params   map[string]any
 	settings *models.PluginSettings
 	manifest *manifest.Manifest
+	// query declares the params' types; nil for the health request.
+	query    *manifest.QueryType
 	from, to time.Time
 }
 
@@ -37,16 +39,7 @@ func (v vars) lookup(name string) string {
 		return strconv.FormatInt(v.to.UnixMilli(), 10)
 	}
 	if key, ok := strings.CutPrefix(name, "config."); ok {
-		if s, ok := v.settings.SecretConfig[key]; ok && s != "" {
-			return s
-		}
-		if s := stringify(v.settings.Config[key]); s != "" {
-			return s
-		}
-		if v.manifest != nil {
-			return v.manifest.FieldDefault(key)
-		}
-		return ""
+		return stringify(v.configValue(key))
 	}
 	return stringify(v.params[name])
 }
@@ -61,6 +54,70 @@ func (v vars) render(tmpl string, escape func(string) string) string {
 	})
 }
 
+// value returns a reference's value for a whole JSON value in a request body
+// (SEC-FR-10): epoch milliseconds are numbers, number inputs given as numeric
+// text are numbers, everything else keeps its type. A reference with no value
+// is null.
+func (v vars) value(name string) any {
+	switch name {
+	case "__from:ms":
+		return v.from.UnixMilli()
+	case "__to:ms":
+		return v.to.UnixMilli()
+	case "__from", "__to":
+		return v.lookup(name)
+	}
+	if key, ok := strings.CutPrefix(name, "config."); ok {
+		return typed(inputType(v.connectionFields(), key), v.configValue(key))
+	}
+	return typed(inputType(v.queryParams(), name), v.params[name])
+}
+
+func (v vars) connectionFields() []manifest.Input {
+	if v.manifest == nil {
+		return nil
+	}
+	return v.manifest.Connection.Fields
+}
+
+func (v vars) queryParams() []manifest.Input {
+	if v.query == nil {
+		return nil
+	}
+	return v.query.Params
+}
+
+func inputType(inputs []manifest.Input, key string) string {
+	for _, in := range inputs {
+		if in.Key == key {
+			return in.Type
+		}
+	}
+	return ""
+}
+
+// typed turns the numeric text of a number input into a JSON number; any
+// other value is returned as it is.
+func typed(kind string, x any) any {
+	s, ok := x.(string)
+	if !ok || kind != "number" {
+		return x
+	}
+	if manifest.IsNumberText(s) {
+		return json.Number(manifest.TrimNumberText(s))
+	}
+	return x
+}
+
+// renderBody renders a JSON body template by position (SEC-FR-10).
+func (v vars) renderBody(tmpl string) (string, error) {
+	body, err := manifest.RenderJSONBody(tmpl, v.value, stringify)
+	if err != nil {
+		return "", fmt.Errorf("request %w", err)
+	}
+	return body, nil
+}
+
 // stringify turns a param value into text; multi-value params become a comma list.
 func stringify(v any) string {
 	switch t := v.(type) {
@@ -68,6 +125,8 @@ func stringify(v any) string {
 		return ""
 	case string:
 		return t
+	case json.Number:
+		return string(t)
 	case float64:
 		return strconv.FormatFloat(t, 'f', -1, 64)
 	case bool:
@@ -92,7 +151,7 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	if err := checkAuthType(m, v.settings.AuthType); err != nil {
 		return nil, err
 	}
-	if err := checkRequiredFields(m, v); err != nil {
+	if err := checkConnectionFields(m, v); err != nil {
 		return nil, err
 	}
 	if err := manifest.CheckMethod(r.Method); err != nil {
@@ -104,7 +163,11 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	}
 	var body io.Reader
 	if r.Body != "" {
-		body = strings.NewReader(v.render(r.Body, nil))
+		rendered, err := v.renderBody(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = strings.NewReader(rendered)
 	}
 	req, err := http.NewRequestWithContext(ctx, r.MethodOrDefault(), u.String(), body)
 	if err != nil {
@@ -205,6 +268,7 @@ func apiKeyName(m *manifest.Manifest) string {
 }
 
 // toFrame maps a JSON response to a frame using the query type's frame mapping.
+// Notices about the data, such as rounded numbers, are in the frame's meta.
 func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
 	matched, err := manifest.Eval(f.Rows, body)
 	if err != nil {
@@ -220,8 +284,16 @@ func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
 		fields = inferFields(matched)
 	}
 	frame := data.NewFrame(name)
+	var notices []data.Notice
 	for _, fd := range fields {
-		frame.Fields = append(frame.Fields, column(fd, matched))
+		field, notice := column(fd, matched)
+		frame.Fields = append(frame.Fields, field)
+		if notice != nil {
+			notices = append(notices, *notice)
+		}
+	}
+	if len(notices) > 0 {
+		frame.SetMeta(&data.FrameMeta{Notices: notices})
 	}
 	return frame, nil
 }
@@ -248,7 +320,9 @@ func inferFields(rows []any) []manifest.Field {
 }
 
 func kindOf(v any) string {
-	switch v.(type) {
+	switch t := v.(type) {
+	case json.Number:
+		return numberKindOf(t)
 	case float64:
 		return "number"
 	case bool:
@@ -258,20 +332,18 @@ func kindOf(v any) string {
 	}
 }
 
-func column(fd manifest.Field, rows []any) *data.Field {
+// column builds one field of the frame, with a notice when a number field's
+// precision needs the reader's attention (HTTP-FR-13).
+func column(fd manifest.Field, rows []any) (*data.Field, *data.Notice) {
 	switch fd.Type {
 	case "number":
-		vals := make([]*float64, len(rows))
-		for i, r := range rows {
-			vals[i] = toFloat(manifest.EvalOne(fd.Path, r))
-		}
-		return data.NewField(fd.Name, nil, vals)
+		return numberColumn(fd, rows)
 	case "time":
 		vals := make([]*time.Time, len(rows))
 		for i, r := range rows {
-			vals[i] = parseTime(manifest.EvalOne(fd.Path, r))
+			vals[i] = parseTimeIn(manifest.EvalOne(fd.Path, r), fd.Unit)
 		}
-		return data.NewField(fd.Name, nil, vals)
+		return data.NewField(fd.Name, nil, vals), nil
 	case "boolean":
 		vals := make([]*bool, len(rows))
 		for i, r := range rows {
@@ -279,7 +351,7 @@ func column(fd manifest.Field, rows []any) *data.Field {
 				vals[i] = &b
 			}
 		}
-		return data.NewField(fd.Name, nil, vals)
+		return data.NewField(fd.Name, nil, vals), nil
 	default:
 		vals := make([]*string, len(rows))
 		for i, r := range rows {
@@ -288,18 +360,6 @@ func column(fd manifest.Field, rows []any) *data.Field {
 				vals[i] = &s
 			}
 		}
-		return data.NewField(fd.Name, nil, vals)
+		return data.NewField(fd.Name, nil, vals), nil
 	}
-}
-
-func toFloat(v any) *float64 {
-	switch t := v.(type) {
-	case float64:
-		return &t
-	case string:
-		if f, err := strconv.ParseFloat(strings.TrimSpace(t), 64); err == nil {
-			return &f
-		}
-	}
-	return nil
 }

@@ -599,6 +599,159 @@
       "error": "query \"a\" params: \"p\": default \"c\" is not one of the options"
     },
     {
+      "name": "number param default is a JSON number",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": 10
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "number param default is number text",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": " 2.5e3 "
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "number param default is empty text",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": ""
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "number param default is not a number",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": "abc"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"n\": default must be a number, not \"abc\""
+    },
+    {
+      "name": "number param default is a list",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": [1, 2]
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"n\": default must be one number, not a list"
+    },
+    {
+      "name": "number param default that is not a number is shortened",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "n",
+                "type": "number",
+                "default": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              }
+            ],
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\" params: \"n\": default must be a number, not \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\""
+    },
+    {
+      "name": "number connection field default is a boolean",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "f",
+              "type": "number",
+              "default": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"f\": default must be a number, not \"true\""
+    },
+    {
       "name": "multiselect default outside options",
       "manifest": {
         "name": "m",
@@ -2225,6 +2378,68 @@
       "error": "query \"a\": request is only used by http manifests: write the statement in sql"
     },
     {
+      "name": "frame fields in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "frame": {
+              "fields": [
+                {
+                  "name": "n",
+                  "path": "$.n",
+                  "type": "number"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame is only used by http manifests: a sql query's fields come from its columns"
+    },
+    {
+      "name": "frame rows in a sql query",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "frame": {
+              "rows": "$.items"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame is only used by http manifests: a sql query's fields come from its columns"
+    },
+    {
+      "name": "empty frame in a sql query counts as absent",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1",
+            "frame": {
+              "fields": []
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "sql query without sql",
       "manifest": {
         "schemaVersion": 1,
@@ -2640,6 +2855,268 @@
         ]
       },
       "error": "query \"a\": frame.fields[0].path: path \"id\" must start with $"
+    },
+    {
+      "name": "body references inside strings and as whole values",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"q\":\"name:${p}\",\"exact\":${p},\"list\":[${p}]}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "body reference as a key is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{${p}: 1}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "body reference glued to other text is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"a\": 1${p}}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "body reference after a backslash is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"a\": \"\\${p}\"}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "body that is not JSON is rejected",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "params": [
+              {
+                "key": "p"
+              }
+            ],
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "name=${p}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "health body that is not JSON is rejected",
+      "manifest": {
+        "name": "m",
+        "health": {
+          "method": "POST",
+          "path": "/",
+          "body": "{\"a\":}"
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "health: body must be JSON with each ${...} inside a string or used as a whole value"
+    },
+    {
+      "name": "a time field can declare an epoch unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "time",
+                  "unit": "ms"
+                },
+                {
+                  "name": "n",
+                  "path": "$.n",
+                  "type": "time",
+                  "unit": "ns"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an epoch unit outside s, ms, us and ns is rejected (schema)",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "time",
+                  "unit": "h"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /queries/0/frame/fields/0/unit: must be one of \"s\", \"ms\", \"us\", \"ns\""
+    },
+    {
+      "name": "only a time field has an epoch unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "type": "time"
+                },
+                {
+                  "name": "n",
+                  "path": "$.n",
+                  "type": "number",
+                  "unit": "s"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[1].unit: only a time field has a unit"
+    },
+    {
+      "name": "a string field (the default type) has no epoch unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "$.t",
+                  "unit": "ms"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].unit: only a time field has a unit"
+    },
+    {
+      "name": "a field's path is checked before its unit",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            },
+            "frame": {
+              "fields": [
+                {
+                  "name": "t",
+                  "path": "t",
+                  "unit": "ms"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": frame.fields[0].path: path \"t\" must start with $"
     }
   ]
 }

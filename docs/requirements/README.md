@@ -23,7 +23,7 @@ auditing like any built-in datasource.
 | Scalability and performance | [scalability.md](scalability.md)           | `area/scalability`   |
 | Testability and quality     | [testability.md](testability.md)           | `area/testing`       |
 | Build, CI and release       | [ci-release.md](ci-release.md)             | `area/ci`            |
-| Composite manifests         | [composite.md](composite.md)               | `area/composite`     |
+| Query variables             | [variables.md](variables.md)               | `area/variables`     |
 
 ## Conventions
 
