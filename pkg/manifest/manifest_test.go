@@ -19,6 +19,9 @@ func TestParse(t *testing.T) {
 		{name: "input URL by default", raw: `{"queries":[{"id":"a","request":{"path":"/a"}}]}`},
 		{name: "static URL without value", raw: `{"url":{"type":"static"},"queries":[{"id":"a"}]}`, wantErr: "url.value is required"},
 		{name: "template URL", raw: `{"url":{"type":"template","value":"https://${config.x}.io"},"connection":{"fields":[{"key":"x"}]},"queries":[{"id":"a"}]}`},
+		{name: "param key names a connection field", raw: `{"queries":[{"id":"a","params":[{"key":"config.token"}]}]}`, wantErr: `key "config.token" is reserved`},
+		{name: "param key names a built-in", raw: `{"queries":[{"id":"a","params":[{"key":"__from"}]}]}`, wantErr: `key "__from" is reserved`},
+		{name: "param key with underscore", raw: `{"queries":[{"id":"a","params":[{"key":"_page"},{"key":"config"}]}]}`},
 		{name: "unknown URL type", raw: `{"url":{"type":"ftp"},"queries":[{"id":"a"}]}`, wantErr: "url.type must be"},
 	}
 	for _, tt := range tests {

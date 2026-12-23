@@ -425,3 +425,41 @@ func TestPostgresTimeSeriesFormat(t *testing.T) {
 		t.Errorf("no time column: status %v err %v, want a bad request naming the time column", notime.Status, notime.Error)
 	}
 }
+
+const postgresEchoManifest = `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo",
+	"connection":{"fields":[{"key":"tenant","type":"secret"}]},
+	"queries":[
+		{"id":"table","sql":"SELECT 'tenant ' || ${config.tenant}::text AS echoed"},
+		{"id":"series","format":"time_series","sql":"SELECT now() AS time, ${config.tenant}::text AS tenant, 1.5::float8 AS v"}]}`
+
+// End to end against PostgreSQL: a statement that selects a secret
+// connection field returns it redacted, in values and in series labels
+// (AUTH-NFR-07).
+func TestPostgresFramesHideSecrets(t *testing.T) {
+	const tenant = "tenant-secret-42"
+	ds := databaseDS(t, "ENTIRE_TEST_POSTGRES_", 5432, postgresEchoManifest, nil)
+	ds.settings.SecretConfig["tenant"] = tenant
+
+	table := run(t, ds, `{"queryId":"table"}`)
+	if table.Error != nil {
+		t.Fatal(table.Error)
+	}
+	if got, _ := table.Frames[0].Fields[0].ConcreteAt(0); got != "tenant ***" {
+		t.Errorf("echoed = %v, want the secret redacted", got)
+	}
+
+	series := run(t, ds, `{"queryId":"series"}`)
+	if series.Error != nil {
+		t.Fatal(series.Error)
+	}
+	redacted := false
+	for _, f := range series.Frames[0].Fields {
+		if strings.Contains(f.Name, tenant) || strings.Contains(f.Labels.String(), tenant) {
+			t.Errorf("field %q with labels %v carries the secret", f.Name, f.Labels)
+		}
+		redacted = redacted || f.Labels["tenant"] == masked
+	}
+	if !redacted {
+		t.Errorf("fields %v: want a series labelled tenant=%s", series.Frames[0].Fields, masked)
+	}
+}

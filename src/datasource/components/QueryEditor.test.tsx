@@ -104,3 +104,37 @@ describe('QueryEditor live manifest changes (UI-FR-09)', () => {
     expect(screen.queryByText(/no longer in manifest/)).not.toBeInTheDocument();
   });
 });
+
+describe('QueryEditor loading the manifest (UI-FR-09)', () => {
+  const renderWith = (loadManifest: () => Promise<Manifest>) =>
+    render(
+      <QueryEditor
+        datasource={{ loadManifest, manifestName: 'demo' } as unknown as DataSource}
+        query={{ refId: 'A' }}
+        onChange={jest.fn()}
+        onRunQuery={jest.fn()}
+      />
+    );
+
+  it('shows a placeholder while the manifest loads', () => {
+    renderWith(() => new Promise(() => {}));
+    expect(screen.getByText('Loading manifest')).toBeInTheDocument();
+  });
+
+  it('shows the server message when the manifest cannot be loaded', async () => {
+    renderWith(() => Promise.reject({ data: { message: 'manifest "demo" is not published' } }));
+    expect(await screen.findByText('Could not load manifest demo')).toBeInTheDocument();
+    expect(screen.getByText('manifest "demo" is not published')).toBeInTheDocument();
+  });
+});
+
+describe('QueryEditor choosing a query (UI-FR-09)', () => {
+  it('starts the new query from its defaults and runs it', async () => {
+    const { onChange, onRunQuery } = renderEditor({ params: { q: 'abc' } });
+    const picker = await screen.findByRole('combobox', { name: 'Query' });
+    fireEvent.change(picker, { target: { value: 'Users' } });
+    fireEvent.keyDown(picker, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledWith({ refId: 'A', queryId: 'users', params: {} });
+    expect(onRunQuery).toHaveBeenCalledTimes(1);
+  });
+});
