@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                           |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 10)                                                                                                                                                                                                                                             |
+| Status         | Draft (revision 11)                                                                                                                                                                                                                                             |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                               |
 | Created        | 2026-12-20                                                                                                                                                                                                                                                      |
 | Area           | security, registry, ui                                                                                                                                                                                                                                          |
@@ -253,7 +253,15 @@ exactly what they see today.
   slot, retained conflicts) leave them **absent**, because legacy inline drafts never carry them; RFC
   0006 reads absent fields as `unknown`, reason `legacy` (fail closed). **Use this version** stores
   `contributorsState: "unknown"` (unless both sides are known) with the union of the known
-  contributors and the caller, as RFC 0006 §6.2 defines (row 105).
+  contributors and the caller, as RFC 0006 §6.2 defines (row 105). **An inline copy that matches a
+  live draft by digest downgrades it (row 113):** equal bytes don't prove a common author (a legacy
+  writer can save the same content on its own, and inline copies carry no provenance), so the merge
+  row that drops such a copy (§6.7) keeps the live draft's known `contributors` but sets
+  `contributorsState: "unknown"` and `unknownReason: "legacy"` (an already `unknown` draft keeps its
+  first reason, RFC 0006's sticky rule and is not rewritten, so the step stays idempotent) and, when
+  the state changes, gives the draft a new `draftEtag` in the same write, so a
+  publish preview made while the draft still read as fully known is refused with `409` `conflict` and
+  re-previewed with the downgraded attribution. Content is never changed by this.
 - **`provenance`** (RFC 0006 §6.4) holds RFC 0006's confidential per-revision provenance records,
   keyed by name and revision. It never decides whether a write is allowed: every bound below is
   checked on the envelope **without** this section, and only then are provenance records evicted,
@@ -509,7 +517,8 @@ registry/ensure-migrated` is the **explicit exception class** `AppAccessNoInput`
   `GET internal/manifests/{name}` serves the published manifest whatever the state (published entries
   are public anyway); `GET internal/drafts/{name}` refuses draft runs until migrated.
 - **Legacy reads while not migrated.** While the migration is `pending` (no full-set write since the
-  upgrade) or `blocked` (§6.7), `GET drafts` and `GET manifests/{name}/draft` serve the inline drafts to
+  upgrade) or `blocked` (§6.7), `GET drafts` and `GET manifests/{name}/draft` serve the inline drafts
+  **and inline empty entries** (as `placeholder: true`, §6.7 row 112) to
   readers from `jsonData` with `legacy: true` and `source: "inline"` (same authorization), next to any
   envelope drafts (`source: "envelope"`), so readers can inspect what to publish or discard; `migration`
   and `reason` say why. **Source-aware remediation:** when both sets hold a draft under one name (a
@@ -611,13 +620,14 @@ registry/ensure-migrated` is the **explicit exception class** `AppAccessNoInput`
   (`updatedAt` from another replica proves nothing about order). For each inline draft, with `d` its
   content digest:
 
-  | Envelope state for the name                                                 | Result                                                                                                                                                                                           |
-  | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-  | live draft with digest `d`, a tombstone with `d`, or a conflict with `d`    | dropped: it is exactly what is already stored, or what was removed                                                                                                                               |
-  | live draft with another digest                                              | kept under `conflicts` (new `conflictId`)                                                                                                                                                        |
-  | placeholder                                                                 | kept under `conflicts`; the placeholder stays until a reader picks                                                                                                                               |
-  | tombstones none of which is `d`, or the name reported by `removedFilter`    | kept under `conflicts`, and a `conflict` placeholder (new `draftId`, `draftEtag`) is created in the same write so the name can be listed, loaded and resolved (§6.1); never silently resurrected |
-  | nothing (no draft, placeholder, conflict, tombstone or `removedFilter` hit) | added as a new draft (new `draftId`, `draftEtag`, no `contributors`)                                                                                                                             |
+  | Envelope state for the name                                                 | Result                                                                                                                                                                                              |
+  | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | live draft with digest `d`                                                  | dropped (the content is already stored), and the live draft's authorship is downgraded to `unknown`, reason `legacy`, with a new `draftEtag` (§6.1, row 113): equal bytes don't prove equal authors |
+  | a tombstone with `d`, or a conflict with `d`                                | dropped: it is exactly what was removed, or what is already retained (conflicts carry no contributors)                                                                                              |
+  | live draft with another digest                                              | kept under `conflicts` (new `conflictId`)                                                                                                                                                           |
+  | placeholder                                                                 | kept under `conflicts`; the placeholder stays until a reader picks                                                                                                                                  |
+  | tombstones none of which is `d`, or the name reported by `removedFilter`    | kept under `conflicts`, and a `conflict` placeholder (new `draftId`, `draftEtag`) is created in the same write so the name can be listed, loaded and resolved (§6.1); never silently resurrected    |
+  | nothing (no draft, placeholder, conflict, tombstone or `removedFilter` hit) | added as a new draft (new `draftId`, `draftEtag`, no `contributors`)                                                                                                                                |
 
   A reader resolves a conflict with **Use this version** or **Discard** (§6.5): both name the
   `conflictId` and carry the name's combined `etag` as precondition, so a stale page or a second copy
@@ -626,6 +636,11 @@ registry/ensure-migrated` is the **explicit exception class** `AppAccessNoInput`
   leave `jsonData` in the same write as the merge. An `inline_drafts_merged` log gives counts only. The
   "nothing" row is safe because removal evidence for a name is never fully dropped (`removedFilter`,
   §6.1); a test prunes a name's last tombstone for space and then replays the removed version.
+  **Authorship test (row 113):** a legacy writer saves bytes identical to a known-authorship envelope
+  draft; after the merge the draft lists its known contributors, reads `unknown` (reason `legacy`),
+  has a new `draftEtag`, a preview made before the merge is refused at publish, and the publication's
+  attribution (RFC 0006 §6.4) records `unknown`; a replay of the same copy onto the now-unknown draft
+  changes nothing.
 
 - **Retained empty entries, on every migration step (row 106).** An entry in `jsonData` with neither
   `current` nor `draft` reveals a never-published name. A legacy replica's `DiscardDraft`
@@ -633,8 +648,34 @@ registry/ensure-migrated` is the **explicit exception class** `AppAccessNoInput`
   can leave one before the evidence-only envelope is created. So the first migration **and every later
   merge** move them out in the same write as the inline drafts: a name the envelope already holds (a
   live draft, placeholder or conflict) just leaves `jsonData`; any other name becomes a `connections`
-  placeholder (new `draftId`, `draftEtag`), as the first migration already does (row 100). If even
-  the placeholders don't fit, the step is blocked like any merge. Tests: a legacy discard of a
+  placeholder (new `draftId`, `draftEtag`), as the first migration already does (row 100). An empty
+  entry whose name `removedFilter` reports, or that has a tombstone, is removed from `jsonData`
+  without a placeholder (it holds no content, and a removed name never comes back). If even the
+  placeholders don't fit, the step is blocked like any merge.
+  **Empty entries are visible and removable while blocked (row 112).** The UI drops them from settings
+  (§6.8), so the legacy reads list them too: `GET drafts` returns each inline empty entry as
+  `{name, etag, placeholder: true, legacy: true, source: "inline"}` (`etag` is the legacy entry's own
+  tag; no connection lookup on the list, which stays one settings read), and `GET manifests/{name}/draft?source=inline`
+  answers `{stale, etag, placeholder: true, legacy: true, source: "inline"}`, both under the
+  draft-reader rule. They are removed with RFC 0004's **delete** route (`manifests:delete`, body
+  `{etag, force, source: "inline"}`, the `etag` being the legacy entry's tag, `409` `conflict` when it
+  changed): it is **connection-aware** exactly as RFC 0004's delete is: when connections reference the
+  name it is refused with RFC 0004's in-use answer listing only the connections the caller may see,
+  and only an explicit `force` removes it (audited with the full count, AUD-FR-04); discard is not
+  offered for an empty entry, because RFC 0004's discard keeps an entry that connections reference.
+  The same write adds the name to `removedFilter` (fixed size, reserved inside `draftsBudget`, so this
+  evidence always fits; while the first migration is blocked, the evidence-only envelope above is
+  created), so a legacy replay of the empty entry is dropped by the next merge rather than reborn as
+  a placeholder. A source-aware delete of a name that also has an envelope draft or placeholder
+  touches only the inline entry. Readers see these entries in the remediation `Alert` list as
+  "Empty name kept for connections". The `Alert` and health (`reason: "capacity"`) state how many
+  of the blocked bytes are placeholders, so an operator can tell a placeholder-dominated block from a
+  draft-dominated one. Test: a **placeholder-dominated budget** (enough empty entries, some referenced
+  by connections, that their placeholders alone exceed the bound, with no inline drafts) is listed to
+  a reader, a non-forced delete of a referenced name is refused with the filtered list, forced and
+  unreferenced deletes succeed one write each, the next full-set write merges, health reports
+  `complete`, and a legacy replay of a deleted empty name leaves `jsonData` without a placeholder; a
+  non-reader sees none of these names. Tests: a legacy discard of a
   never-published draft after migration, and blocked cleanup that leaves an empty entry, both followed
   by the next full-set write (the name leaves `jsonData`; health reports `complete` only then).
 
@@ -741,8 +782,9 @@ registry/migrate`, or a full-set writer's page load does, after the rollout) lea
   `draft` and every entry without a published `current`, **whatever `format` says**: while the
   migration is `pending` or `blocked` the settings still hold format-1 inline drafts, and today's
   `normalize` (`src/shared/registry.ts` on `mvp`) passes them through to every page. Readers get inline
-  drafts only through the gated legacy reads of `GET drafts` and `GET manifests/{name}/draft` (§6.5,
-  `legacy: true`). The settings API itself still returns them until cutover (R5, R6); the UI never
+  drafts **and inline empty entries** only through the gated legacy reads of `GET drafts` and
+  `GET manifests/{name}/draft` (§6.5, `legacy: true`); an empty entry's tile offers only **Delete**
+  (with RFC 0004's in-use confirmation and **Delete anyway** for `canDelete`), §6.7 (row 112). The settings API itself still returns them until cutover (R5, R6); the UI never
   shows them to a non-reader. The editor takes `expected` from the combined `etag`. Tests: as a
   non-reader during a `pending` and a `blocked` upgrade, no draft-only tile, badge or draft content is
   rendered.
@@ -1170,3 +1212,5 @@ handled by the add-only merge (§6.7).
 | 109 | Copilot (4999239120; review of 3ff3d23 #3, high)                         | A release-A registration after the last release-B registration restores `plugins:write` and removes `drafts:read`, leaving excess privilege and broken draft runs after A drains.                                                                                 | Fixed by adopting RFC 0004 §6.5: release B checks the managed account at start-up and every 5 minutes (`entire_datasource_permissions_mismatch`, health `datasourcePermissions`), draft runs fail closed meanwhile, and the upgrade note's required final step re-registers release B after the drain; late-registration and recovery test in phase 1's definition of done (§12).                                                                                                                                                                                                                                                                                                                                                                                   |
 | 110 | Copilot (review of 3ff3d23 #5, medium)                                   | The restart CI step always expected automatic recovery, though §6.4 allows platforms with no commit-unique proof, which need an operator reseed.                                                                                                                  | Fixed: the CI step follows phase 0 (h): automatic recovery where proof exists, otherwise locked drafts, the audited reseed and then save and run; a Go test covers both paths (§9).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | 111 | Claude (decision)                                                        | Decision 11 (only full-set writers cause the migration write, so R5's pre-migration window has no time bound) still asked for an owner decision; Copilot's review of 3ff3d23 repeats that.                                                                        | Confirmed without waiting (docs/rfcs/README.md): the exposure isn't new, closes at the first full-set writer's page load and is visible in health, a gauge and an alert; the alternative is an unfenced write caused by a non-writer (RFC 0004 row 91). R5 goes into the acceptance record as a remaining limit. Convergence: revision 9 answered 18 rows (87–104); this round has 5 findings plus 1 cross-check, four of them alignment with RFC 0004's existing contracts and none caused by revision 9's fixes.                                                                                                                                                                                                                                                  |
+| 112 | Copilot (re-review of f438979 #1, medium)                                | When the placeholders for retained empty entries alone don't fit, the merge blocks; the UI drops those entries and the legacy reads exposed only inline drafts, so no reader could see or remove them and cutover stayed blocked.                                 | Fixed (§6.5, §6.7, §6.8): while not migrated, the legacy reads list inline empty entries (`placeholder: true`, `legacy: true`, `source: "inline"`, the legacy entry's `etag`) to readers only; RFC 0004's delete route removes them source-aware and connection-aware (in-use refusal with the filtered list, `force` with `manifests:delete`, audited), recording the name in the fixed-size `removedFilter` in the same write so the evidence always fits and a replay is dropped; the alert and health say how much of a block is placeholders. Placeholder-dominated budget test through cutover.                                                                                                                                                               |
+| 113 | Copilot (re-review of f438979 #2, medium)                                | Equal content digests don't prove equal authorship: dropping a legacy inline copy that matches a known-authorship envelope draft kept a falsely `known` contributor set for a later publication.                                                                  | Fixed, stricter option (§6.1, §6.7 merge table): the match is still dropped (content unchanged) but the live draft becomes `contributorsState: "unknown"`, `unknownReason: "legacy"`, keeping its known contributors (RFC 0006 §6.2's sticky rule), with a new `draftEtag` so a preview made while it read as known is refused. Test covers the collision, the stale preview and the publication's attribution. No RFC 0006 contract change: it already reads `unknown`/`legacy` this way. Convergence: 18 → 7 → 2 findings (rows 87–104, 105–111, 112–113); neither was caused by revision 10's fixes beyond row 112 extending row 106.                                                                                                                            |
