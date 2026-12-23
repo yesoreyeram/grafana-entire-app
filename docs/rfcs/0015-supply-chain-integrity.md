@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                     |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 1)                                                                                                                        |
+| Status         | Draft (revision 2)                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                         |
 | Created        | 2026-12-23                                                                                                                                |
 | Area           | security, ci                                                                                                                              |
@@ -53,17 +53,17 @@ and documented verification for operators.** It changes no runtime code, no plug
 
 Evidence from `mvp` at `0bc9492`:
 
-| #   | Where                                                | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| E1  | `.github/workflows/ci.yml:171` (job `build`, `env:`) | `GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}` is a **job-level** env var, so it is in the environment of `pnpm install`, `mise run build:frontend` (webpack, SWC, loaders and plugins from `node_modules`), `mise run build:all` (mage, `go` toolchain downloads) and the validator container. `ci.yml` runs on `pull_request` and on pushes to `main` and `mvp`; branches pushed to this repository (RFC and requirement branches written by scheduled agents, the Copilot coding agent, Dependabot after its own secrets are configured) receive repository secrets. `ignore-scripts=true` (`.npmrc`) stops install scripts, not build-time code. Line 183 then signs PR builds. |
-| E2  | all 7 workflows, 33 `uses:` lines                    | Every action is referenced by a tag. A compromised or repointed tag runs attacker code with the job's token and secrets, as in the March 2025 `tj-actions/changed-files` incident (CVE-2025-30066), where retagged versions dumped CI secrets into public logs.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| E3  | `ci.yml:214`                                         | `docker run --pull=always grafana/plugin-validator-cli` runs whatever `latest` is at that minute, inside the job that holds the signing token (E1), with the archive and source mounted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| E4  | `mise.toml:7-14`                                     | `node = "24"` resolves to the newest 24.x at install time; no `mise.lock`, so tool downloads (node, go, pnpm, golangci-lint, gosec, govulncheck, mage) are not checked against recorded checksums. CI-NFR-04 makes mise the single entry point, so every CI job inherits this.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| E5  | `.github/workflows/release.yml`                      | One job with `contents: write` runs checkout, the full build and the upload; signing is commented out; no attestation, SBOM or checksum file; nothing stops a tag push by anyone with write access from publishing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| E6  | `.github/workflows/cp-update.yml`                    | No `permissions:` block (the job gets the repository's default `GITHUB_TOKEN` permissions) and a long-lived PAT (`GH_PAT_TOKEN`) with `contents`, `pull requests` **and `workflows`** write, passed to a tag-pinned third-party action on a schedule. A PAT with `workflows: write` can rewrite every workflow in this RFC.                                                                                                                                                                                                                                                                                                                                                                                    |
-| E7  | `.github/dependabot.yml`                             | npm updates have a 5-day `cooldown`; `github-actions` and `gomod` have none. `gomod` version updates are limited by `allow` to `grafana-plugin-sdk-go`, so every other Go module (database drivers, `x/net`, OpenTelemetry) is only updated when an advisory triggers a security update. No `docker` ecosystem.                                                                                                                                                                                                                                                                                                                                                                                                |
-| E8  | repository root                                      | No `SECURITY.md` (SEC-NFR-04, P1 Todo); no documented way for an operator to verify a release.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| E9  | CI                                                   | Nothing checks workflows themselves: a new workflow with `pull_request_target`, an unpinned action, `${{ github.event.* }}` interpolated into `run:`, or missing `permissions` would pass review unnoticed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| #   | Where                                                | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E1  | `.github/workflows/ci.yml:171` (job `build`, `env:`) | `GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}` is a **job-level** env var, so it is in the environment of `pnpm install`, `mise run build:frontend` (webpack, SWC, loaders and plugins from `node_modules`), and `mise run build:all` (mage, `go` toolchain downloads). (The validator container gets no `-e`, so it can't read the token; its risk is tampering, E3.) `ci.yml` runs on `pull_request` and on pushes to `main` and `mvp`; branches pushed to this repository (RFC and requirement branches written by scheduled agents, the Copilot coding agent, Dependabot after its own secrets are configured) receive repository secrets. `ignore-scripts=true` (`.npmrc`) stops install scripts, not build-time code. Line 183 then signs PR builds. |
+| E2  | all 7 workflows, 33 `uses:` lines                    | Every action is referenced by a tag. A compromised or repointed tag runs attacker code with the job's token and secrets, as in the March 2025 `tj-actions/changed-files` incident (CVE-2025-30066), where retagged versions dumped CI secrets into public logs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| E3  | `ci.yml:214`                                         | `docker run --pull=always grafana/plugin-validator-cli` runs whatever `latest` is at that minute, with the archive and source mounted, before the archive is signed and uploaded (E1).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| E4  | `mise.toml:7-14`                                     | `node = "24"` resolves to the newest 24.x at install time; no `mise.lock`, so tool downloads (node, go, pnpm, golangci-lint, gosec, govulncheck, mage) are not checked against recorded checksums. CI-NFR-04 makes mise the single entry point, so every CI job inherits this.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| E5  | `.github/workflows/release.yml`                      | `permissions: read-all` at top level, and one job with `contents: write` runs checkout, the full build and the upload; signing is commented out; no attestation, SBOM or checksum file; nothing stops a tag push by anyone with write access from publishing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| E6  | `.github/workflows/cp-update.yml`                    | No `permissions:` block anywhere (the job gets the repository's default `GITHUB_TOKEN` permissions) and a long-lived PAT (`GH_PAT_TOKEN`) with `contents`, `pull requests` **and `workflows`** write, passed to a tag-pinned third-party action on a schedule. A PAT with `workflows: write` can rewrite every workflow in this RFC.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| E7  | `.github/dependabot.yml`                             | npm updates have a 5-day `cooldown`; `github-actions` and `gomod` have none. `gomod` version updates are limited by `allow` to `grafana-plugin-sdk-go`, so every other Go module (database drivers, `x/net`, OpenTelemetry) is only updated when an advisory triggers a security update. No `docker` ecosystem.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| E8  | repository root                                      | No `SECURITY.md` (SEC-NFR-04, P1 Todo); no documented way for an operator to verify a release.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| E9  | CI                                                   | Nothing checks workflows themselves: a new workflow with `pull_request_target`, an unpinned action, `${{ github.event.* }}` interpolated into `run:`, or missing `permissions` would pass review unnoticed. Also: `bundle-stats.yml:12-15` grants `pull-requests: write` at top level on `pull_request`, and `is-compatible.yml` has no top-level `permissions`.                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 ### 3.2 Why now
 
@@ -143,32 +143,44 @@ Evidence from `mvp` at `0bc9492`:
   workflow run on a same-repository branch; environment secrets only to jobs that declare the environment
   and pass its protection rules.
 - In `release.yml`, the token is passed through `env:` of the **single** signing step, never at job or
-  workflow level, and never to a step that runs code from `node_modules` other than `@grafana/sign-plugin`
-  itself, which is pinned in `pnpm-lock.yaml` and already a devDependency.
+  workflow level, and never to a step that runs anything but `sign-plugin` from the signing manifest
+  below.
 - The token gets the narrowest scope Grafana offers (`plugins:write` on the plugin's access policy) and an
   expiry of at most one year; the owner rotates it and records the date in `SECURITY.md`'s maintainer
   section (no value, only the date).
+- **Signing manifest.** `.github/sign/package.json` and its lockfile pin `@grafana/sign-plugin` to an exact version (today it is
+  `^4.0.0` in the root `package.json`), with `ignore-scripts=true` in `.github/sign/.npmrc`, so the `sign`
+  job installs only that package's tree and an ordinary dependency PR can't change what runs next to the
+  token. CODEOWNERS covers it through `/.github/`.
 
 ### 6.2 Release workflow (CI-SC-06, CI-SC-07, CI-FR-04)
 
-`release.yml` becomes four jobs; the top level is `permissions: {}`.
+`release.yml` becomes five jobs; the top level is `permissions: {}` (replacing today's `read-all`). Every
+job sets `cache: false` on `jdx/mise-action` and uses no `actions/cache` or `setup-*` caching, so no cache
+written by a PR or branch run can reach a release job (T13). Every step that isn't a pinned marketplace
+action (checkout, artifact transfer, attestation, release upload) calls a mise task (CI-NFR-04).
 
-| Job       | Trigger and environment                                   | `permissions`                                              | Steps                                                                                                                                                                                                                                                                                                                                        |
-| --------- | --------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `verify`  | `push` of `v*` tags                                       | `contents: read`                                           | Check out with `persist-credentials: false`; fail unless the tag is annotated, points at a commit on `main`, and equals `v` + `package.json` `version`; fail unless `CHANGELOG.md` has a section for the version.                                                                                                                            |
-| `build`   | needs `verify`                                            | `contents: read`                                           | `mise run setup`, `mise run build:frontend`, `mise run build:all`; run the pinned validator (§6.4); generate the SBOM (§6.5); upload `dist/` and the SBOM as a workflow artifact. **No secrets.**                                                                                                                                            |
-| `sign`    | needs `build`; `environment: release` (required reviewer) | `contents: read`, `id-token: write`, `attestations: write` | Check out (`persist-credentials: false`); `pnpm install --frozen-lockfile` (install scripts stay disabled, so nothing in `node_modules` runs at install); download the build artifact; run only `pnpm exec sign-plugin` with the token in **that step's** `env`; zip; write `SHA256SUMS`; attest provenance for the zip and the SBOM (§6.3). |
-| `publish` | needs `sign`                                              | `contents: write`                                          | Download the signed zip, `SHA256SUMS` and SBOM; create a **draft** GitHub release named after the tag with the changelog section as notes. The owner publishes the draft.                                                                                                                                                                    |
+| Job       | Trigger and environment                                           | `permissions`                                              | Steps                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------- | ----------------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify`  | `push` of `v*` tags, or `workflow_dispatch` (dry run)             | `contents: read`                                           | Checkout with `fetch-depth: 0`, then `git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"` (checkout doesn't keep the annotated tag object); `mise run release:verify` fails unless the tag is annotated, its commit is an ancestor of `origin/main`, the tag equals `v` + `package.json` `version` or a prerelease of it (`v1.0.0-rc.N`), and `CHANGELOG.md` has a section for that version. Tag and version reach the task through `env:`, never interpolated into `run:` (T11).                 |
+| `sbom`    | needs `verify`                                                    | `contents: read`                                           | Fresh checkout; `mise run sbom` reads only `go.mod`/`go.sum` and `pnpm-lock.yaml`/`package.json` with generators pinned in `mise.toml`; **no install, no build** (§6.5). Uploads the SBOM and records its SHA-256 as a job output.                                                                                                                                                                                                                                                                      |
+| `build`   | needs `verify`                                                    | `contents: read`                                           | `mise run setup`, `build:frontend`, `build:all`, `validate` (pinned validator, §6.4); `mise run package:dist` writes `dist.tar` (tar keeps the executable bit on `gpx_*`, which artifact upload drops) and its SHA-256 as a job output. **No secrets.**                                                                                                                                                                                                                                                 |
+| `sign`    | needs `build`, `sbom`; `environment: release` (required reviewer) | `contents: read`, `id-token: write`, `attestations: write` | Fresh checkout; mise-action with `install_args: node pnpm` only; `pnpm install --frozen-lockfile --dir .github/sign` installs **only** the signing manifest (§6.1); download `dist.tar` and the SBOM and check both digests against the `build` and `sbom` outputs; `mise run sign` (token in that step's `env` only); `mise run package` renames `dist` to `yesoreyeram-entire-app/`, zips, checks `test -x` on every `gpx_*`, writes `SHA256SUMS`; attest provenance for the zip and the SBOM (§6.3). |
+| `publish` | needs `sign`                                                      | `contents: write`                                          | Download the zip, `SHA256SUMS` and SBOM; `sha256sum -c SHA256SUMS`; create a **draft** GitHub release named after the tag with the changelog section as notes. Skipped for `workflow_dispatch` dry runs. The owner publishes the draft.                                                                                                                                                                                                                                                                 |
 
 The `sign` job executes no code built from the repository and no build tooling: it runs `sign-plugin`
-(pinned in `pnpm-lock.yaml`) and its own dependency tree, `zip`, `sha256sum` and the attestation actions
-only. Splitting `build` from `sign` means a compromised build
-dependency can alter the artifact (which provenance then records faithfully as built from this commit) but
-can't read the signing token or forge an attestation for a different commit.
+from its own exact-version manifest and lockfile, `zip`, `sha256sum` and the attestation actions only.
+Splitting `build` from `sign` means a compromised build dependency can alter the artifact (which provenance
+then records faithfully as built from this commit, T9) but can't read the signing token or forge an
+attestation for a different commit; the digest checks catch an artifact swapped between jobs.
 
 Phase 0 gate G2 decides whether `grafana/plugin-actions/build-plugin` (pinned by SHA) can be used with its
 `attestation` input instead of hand-written steps; the RFC requires the job split above either way, so if
 the action can't run signing in a separate job, the release uses the hand-written steps.
+
+**Dry run.** `workflow_dispatch` with a `tag` input runs `verify` through `sign` (the reviewer still
+approves) and skips `publish`; it is how CI-SC-06 is tested without publishing. The tag must still pass
+`verify` (an `-rc.N` prerelease of the current version on `main`).
 
 ### 6.3 Provenance (CI-SC-06)
 
@@ -185,83 +197,110 @@ the action can't run signing in a separate job, the release uses the hand-writte
 - **Actions.** Every `uses:` in `.github/workflows/` is `owner/repo[/path]@<40-hex SHA> # vX.Y.Z`. That
   includes first-party `actions/*`, `github/codeql-action/*` and `grafana/plugin-actions/*` (the latter's
   monorepo tags are `<action>/vX.Y.Z`, so the comment keeps the full tag). Dependabot's `github-actions`
-  ecosystem updates SHA pins and their version comments. Local actions (`./…`) are exempt.
+  ecosystem updates SHA pins and their version comments. Local actions (`./…`) are exempt. A SHA matching
+  the pattern is not enough: zizmor's online `impostor-commit` and `ref-version-mismatch` audits (§6.7)
+  check that the commit belongs to the named repository and that the comment's tag points at it.
 - **Images.** The plugin validator moves to `.github/docker/plugin-validator/Dockerfile` containing only
-  `FROM grafana/plugin-validator-cli:<tag>@sha256:<digest>`; CI builds it with
-  `docker build -q` (no network beyond the pinned base) and runs it **without** `--pull=always`. A
-  Dependabot `docker` entry for that directory keeps the digest current, so the validator still tracks the
-  catalog's rules, a week behind at most.
+  `FROM grafana/plugin-validator-cli:<tag>@sha256:<digest>`; `mise run validate` builds it with
+  `docker build --pull=false` after `docker pull <name>@sha256:<digest>` and runs it **without**
+  `--pull=always`. A Dependabot `docker` entry (`directory: '/.github/docker/plugin-validator'`) keeps the
+  digest current, so the validator tracks the catalog's rules with a lag of at most about 12 days (weekly
+  schedule plus the 5-day cooldown). Scope: images that run with the repository checkout, build outputs or
+  any secret. The `backend` job's database service containers and the e2e Grafana images (a version
+  matrix from `e2e-version`) run with neither and are exempt; the exemption is listed in
+  `docs/security/audit-exceptions.md`.
 - **Tools.** `mise.toml` pins exact versions (`node = "24.x.y"`) and the repository commits `mise.lock`
-  with per-platform checksums (mise's lockfile; `[settings] lockfile = true`). CI installs with the
-  lockfile enforced, so a tool whose download doesn't match the recorded checksum fails the job. Gate G3
-  confirms the flag that makes mise fail on a mismatch or a missing entry in the pinned mise version.
-- **`jdx/mise-action`** is SHA-pinned and pinned to a mise version (`version:` input) with its
-  `install_args`/checksum input where the action supports one (G3).
+  with per-platform checksums (mise's lockfile; `[settings] lockfile = true`; `experimental = true` is
+  already set). CI installs with the lockfile enforced, so a downloaded tool whose bytes don't match the
+  recorded checksum fails the job. `go:` tools (mage, gosec, govulncheck) are built from source and are
+  covered by `go.sum`/GOSUMDB, not by `mise.lock`. Gate G3 confirms the enforcing flag in the pinned mise
+  version. Dependabot can't update `mise.toml`, so a monthly `mise run tools:outdated` (a scheduled
+  read-only workflow that opens an issue) keeps the pins from going stale.
+- **`jdx/mise-action`** is SHA-pinned and pinned to a mise version (`version:` input).
 
 ### 6.5 SBOM (CI-SC-07)
 
-- One CycloneDX 1.6 JSON document per release, `yesoreyeram-entire-app-X.Y.Z.cdx.json`, merging the Go
-  module graph of the backend binary (`cyclonedx-gomod app -main pkg -json`, run on the same module graph
-  the mage build uses) and the **production** npm dependency tree that ends up in the frontend bundle
-  (`@cyclonedx/cyclonedx-npm --omit dev` against `pnpm-lock.yaml`, or `syft` scanning `dist/` if gate G4
-  shows the npm tool can't read a pnpm lockfile).
-- Both generators are pinned in `mise.toml` (Go tools via `go:` entries like gosec today; the npm tool as
-  a devDependency with `ignore-scripts=true` still in force) and run as `mise run sbom`.
-- The SBOM never includes environment variables, paths of the build machine or secret values; it lists
-  names, versions, licences and package URLs only. A test in `lint:workflows`' sibling task
-  (`mise run sbom:check`) fails if the SBOM lacks `github.com/grafana/grafana-plugin-sdk-go` or
-  `@grafana/ui`, so an empty SBOM can't ship.
+- One CycloneDX 1.6 JSON document per release, `yesoreyeram-entire-app-X.Y.Z.cdx.json`, produced by
+  `cdxgen` (reads `go.mod`/`go.sum` and a pnpm lockfile) in the `sbom` job, from the source tree only.
+  "Production" npm packages are `package.json` `dependencies`; Grafana-provided externals
+  (`@grafana/ui`, `@grafana/data`, `@grafana/runtime`, `react`) are listed with `scope: excluded`, since
+  Grafana, not the archive, ships them. If gate G4 shows `cdxgen` misreads the pnpm 10 lockfile,
+  `cyclonedx-gomod` plus `cyclonedx-cli merge` with a pnpm-aware npm generator is used instead; either way
+  the generators are pinned in `mise.toml`.
+- Generating it in its own job, before and apart from the build, means a compromised build dependency
+  can't write an SBOM that hides itself (T9, T14).
+- The SBOM lists names, versions, licences and package URLs only. `mise run sbom:check` fails if the SBOM
+  lacks `github.com/grafana/grafana-plugin-sdk-go` or the frontend's direct `dependencies`, or contains
+  `GITHUB_`, `RUNNER_` or home-directory paths, so an empty or leaky SBOM can't ship.
 
-### 6.6 Least-privilege workflow tokens (CI-SC-02)
+### 6.6 Least-privilege workflow tokens and secrets (CI-SC-02)
 
 - Every workflow file has a top-level `permissions:` that is `{}` or `contents: read`; any additional
-  scope is declared on the job that needs it, with a comment naming the step that uses it.
-- `cp-update.yml` gets `permissions: {}` (its action uses the PAT, not `GITHUB_TOKEN`). The PAT is
-  replaced by a fine-grained token restricted to this repository with an expiry of at most 90 days, or
-  preferably a GitHub App installation token minted per run (`actions/create-github-app-token`, pinned),
-  so no long-lived credential with `workflows: write` exists (owner decision Q2; stricter option chosen).
-- `persist-credentials: false` on every `actions/checkout` (already true in most jobs; CI-SC-08's zizmor
-  `artipacked` audit enforces it).
+  scope is declared on the job that needs it, with a comment naming the step that uses it. Today
+  `bundle-stats.yml` grants `pull-requests: write` at top level on `pull_request`, `release.yml` uses
+  `read-all`, and `is-compatible.yml` and `cp-update.yml` have no top-level block: phase 1 fixes all four
+  (`bundle-stats` keeps `pull-requests: write` on its job only).
+- **No repository-level secrets.** A same-repository PR runs its own edited workflows with every
+  repository secret, and `lint:workflows` runs the PR's copy, so it catches mistakes, not attacks. Every
+  secret therefore lives in an environment limited to protected refs: the signing token in `release`
+  (`v*` tags), the `cp-update` credential in `maintenance` (`main` only, required reviewer).
+- `cp-update.yml` gets `permissions: {}`, loses its `schedule` (manual `workflow_dispatch` only, from
+  `main`) and declares `environment: maintenance`. Its PAT is replaced by a per-run GitHub App
+  installation token (`actions/create-github-app-token`, pinned) whose private key is a `maintenance`
+  secret; until the App exists, a fine-grained single-repo PAT with ≤ 90-day expiry in the same
+  environment (Q2). That workflow's action rewrites `.config/` by design; it is the sanctioned path for
+  `.config/` changes, and nothing here changes what it does.
+- `persist-credentials: false` on every `actions/checkout` (zizmor's `artipacked` audit enforces it).
 - No workflow uses `pull_request_target` or `workflow_run` with a checkout of PR code. If one is ever
   needed, it needs its own RFC.
 
 ### 6.7 Workflow static analysis (CI-SC-08)
 
-- New mise task `lint:workflows` runs `actionlint` and `zizmor --min-severity medium .github/workflows`
-  (both pinned in `mise.toml`), plus a repository script `scripts/check-workflows.sh` for the rules the
-  tools don't cover:
+- New mise task `lint:workflows` runs `actionlint` and `zizmor --min-severity medium` (both pinned in
+  `mise.toml`) **online** with the job's read-only `GITHUB_TOKEN` (`GH_TOKEN`), so the `impostor-commit`,
+  `ref-version-mismatch`, `ref-confusion` and `known-vulnerable-actions` audits run; zizmor's
+  `unpinned-uses` policy is set to hash-pin everything (`.github/zizmor.yml`). A repository script,
+  `scripts/check-workflows.sh`, adds the rules the tools don't cover:
   1. `GRAFANA_ACCESS_POLICY_TOKEN` appears only in `release.yml`, only under the `env:` of a step in the
-     job with `environment: release`;
-  2. every `uses:` matches the SHA-pin pattern, with a version comment;
-  3. no `docker run` with `--pull=always` or an image without `@sha256:`;
-  4. every workflow has a top-level `permissions:` key.
-- `lint` depends on `lint:workflows`, so `mise run ci` and the existing CI `frontend` job run it with no new
-  job (keeps CI-NFR-02's 15-minute budget). zizmor runs offline (`--offline`), so it needs no token.
-- zizmor findings that are accepted are suppressed with an inline `# zizmor: ignore[<rule>]` comment
-  **and** a row in `docs/security/audit-exceptions.md` (the existing exceptions file) giving the reason;
-  the script fails if a suppression has no row.
+     job with `environment: release`; no workflow uses `toJSON(secrets)`, `secrets: inherit`, a secret
+     in `with:` of a non-allow-listed action, or `${{ secrets.* }}` inside `run:`; `environment: release`
+     appears in no other workflow;
+  2. no `docker run` with `--pull=always`, and every image run with the checkout is digest-pinned
+     (§6.4 scope);
+  3. every workflow has a top-level `permissions:` key;
+  4. every job in `release.yml` has `cache: false` on mise-action and no `actions/cache` or `setup-*`
+     cache input (T13);
+  5. every `# zizmor: ignore[...]` suppression has a row in `docs/security/audit-exceptions.md`.
+- The CI `frontend` job gains an explicit `- run: mise run lint:workflows` step (it runs `typecheck` and
+  `lint:frontend` today, not `lint`); `lint` also depends on it for local `mise run ci`.
 
 ### 6.8 Repository settings (owner checklist, CI-SC-09)
 
 These can't be set from a pull request; phase 1 lists them in the epic and `SECURITY.md`'s maintainer
-section, and the owner ticks them:
+section, and the owner ticks them with the `gh api` output as evidence:
 
 1. Create environment `release`: required reviewer = owner; deployment rule = tags matching `v*` only;
-   move `GRAFANA_ACCESS_POLICY_TOKEN` into it and delete the repository secret.
-2. A tag ruleset for `v*`: only the owner (or a release team) may create, update or delete; no force-push.
+   move `GRAFANA_ACCESS_POLICY_TOKEN` into it and delete the repository secret. Create `maintenance`
+   (`main` only, required reviewer) for the `cp-update` credential. Evidence:
+   `gh api repos/yesoreyeram/grafana-entire-app/environments/release` and `actions/secrets` (empty).
+2. A tag ruleset for `v*`: only the owner may create, update or delete; no force-push; **no bypass for
+   GitHub Actions or apps**. Evidence: `gh api repos/yesoreyeram/grafana-entire-app/rulesets`.
 3. Branch ruleset on `main` (and `mvp` while it is the integration branch): required status checks include
-   `lint:workflows`; changes to `.github/workflows/**` require a code-owner review (`CODEOWNERS` entry
-   `/.github/ @yesoreyeram`, added by this RFC).
-4. Actions settings: "Require actions to be pinned to a full-length commit SHA" (GitHub's org/repo policy,
-   if available on the plan, gate G1); default `GITHUB_TOKEN` permission "read"; "Allow GitHub Actions to
-   create and approve pull requests" off.
+   the `frontend` job; code-owner review for `CODEOWNERS` paths. `CODEOWNERS` (added by this RFC) names
+   the owner for `/.github/`, `mise.toml`, `mise.lock`, `.npmrc`, `package.json`, `pnpm-lock.yaml`,
+   `go.mod`, `go.sum`, `Magefile.go` and `scripts/check-workflows.sh`: these decide what the release and
+   the lint execute.
+4. Actions settings: "Require actions to be pinned to a full-length commit SHA" if available (gate G1);
+   default `GITHUB_TOKEN` permission "read"; "Allow GitHub Actions to create and approve pull requests"
+   off.
 5. Enable private vulnerability reporting and Dependabot security updates.
 
 ### 6.9 Dependabot (CI-SC-04, SEC-NFR-02)
 
-- `cooldown: default-days: 5` for `github-actions`, `gomod` and the new `docker` entry, as npm has.
-- `gomod`: drop the `allow` list; group minor and patch updates (`groups: go-minor-patch`) so all modules
-  are updated weekly without a PR per module. `grafana-plugin-sdk-go` keeps its own group.
+- `cooldown: { default-days: 5 }` for `github-actions`, `gomod` and the new `docker` entry, as npm has.
+- `gomod`: drop the `allow` list and add groups, SDK first because the first matching group wins:
+  `groups: { sdk: { patterns: ['github.com/grafana/grafana-plugin-sdk-go'] }, go-minor-patch: { patterns: ['*'], update-types: [minor, patch] } }`.
+- `docker`: `directory: '/.github/docker/plugin-validator'`, weekly.
 - Security updates are not subject to cooldown (Dependabot's default), so advisories still land at once.
 
 ### 6.10 `SECURITY.md` (CI-SC-10, SEC-NFR-04)
@@ -278,6 +317,12 @@ signing token's rotation date.
 - No open RFC changes workflows; RFC 0007 (#73) and later runtime RFCs inherit the baseline.
 - CI-FR-07 (no `#nosec`) and CI-FR-03 (validator) are kept; the validator only changes how it is pinned.
 - `copilot-setup-steps.yml` must keep working for the Copilot agent: it gains SHA pins only.
+- CI-NFR-04 (CI only calls mise tasks) is marked `Done` but `ci.yml` already runs `pnpm exec jest`, raw
+  `gosec`, raw `docker run`, and `is-compatible.yml` runs `pnpm run build`. This RFC adds mise tasks
+  `release:verify`, `sbom`, `sbom:check`, `validate`, `package:dist`, `sign`, `package` and
+  `lint:workflows`, moves the validator `docker run` into `validate`, and states the exception: pinned
+  marketplace actions (checkout, artifacts, attestation, release upload, mise-action) are steps, not tasks.
+  The other raw steps are left to CI-NFR-04's owner.
 
 ## 7. Security considerations
 
@@ -285,20 +330,24 @@ Threat model: the assets are the signing token, the release artifacts and the tr
 them, and the repository's workflows. Attackers: a compromised upstream action, image, tool or package; a
 malicious or compromised PR branch in this repository (human or agent); a stolen long-lived PAT.
 
-| #   | Threat                                                                                                                         | Mitigation                                                                                                                                                                                                                                                                                              | Requirement        |
-| --- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| T1  | Build-time code from `node_modules` or the Go toolchain on a PR branch reads `GRAFANA_ACCESS_POLICY_TOKEN` and exfiltrates it. | Token removed from `ci.yml`; environment secret of `release`, available only to the `sign` job for `v*` tags after reviewer approval; passed to one step's `env`.                                                                                                                                       | CI-SC-03, CI-SC-09 |
-| T2  | A repointed action tag runs attacker code with job secrets and token.                                                          | SHA pins for every `uses:`; Dependabot updates with a 5-day cooldown; lint fails on tag refs.                                                                                                                                                                                                           | CI-SC-01, CI-SC-04 |
-| T3  | A repointed `latest` validator image reads the mounted source and archive or tampers with the job.                             | Digest-pinned base in a Dockerfile, no `--pull=always`; the build job that runs it has no secrets.                                                                                                                                                                                                      | CI-SC-04           |
-| T4  | A tampered tool download (node, go, linters) during `mise install`.                                                            | Exact versions and `mise.lock` checksums, enforced in CI (gate G3).                                                                                                                                                                                                                                     | CI-SC-05           |
-| T5  | Anyone with write access pushes a `v*` tag and publishes a release.                                                            | Tag ruleset; `release` environment approval before signing; `verify` job requires an annotated tag on `main` matching `package.json`; `publish` only creates a **draft**.                                                                                                                               | CI-SC-06, CI-SC-09 |
-| T6  | A job with `contents: write` runs untrusted build code and pushes to the repository or edits releases.                         | Only `publish` has `contents: write`, and it runs no repository code; top-level `permissions: {}`/`read` everywhere.                                                                                                                                                                                    | CI-SC-02           |
-| T7  | A long-lived PAT with `workflows: write` (cp-update) is stolen and used to rewrite workflows, including release.               | Per-run GitHub App token or a 90-day fine-grained single-repo PAT; `permissions: {}`; workflow changes need code-owner review.                                                                                                                                                                          | CI-SC-02, CI-SC-09 |
-| T8  | Operators can't distinguish a genuine release from a hand-uploaded zip.                                                        | Provenance attestation bound to `release.yml` and the tag; `SHA256SUMS`; verification doc.                                                                                                                                                                                                              | CI-SC-06           |
-| T9  | A compromised build dependency alters the artifact and the release ships it with a valid signature and provenance.             | Not prevented by provenance (it records what was built); mitigated by lockfiles, cooldowns, govulncheck/osv-scanner in the validator, and the SBOM, which lets operators and us find affected releases quickly. Residual risk stated, not accepted silently: reproducible builds are a later idea (§4). | CI-SC-07           |
-| T10 | A new workflow introduces `pull_request_target`, template injection or persisted credentials.                                  | `lint:workflows` (zizmor, actionlint, script) in the required `frontend` job; code-owner review of `.github/`.                                                                                                                                                                                          | CI-SC-08           |
-| T11 | Script injection through the tag name or changelog text in the release job.                                                    | Tag and version passed to scripts through `env:`, never interpolated into `run:`; zizmor `template-injection` audit.                                                                                                                                                                                    | CI-SC-08           |
-| T12 | The SBOM leaks build-environment data.                                                                                         | Generators emit package metadata only; `sbom:check` rejects documents containing `GITHUB_`, `RUNNER_`, home paths or any value matching a configured secret name.                                                                                                                                       | CI-SC-07           |
+| #   | Threat                                                                                                                                                                                                                                           | Mitigation                                                                                                                                                                                                                                                                                                                                                                 | Requirement        |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| T1  | Build-time code from `node_modules` or the Go toolchain on a PR branch reads `GRAFANA_ACCESS_POLICY_TOKEN` and exfiltrates it.                                                                                                                   | Token removed from `ci.yml`; environment secret of `release`, available only to the `sign` job for `v*` tags after reviewer approval; passed to one step's `env`.                                                                                                                                                                                                          | CI-SC-03, CI-SC-09 |
+| T2  | A repointed action tag runs attacker code with job secrets and token.                                                                                                                                                                            | SHA pins for every `uses:`; Dependabot updates with a 5-day cooldown; lint fails on tag refs.                                                                                                                                                                                                                                                                              | CI-SC-01, CI-SC-04 |
+| T3  | A repointed `latest` validator image reads the mounted source and archive or tampers with the job.                                                                                                                                               | Digest-pinned base in a Dockerfile, no `--pull=always`; the build job that runs it has no secrets.                                                                                                                                                                                                                                                                         | CI-SC-04           |
+| T4  | A tampered tool download (node, go, linters) during `mise install`.                                                                                                                                                                              | Exact versions and `mise.lock` checksums, enforced in CI (gate G3); `go:` tools built from source are covered by `go.sum`/GOSUMDB.                                                                                                                                                                                                                                         | CI-SC-05           |
+| T5  | Anyone with write access pushes a `v*` tag and publishes a release.                                                                                                                                                                              | Tag ruleset; `release` environment approval before signing; `verify` job requires an annotated tag on `main` matching `package.json`; `publish` only creates a **draft**.                                                                                                                                                                                                  | CI-SC-06, CI-SC-09 |
+| T6  | A job with `contents: write` runs untrusted build code and pushes to the repository or edits releases.                                                                                                                                           | Only `publish` has `contents: write`, and it runs no repository code; top-level `permissions: {}`/`read` everywhere.                                                                                                                                                                                                                                                       | CI-SC-02           |
+| T7  | A long-lived PAT with `workflows: write` (cp-update) is stolen and used to rewrite workflows, including release.                                                                                                                                 | No repository-level secrets: the credential lives in the `maintenance` environment (`main` only, reviewer); per-run GitHub App token or a 90-day fine-grained single-repo PAT; `permissions: {}`; workflow changes need code-owner review.                                                                                                                                 | CI-SC-02, CI-SC-09 |
+| T8  | Operators can't distinguish a genuine release from a hand-uploaded zip.                                                                                                                                                                          | Provenance attestation bound to `release.yml` and the tag; `SHA256SUMS`; verification doc.                                                                                                                                                                                                                                                                                 | CI-SC-06           |
+| T9  | A compromised build dependency alters the artifact and the release ships it with a valid signature and provenance.                                                                                                                               | Not prevented by provenance (it records what was built); mitigated by lockfiles, cooldowns, govulncheck/osv-scanner in the validator, digest checks between jobs, and the SBOM (generated apart from the build, §6.5), which lets operators and us find affected releases quickly. Residual risk stated, not accepted silently: reproducible builds are a later idea (§4). | CI-SC-07           |
+| T10 | A new workflow introduces `pull_request_target`, template injection or persisted credentials.                                                                                                                                                    | `lint:workflows` (zizmor, actionlint, script) in the required `frontend` job; code-owner review of `.github/`.                                                                                                                                                                                                                                                             | CI-SC-08           |
+| T11 | Script injection through the tag name or changelog text in the release job.                                                                                                                                                                      | Tag and version passed to scripts through `env:`, never interpolated into `run:`; zizmor `template-injection` audit.                                                                                                                                                                                                                                                       | CI-SC-08           |
+| T12 | The SBOM leaks build-environment data.                                                                                                                                                                                                           | Generators emit package metadata only; `sbom:check` rejects documents containing `GITHUB_`, `RUNNER_`, home paths or any value matching a configured secret name.                                                                                                                                                                                                          | CI-SC-07           |
+| T13 | Cache poisoning: a cache written by a PR or `main` run (mise install directory, pnpm store) is restored in a release job, so a poisoned `node` runs `sign-plugin` with the token. `mise.lock` checksums are checked at download, not on restore. | `cache: false` on mise-action and no `actions/cache`/`setup-*` caching in every `release.yml` job; `check-workflows.sh` rule 4; zizmor `cache-poisoning` audit.                                                                                                                                                                                                            | CI-SC-08, CI-SC-06 |
+| T14 | A compromised build dependency writes an SBOM that hides itself, and `sign` attests it.                                                                                                                                                          | SBOM generated in its own `sbom` job from lockfiles only, no install or build; `sign` checks its digest.                                                                                                                                                                                                                                                                   | CI-SC-07           |
+| T15 | A PR pins an action to a commit from a fork's network (impostor commit) or a SHA that doesn't match its version comment.                                                                                                                         | zizmor online audits `impostor-commit` and `ref-version-mismatch` with the read-only token.                                                                                                                                                                                                                                                                                | CI-SC-01, CI-SC-08 |
+| T16 | A same-repository PR edits a workflow to read any repository secret (App key, PAT).                                                                                                                                                              | No repository-level secrets; environments restricted to `main` or `v*` with reviewers; CODEOWNERS on `.github/`, lockfiles and build files.                                                                                                                                                                                                                                | CI-SC-02, CI-SC-09 |
 
 Nothing here weakens an existing control: `ignore-scripts`, frozen lockfiles, CodeQL, gosec, govulncheck,
 `pnpm audit` and the validator all stay, and fork PRs still get no secrets.
@@ -318,14 +367,14 @@ No product UI changes. Contributor-facing copy:
 
 - The release run summary (`$GITHUB_STEP_SUMMARY`) lists the zip digest, the attestation URLs and the SBOM
   component count.
-- No plugin metrics change. CI duration is tracked against CI-NFR-02; `lint:workflows` must add under 30 s.
+- No plugin metrics change. CI duration is tracked against CI-NFR-02: the epic records measured p50 durations of the PR pipeline before and after phase 1, and `lint:workflows` must add under 30 s. The release workflow is outside that budget.
 
 ## 10. Testing and docs
 
 - `scripts/check-workflows.sh` has a test fixture directory (`scripts/testdata/workflows/`) with one bad
   workflow per rule (token in `ci.yml`, tag-pinned `uses`, `--pull=always`, missing `permissions`) and a
   good one; `mise run test:scripts` checks each bad fixture fails with its rule and the good one passes.
-- A dry-run release on a fork or a `v0.0.0-rc.N` tag exercises the four jobs end to end before phase 2 is
+- A `workflow_dispatch` dry run with an `-rc.N` prerelease tag of the current version exercises `verify` through `sign` end to end before phase 2 is
   marked done; the run's attestation is verified with `gh attestation verify` and the SBOM with
   `sbom:check`.
 - Docs: `SECURITY.md`, `docs/security/verifying-releases.md`, `docs/development.md` section, README link,
@@ -353,12 +402,12 @@ cyclonedx generators) to maintain; repository settings depend on the owner.
 
 ## 13. Rollout
 
-| Phase | Content                                                                                                                                                                                                                   | Done when                                                                                                          |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| 0     | Gates G1–G4 (below), each with evidence in the epic.                                                                                                                                                                      | Each gate has a recorded result; any "no" updates this RFC by amendment before phase 1.                            |
-| 1     | **Token out of PR CI** (CI-SC-03 for `ci.yml`), SHA pins and digest-pinned validator (CI-SC-01, CI-SC-04), Dependabot changes, top-level permissions (CI-SC-02), `SECURITY.md` (CI-SC-10), owner checklist items 1, 4, 5. | `ci.yml` has no signing token or sign step; the repository secret is deleted; lint script passes on all workflows. |
-| 2     | Release workflow split, environment, provenance, SBOM, verification doc (CI-SC-06, CI-SC-07, CI-FR-04), owner checklist item 2.                                                                                           | A `v0.0.0-rc.1` dry run produces a draft release whose zip and SBOM verify with `gh attestation verify`.           |
-| 3     | `mise.lock` and exact tool versions (CI-SC-05), `lint:workflows` with zizmor and actionlint required on `main` (CI-SC-08), CODEOWNERS, owner checklist item 3, cp-update token (Q2).                                      | `mise run ci` passes from a clean checkout with the lockfile enforced; the bad-workflow fixtures fail as expected. |
+| Phase | Content                                                                                                                                                                                                                                                                                                                               | Done when                                                                                                          |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 0     | Gates G1–G4 (below), each with evidence in the epic.                                                                                                                                                                                                                                                                                  | Each gate has a recorded result; any "no" updates this RFC by amendment before phase 1.                            |
+| 1     | **Token out of PR CI** (CI-SC-03 for `ci.yml`), SHA pins and digest-pinned validator (CI-SC-01, CI-SC-04), Dependabot changes, top-level permissions in all four workflows named in §6.6 (CI-SC-02), `cp-update` schedule removed and its credential moved to `maintenance`, `SECURITY.md` (CI-SC-10), owner checklist items 1, 4, 5. | `ci.yml` has no signing token or sign step; the repository secret is deleted; lint script passes on all workflows. |
+| 2     | Release workflow split, environment, provenance, SBOM, verification doc (CI-SC-06, CI-SC-07, CI-FR-04), owner checklist item 2.                                                                                                                                                                                                       | A `v0.0.0-rc.1` dry run produces a draft release whose zip and SBOM verify with `gh attestation verify`.           |
+| 3     | `mise.lock` and exact tool versions (CI-SC-05), `lint:workflows` with zizmor and actionlint required on `main` (CI-SC-08), CODEOWNERS, owner checklist item 3, cp-update token (Q2).                                                                                                                                                  | `mise run ci` passes from a clean checkout with the lockfile enforced; the bad-workflow fixtures fail as expected. |
 
 Phase 1 is deliberately small and first: E1 is the live exposure.
 
@@ -374,8 +423,8 @@ written, so platform behaviour is a gate, not an assumption:
   with `sign-plugin`. Evidence: the action's README at the pinned SHA.
 - **G3.** The mise version and setting that enforce `mise.lock` checksums in CI, and that `jdx/mise-action`
   honours it.
-- **G4.** Whether `@cyclonedx/cyclonedx-npm` reads a pnpm 10 lockfile or `node_modules` layout; otherwise
-  `syft` on `dist/` (pinned) is used.
+- **G4.** Whether the pinned `cdxgen` reads the pnpm 10 lockfile and the Go module graph correctly
+  (compare with `pnpm list --prod` and `go list -m all`); otherwise the fallback of §6.5.
 
 **Definition of done:** every CI-SC requirement `Done` with its acceptance test; the owner checklist ticked
 in the epic; one real release (not only the dry run) verified by an operator-style check from a clean
@@ -400,5 +449,22 @@ machine; `docs/requirements/security.md` SEC-NFR-02 and SEC-NFR-04 set to `Done`
 
 ## 16. Review log
 
-| #   | Reviewer | Finding | Resolution |
-| --- | -------- | ------- | ---------- |
+| #   | Reviewer                                                | Finding                                                                                                                                              | Resolution                                                                                                                                  |
+| --- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | security-architect (high)                               | Cache poisoning: mise-action caches can carry a poisoned `node` from a branch run into the release `sign` job; checksums aren't rechecked on restore | T13; `cache: false` and no caches in every release job; script rule 4 with fixture (§6.2, §6.7, CI-SC-08)                                   |
+| 2   | security-architect (high); system-design/infra (medium) | `--offline` zizmor disables `impostor-commit`/`ref-version-mismatch`; a fork-network SHA passes the regex                                            | zizmor online with the read-only token; hash-pin policy; T15 (§6.4, §6.7, CI-SC-01)                                                         |
+| 3   | security-architect (high)                               | Other repository secrets (App key, PAT) still reach same-repo PRs; CODEOWNERS too narrow; Q2 schedule removal only in §15                            | No repository-level secrets, `maintenance` environment; CODEOWNERS on lockfiles and build files; schedule removal in §6.6 and CI-SC-02; T16 |
+| 4   | security-architect (medium)                             | SBOM generated in the untrusted build job can hide a compromised dependency                                                                          | Separate `sbom` job from lockfiles only, digest-checked in `sign`; T14 (§6.5)                                                               |
+| 5   | security-architect (medium)                             | `sign` installs the whole devDependency tree; `@grafana/sign-plugin` is `^4.0.0`                                                                     | `.github/sign/` exact-version manifest and lockfile, installed alone (§6.1, CI-SC-03)                                                       |
+| 6   | security-architect (medium)                             | Token lint bypassable via `toJSON(secrets)`, `secrets: inherit`, `with:`, `run:` interpolation, `environment: release` elsewhere                     | Script rule 1 and fixtures extended (§6.7, CI-SC-03)                                                                                        |
+| 7   | security-architect (low); system-design/infra (medium)  | Evidence missed `bundle-stats.yml` top-level `pull-requests: write`, `release.yml` `read-all`, `is-compatible.yml` without top-level permissions     | Added to E5/E9, §6.6 and phase 1                                                                                                            |
+| 8   | security-architect (low)                                | Validator container doesn't receive the token; "a week behind" is ~12 days; `docker build` not provably on the pinned digest                         | E1/E3 corrected; ~12 days; pull by digest and `--pull=false` (§6.4)                                                                         |
+| 9   | security-architect (low)                                | Artifacts not verified between jobs                                                                                                                  | Digest outputs from `build`/`sbom` checked in `sign`; `sha256sum -c` in `publish` (§6.2)                                                    |
+| 10  | system-design/infra (high)                              | Artifact upload drops the executable bit; `sign` must rename `dist` before zipping                                                                   | `dist.tar` between jobs; `package` renames and checks `test -x gpx_*` (§6.2, CI-SC-06)                                                      |
+| 11  | system-design/infra (high)                              | The `frontend` job doesn't run `mise run lint`                                                                                                       | Explicit `lint:workflows` step; acceptance checks the job log (§6.7, CI-SC-08)                                                              |
+| 12  | system-design/infra (high)                              | Raw steps break CI-NFR-04, which is already not true                                                                                                 | New mise tasks for every release step; marketplace actions named as the exception; existing gaps noted (§6.11)                              |
+| 13  | system-design/infra (high)                              | Dry run conflicts with `verify`; checkout drops the annotated tag and can't prove ancestry                                                           | `-rc.N` prereleases accepted; `workflow_dispatch` dry run skips `publish`; `fetch-depth: 0` and explicit tag fetch (§6.2)                   |
+| 14  | system-design/infra (high)                              | `cyclonedx-npm` can't read pnpm; `syft` on a bundle finds nothing; `@grafana/ui` is an external                                                      | `cdxgen` from lockfiles; production = `dependencies`; Grafana externals marked excluded; G4 reworded (§6.5)                                 |
+| 15  | system-design/infra (medium)                            | Invalid Dependabot `groups` syntax; docker directory; mise pins never refreshed                                                                      | Exact YAML with SDK group first; validator directory; monthly `tools:outdated` issue (§6.4, §6.9)                                           |
+| 16  | system-design/infra (medium)                            | "Images used by CI" includes service containers and the e2e matrix                                                                                   | Scope narrowed to images run with the checkout, outputs or secrets; exemptions listed (§6.4, CI-SC-04)                                      |
+| 17  | system-design/infra (low)                               | 15-minute budget can't be shown; `go:` tools not in `mise.lock`; `cp-update` rewrites `.config/` by design; CI-SC-09 evidence not repeatable         | p50 before/after in the epic; GOSUMDB covers `go:` tools (T4); `.config/` note (§6.6); `gh api` evidence (§6.8)                             |
