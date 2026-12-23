@@ -915,7 +915,7 @@ updated; security-architect sign-off recorded in the epic.
 
 ## 14. Open questions and decisions
 
-Decided in this draft (stricter option on security; the owner may revisit):
+Decided in this draft (stricter option on security, under the owner's decision of 2026-12-23 to take the stricter option and not wait for him):
 
 1. **Bind the path prefix or only the origin?** **Path prefix**, as RFC 0008: shared gateways and
    multi-tenant hosts route by path. Cost: an API version bump in a static URL (`/v1` → `/v2`) needs
@@ -940,22 +940,26 @@ Decided in this draft (stricter option on security; the owner may revisit):
 10. **Bind every non-secret connection field (`configDigest`) or only the base URL?** **Every field**, as
     RFC 0008: tenants are also routed through request query values, headers and bodies, which the base
     URL can't show. Cost: any field change needs credentials re-entered.
-11. **Rollback without the purge** (R6). **Owner decision.** This draft takes the strongest option that
+11. **Rollback without the purge** (R6). **Decided** (revision 27, under the owner's rule of 2026-12-23:
+    stricter on security, least privilege). This draft takes the strongest option that
     stays least-privilege: old keys refuse the connection on the new build, the purge is the documented
     upgrade step and rollback prerequisite, and automated purging is rejected (§10 alternative 9). If
-    the owner prefers to grant the app `datasources:write` for an automatic purge, §6.7 changes.
+    the owner prefers to grant the app `datasources:write` for an automatic purge, §6.7 changes. Reason:
+    old keys fail closed on the new build, so the purge only removes inert data; granting the app write
+    on every datasource would widen its privilege for no security gain.
 12. **Publisher changes within the bound base** (R3). **Decided strict** in revision 19 after review
     showed a publisher could drop a routing secret from a request: every request template that uses a
     credential is bound (`templatesDigest`, §6.1) and changing one needs re-entry. Requests that use no
-    credential stay free to change. Still an owner decision to relax, as in RFC 0008.
+    credential stay free to change. Final (revision 27): the stricter option is kept, as in RFC 0008.
 13. **Bind the values callers pick for parameters of credential-bearing requests?** **No** (revision 23),
     with the stricter pieces kept: base-URL query keys are bound on the first request as on every hop,
     whatever renders them; parameter definitions, defaults included, are in `templatesDigest`; a redirect
     keeps the initial request's complete query. Binding every rendered value would make each query with
     a variable (a search term, a resource id, the time range) need re-entry, i.e. credentials couldn't
     be used by queries at all; a parameter's value is the request content the admin delegated to query
-    users by entering the credential for the bound templates (R7). **Owner decision** to confirm, with
-    the reviewer, in the thread.
+    users by entering the credential for the bound templates (R7). **Decided** (revision 27): this is not a
+    finding but a limit of the feature, listed in R7; the destination, positions and templates stay
+    bound, so a caller-chosen value can't move a credential to another host or position.
 
 ## 15. Review log
 
