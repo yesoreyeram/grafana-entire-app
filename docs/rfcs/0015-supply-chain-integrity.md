@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                     |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                       |
+| Status         | Draft (revision 15)                                                                                                                       |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                         |
 | Created        | 2026-12-23                                                                                                                                |
 | Area           | security, ci                                                                                                                              |
@@ -324,7 +324,10 @@ and directories under `dist/` only; no absolute paths, `..`, links or special fi
      cache input (T13);
   5. every `# zizmor: ignore[...]` suppression has a row in `docs/security/audit-exceptions.md`;
   6. the token-bearing step in `release.yml` carries exactly the signing guard of §6.2.2, character for
-     character, and no other step references the token.
+     character; its `run:` is exactly
+     `.github/sign/node_modules/.bin/sign-plugin --distDir "$RUNNER_TEMP/dist"` and its `env:` holds only
+     the token; no other step references the token; and no step or job in `sign` before or including it
+     sets `continue-on-error` (so a failed digest check, unpack validation or install can't be skipped).
 - The CI `frontend` job gains an explicit `- run: mise run lint:workflows` step (it runs `typecheck` and
   `lint:frontend` today, not `lint`); `lint` also depends on it for local `mise run ci`.
 
@@ -568,3 +571,4 @@ machine; `docs/requirements/security.md` SEC-NFR-02 and SEC-NFR-04 set to `Done`
 | 45  | Codex (P2, [5030696856](https://github.com/yesoreyeram/grafana-entire-app/pull/97#discussion_r5030696856))                             | `notes.md` had no digest in the `sign` outputs, so `publish` couldn't check it                                                                                                                                                                                             | `verify` records the notes digest as a job output; `publish` checks the three signed files against `sign` and the notes against `verify` (§6.2) — revision 12                                                                                                                       |
 | 46  | Copilot (MEDIUM, PR comment [7987974718](https://github.com/yesoreyeram/grafana-entire-app/pull/97#issuecomment-7987974718))           | `publish` needed only `attest`, so it couldn't read the `sign` (or `verify`) outputs                                                                                                                                                                                       | `publish` needs `verify`, `sign` and `attest` directly; a missing or empty expected digest fails closed (§6.2) — revision 13                                                                                                                                                        |
 | 47  | Copilot (security, MEDIUM, PR comment [7988115658](https://github.com/yesoreyeram/grafana-entire-app/pull/97#issuecomment-7988115658)) | The "dispatch never signs" and G5 rules had no specified step condition or lint test                                                                                                                                                                                       | §6.2.2 signing guard (`push` of a `v*` tag, and `-rc.` only when the owner sets `ENTIRE_SIGN_RC_TAGS` after G5); `check-workflows.sh` rule 6 requires that exact `if:`; fixtures with the guard missing, weakened, or reachable by dispatch fail (CI-SC-03, CI-SC-08) — revision 14 |
+| 48  | Copilot (security, MEDIUM, PR comment [7988233189](https://github.com/yesoreyeram/grafana-entire-app/pull/97#issuecomment-7988233189)) | Rule 6 checked the guard but not the token step's command; `continue-on-error` could skip prerequisite checks                                                                                                                                                              | Rule 6 also requires the exact signer `run:`, an `env:` holding only the token, and no `continue-on-error` in `sign`; fixtures for each (§6.7, CI-SC-03) — revision 15                                                                                                              |
