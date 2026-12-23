@@ -2,11 +2,10 @@ package plugin
 
 import (
 	"encoding/base64"
-	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
-	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
 // minRedactableLen is the shortest secret that redaction can replace by
@@ -40,12 +39,21 @@ func (d *Datasource) secrets() []string {
 // sentCredentials lists the forms in which the plugin sends a secret that
 // don't contain the secret verbatim. Basic auth sends
 // base64(username:password); the Bearer token and the API key (header or
-// query) are sent as they are, so the secrets themselves match them.
+// query) are sent as they are, so the secrets themselves match them. The
+// Basic credential is also listed without its padding, which decodes to the
+// same username and password.
 func (d *Datasource) sentCredentials() []string {
 	if d.settings == nil || d.settings.Password == "" {
 		return nil
 	}
-	return []string{basicCredential(d.settings.Username, d.settings.Password)}
+	basic := basicCredential(d.settings.Username, d.settings.Password)
+	return []string{basic, strings.TrimRight(basic, "=")}
+}
+
+// credentials lists everything that must not leave the connection: its
+// secrets and the forms the plugin sends them in.
+func (d *Datasource) credentials() []string {
+	return append(d.secrets(), d.sentCredentials()...)
 }
 
 // basicCredential is the value of a Basic Authorization header after "Basic ".
@@ -76,23 +84,44 @@ func (d *Datasource) redact(s string) string {
 	if d.hasShortSecret() {
 		return withheldMessage
 	}
-	return redactValues(s, append(d.secrets(), d.sentCredentials()...))
+	return maskForms(s, secretForms(d.credentials()))
 }
 
-// redactValues replaces every value, raw and in the encodings a request
-// carries it in (query, path and JSON string), with ***. Values shorter than
-// minRedactableLen are skipped; redact withholds text before it gets here.
-func redactValues(s string, values []string) string {
-	for _, v := range values {
-		if len(v) < minRedactableLen {
-			continue
+// secretMarginBytes bounds the longest secret form redaction must find whole
+// when a body is redacted in a window rather than in full: room for any
+// credential up to a large PEM key.
+const secretMarginBytes = 16 << 10
+
+// redactThenCut quotes the start of b in at most maxChars runes, redacting
+// before it cuts, so a secret that straddles the cut can't leave its first
+// characters behind (AUTH-NFR-01). It reports whether the quote is shorter
+// than the text. more says b is itself only the start of a longer body.
+//
+// Only a window of b is redacted, so a large body costs little. When the
+// window ends before the body does, a secret cut at its end can sit in the
+// last secretMarginBytes runes of the redacted text, so those are never
+// quoted; the window doubles until enough runes precede them, which also
+// covers bodies that shrink when many secrets in them become ***.
+func redactThenCut(b []byte, more bool, maxChars int, redact redactFunc) (string, bool) {
+	window := maxChars*utf8.UTFMax + secretMarginBytes
+	for {
+		whole := window >= len(b)
+		if whole {
+			window = len(b)
 		}
-		s = strings.ReplaceAll(s, url.QueryEscape(v), masked)
-		s = strings.ReplaceAll(s, url.PathEscape(v), masked)
-		s = strings.ReplaceAll(s, manifest.EscapeJSONString(v), masked) // as rendered in a JSON body
-		s = strings.ReplaceAll(s, v, masked)
+		runes := []rune(redact(strings.ToValidUTF8(string(b[:window]), "")))
+		if whole && !more {
+			if len(runes) > maxChars {
+				return string(runes[:maxChars]), true
+			}
+			return string(runes), false
+		}
+		safe := max(len(runes)-secretMarginBytes, 0)
+		if safe >= maxChars || whole {
+			return string(runes[:min(safe, maxChars)]), true
+		}
+		window *= 2
 	}
-	return s
 }
 
 // warnShortSecret adds shortSecretWarning to a passing health check, so the

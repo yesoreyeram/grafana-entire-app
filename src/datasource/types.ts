@@ -7,6 +7,11 @@ export interface MyQuery extends DataQuery {
   params?: Record<string, string | string[]>;
   /** Run the manifest's unpublished draft (manifest editor tests only). */
   draft?: boolean;
+  /**
+   * Set when dashboard variables are resolved: the params whose value used one. The backend skips
+   * only their options check (MAN-FR-19).
+   */
+  variableParams?: string[];
 }
 
 /** Connection settings. `manifest` is the name of a manifest in the app's registry. */

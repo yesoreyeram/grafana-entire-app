@@ -1,9 +1,10 @@
 name: Create Plugin Update
 
 on:
-  workflow_dispatch:
-  schedule:
-    - cron: '0 0 1 * *' # run once a month on the 1st day
+  workflow_dispatch: # no schedule: it uses a long-lived credential, so someone starts it (CI-SC-02)
+
+# The job only uses the token below, never GITHUB_TOKEN.
+permissions: {}
 
 # To use this workflow please create a fine-grained personal access token for your repository with:
 # `contents: read and write`

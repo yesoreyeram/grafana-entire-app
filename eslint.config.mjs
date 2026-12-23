@@ -23,6 +23,7 @@ export default defineConfig([
       '**/lib-cov',
       '**/coverage',
       '**/dist/',
+      'src/shared/generated/validateManifest.js',
       '**/artifacts/',
       '**/work/',
       '**/ci/',

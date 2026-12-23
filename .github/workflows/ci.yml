@@ -22,15 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
       - run: pnpm install --frozen-lockfile
       - run: mise run typecheck
       - run: mise run lint:frontend
       - run: pnpm exec jest --coverage --maxWorkers 4
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: frontend-coverage
@@ -98,10 +98,10 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
       - run: mise run lint:backend
       - run: mise run test:backend
         env:
@@ -128,7 +128,7 @@ jobs:
         run: mise run test:fuzz
         env:
           FUZZTIME: 20s
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: backend-coverage
@@ -143,16 +143,17 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
       - run: pnpm install --frozen-lockfile
       - run: mise run audit:frontend
       - run: mise run govulncheck
       - name: gosec
-        run: gosec -quiet -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
-      - uses: github/codeql-action/upload-sarif@v4
+        # -nosec: the Grafana plugin validator ignores #nosec comments, so CI does too (CI-FR-07).
+        run: gosec -quiet -nosec -fmt sarif -out gosec.sarif -stdout -verbose=text ./pkg/...
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always() && hashFiles('gosec.sarif') != ''
         with:
           sarif_file: gosec.sarif
@@ -169,10 +170,10 @@ jobs:
     env:
       GRAFANA_ACCESS_POLICY_TOKEN: ${{ secrets.GRAFANA_ACCESS_POLICY_TOKEN }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
       - run: pnpm install --frozen-lockfile
       - run: mise run build:frontend
       - run: mise run build:all
@@ -201,19 +202,23 @@ jobs:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
       # Every analyzer the plugin catalog runs (CI-FR-03): the package analyzers on the zip and the
-      # source-code analyzers (osv-scanner on pnpm-lock.yaml and go.mod, gosec, code rules) on the
-      # checked-out source. Errors (including high and critical advisories) fail the job; warnings
-      # such as "unsigned plugin" are reported only.
+      # source-code analyzers (osv-scanner on pnpm-lock.yaml and go.mod, gosec, govulncheck, code
+      # rules, virus scan) on the tracked source, as the catalog sees it from the repository: a
+      # `git archive` copy, so node_modules and build output are not scanned. Errors (including high
+      # and critical advisories) fail the job; warnings such as "unsigned plugin" are reported only.
       - name: Validate plugin
         run: |
+          source_dir="${RUNNER_TEMP}/source"
+          mkdir -p "${source_dir}"
+          git archive HEAD | tar -x -C "${source_dir}"
           docker run --pull=always \
             -v "$PWD/${ARCHIVE}:/archive.zip:ro" \
-            -v "$PWD:/src:ro" \
+            -v "${source_dir}:/src:ro" \
             grafana/plugin-validator-cli -sourceCodeUri file:///src /archive.zip
         env:
           ARCHIVE: ${{ steps.metadata.outputs.archive }}
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.metadata.outputs.plugin-id }}-${{ steps.metadata.outputs.plugin-version }}
           path: ${{ steps.metadata.outputs.plugin-id }}
@@ -227,11 +232,11 @@ jobs:
     outputs:
       matrix: ${{ steps.resolve.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - id: resolve
-        uses: grafana/plugin-actions/e2e-version@e2e-version/v4.0.1
+        uses: grafana/plugin-actions/e2e-version@e7022755532ccbdcd470c999be9155e7d257dd8a # e2e-version/v4.0.1
 
   e2e:
     name: e2e ${{ matrix.GRAFANA_IMAGE.NAME }}@${{ matrix.GRAFANA_IMAGE.VERSION }}
@@ -243,16 +248,16 @@ jobs:
       matrix:
         GRAFANA_IMAGE: ${{ fromJson(needs.resolve-versions.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           name: ${{ needs.build.outputs.plugin-id }}-${{ needs.build.outputs.plugin-version }}
       - name: Make backend binaries executable
         run: find dist -name 'gpx_*' -exec chmod +x {} +
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
       - run: pnpm install --frozen-lockfile
       - name: Start Grafana
         run: |
@@ -263,7 +268,7 @@ jobs:
           DEVELOPMENT: 'false'
           GRAFANA_VERSION: ${{ matrix.GRAFANA_IMAGE.VERSION }}
           GRAFANA_IMAGE: ${{ matrix.GRAFANA_IMAGE.NAME }}
-      - uses: grafana/plugin-actions/wait-for-grafana@wait-for-grafana/v1.0.5
+      - uses: grafana/plugin-actions/wait-for-grafana@4205a0824a13b71fdb9b9b49f28f5f72b754f81f # wait-for-grafana/v1.0.5
         with:
           url: http://localhost:3000/login
       - run: pnpm exec playwright install chromium --with-deps
@@ -274,7 +279,7 @@ jobs:
       - name: Grafana logs
         if: always() && steps.run-tests.outcome == 'failure'
         run: docker compose logs grafana > grafana-server.log
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always() && steps.run-tests.outcome == 'failure'
         with:
           name: e2e-${{ matrix.GRAFANA_IMAGE.NAME }}-${{ matrix.GRAFANA_IMAGE.VERSION }}
