@@ -2,13 +2,45 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 32)                                                                                                                                                                                                         |
+| Status         | Accepted (2026-12-23), merged in #95 as `d456e46` (revision 32)                                                                                                                                                             |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                 |
+| Epic           | #102                                                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
-| Requirements   | [security.md](../requirements/security.md) `SEC-INSP-01`…`SEC-INSP-11`, all `Proposed (RFC 0014)` (SEC-INSP-12 cut in revision 30); narrows OBS-FR-05 and UI-FR-13                                                          |
+| Requirements   | [security.md](../requirements/security.md) `SEC-INSP-01`…`SEC-INSP-11`, all `Todo` (SEC-INSP-12 cut in revision 30); narrows OBS-FR-05 and UI-FR-13                                                                         |
 | Related        | OBS-FR-01, OBS-FR-02, OBS-FR-05, UI-FR-06, UI-FR-13, HTTP-FR-05, HTTP-FR-13, SEC-FR-09, SEC-FR-11, SEC-NFR-05, AUTH-NFR-01, AUTH-NFR-06; RFC 0001 (#61) T11, RFC 0004 (#69), RFC 0008 (#74), RFC 0010 (#79), RFC 0013 (#84) |
-| Decision owner | Repository owner                                                                                                                                                                                                            |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                           |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                                                               | On                      | Outcome                                                                                                 |
+| -------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect                                                            | revision 1              | Approve with changes; 10 findings folded in (rows 1–10)                                                 |
+| Persona: system-design-architect, with the observability, testing and UX/UI checklists | revision 1              | Findings folded in                                                                                      |
+| Personas: docs-expert, rfc-consistency-reviewer                                        | revision 1              | Findings fixed                                                                                          |
+| Codex                                                                                  | `928c6e7` (revision 32) | No major issues                                                                                         |
+| Copilot                                                                                | `928c6e7`, 2026-12-23   | No new findings; R6 recognised as cut to its own backlog item                                           |
+| CI                                                                                     | `928c6e7`               | Green (the backend job's `TestMySQLSaveAndQuery` timing flake passed on re-run)                         |
+| Owner                                                                                  | 2026-12-23              | Delegated: RFCs are merged by the RFC run once validated; no residual risk accepted on credential paths |
+
+### Key decisions changed in review
+
+- Inspect details leave `QueryData` entirely; only the `POST inspect` resource route returns them, to users who may run drafts (SEC-INSP-01/02).
+- Inferred columns (`inferFields`) were cut into their own follow-up (revision 30, D11): no residual credential exposure is accepted on this RFC's paths.
+- R7 closed: header values only from RFC-defined headers with fixed vocabularies; `X-Total-Count`, `X-RateLimit-*`, `Traceparent` and `Content-Language` removed (rows 66, 74, 77).
+- R6 (pre-upgrade Grafana query-cache entries) was cut to a security item in the `RFC backlog` epic (#70): the plugin can't block a Grafana cache hit, and the exposure predates this RFC (revision 31, D12).
+- Phases 1 and 2 ship in the same security release (revision 27).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gate **C1** is open: record the evidence in §13 before the route answers anything but `503`.
+- [ ] R6 lives in #70 ("Pre-upgrade Grafana query-cache entries"); the CHANGELOG of the release carries the admin cleanup note until that item ships.
+- [ ] Phase 3 waits for RFC 0004 (#69, on hold); until then `CanInspect` uses `CanUseDrafts`.
+- [ ] RFC 0013 (#84): once both are built, check that its `registry_editor` bypass and this route agree, and that its text no longer treats `inspect` as a cache bypass on `QueryData`.
+- [ ] Inferred columns stay as today until the #70 item "Inferred columns: no upstream credential reaches viewers through unmapped frames" is designed.
 
 ## 1. Summary
 
