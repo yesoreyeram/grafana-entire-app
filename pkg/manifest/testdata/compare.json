@@ -1364,6 +1364,450 @@
       },
       "breaking": [],
       "changes": []
+    },
+    {
+      "name": "a time column's epoch unit change is reported but not breaking",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time",
+                  "unit": "ms"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": ["Query \"orders\": column \"at\" unit changed from detected to ms"]
+    },
+    {
+      "name": "switching between epoch units is reported",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time",
+                  "unit": "ms"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "description": "Shop API",
+        "url": {
+          "type": "input"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "type": "string"
+            },
+            {
+              "key": "region",
+              "type": "select",
+              "options": ["eu", "us"]
+            }
+          ]
+        },
+        "auth": {
+          "types": ["basic", "bearer"]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders",
+              "query": {
+                "limit": "${limit}"
+              }
+            },
+            "params": [
+              {
+                "key": "status"
+              },
+              {
+                "key": "limit",
+                "type": "number"
+              }
+            ],
+            "frame": {
+              "fields": [
+                {
+                  "name": "id",
+                  "path": "$.id",
+                  "type": "number"
+                },
+                {
+                  "name": "at",
+                  "path": "$.at",
+                  "type": "time",
+                  "unit": "s"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "changes": ["Query \"orders\": column \"at\" unit changed from ms to s"]
+    },
+    {
+      "name": "new required inputs without a default are breaking (REG-FR-18)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": []
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders"
+            },
+            "params": []
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "required": true
+            },
+            {
+              "key": "region",
+              "required": true,
+              "default": "eu"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders"
+            },
+            "params": [
+              {
+                "key": "a",
+                "required": true
+              },
+              {
+                "key": "b",
+                "required": true,
+                "default": ""
+              },
+              {
+                "key": "c",
+                "type": "multiselect",
+                "options": ["x"],
+                "required": true,
+                "default": []
+              },
+              {
+                "key": "d",
+                "required": true,
+                "default": "x"
+              },
+              {
+                "key": "e",
+                "type": "number",
+                "required": true,
+                "default": 0
+              },
+              {
+                "key": "f"
+              }
+            ]
+          }
+        ]
+      },
+      "breaking": [
+        "Query \"orders\": required param \"a\" added: saved queries don't set it and will fail",
+        "Query \"orders\": required param \"b\" added: saved queries don't set it and will fail",
+        "Query \"orders\": required param \"c\" added: saved queries don't set it and will fail",
+        "Required connection field \"tenant\" added: connections fail until it is set"
+      ],
+      "changes": [
+        "Query \"orders\": param \"d\" added",
+        "Query \"orders\": param \"e\" added",
+        "Query \"orders\": param \"f\" added",
+        "Connection field \"region\" added"
+      ]
+    },
+    {
+      "name": "inputs that must now be set are breaking, inputs that no longer must are not (REG-FR-18)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant"
+            },
+            {
+              "key": "region",
+              "required": true,
+              "default": "eu"
+            },
+            {
+              "key": "zone",
+              "required": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders"
+            },
+            "params": [
+              {
+                "key": "a"
+              },
+              {
+                "key": "b",
+                "required": true,
+                "default": "x"
+              },
+              {
+                "key": "c",
+                "required": true
+              },
+              {
+                "key": "d"
+              }
+            ]
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "required": true
+            },
+            {
+              "key": "region",
+              "required": true
+            },
+            {
+              "key": "zone"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "orders",
+            "request": {
+              "path": "/orders"
+            },
+            "params": [
+              {
+                "key": "a",
+                "required": true
+              },
+              {
+                "key": "b",
+                "required": true
+              },
+              {
+                "key": "c",
+                "required": true
+              },
+              {
+                "key": "d",
+                "type": "number",
+                "required": true
+              }
+            ]
+          }
+        ]
+      },
+      "breaking": [
+        "Query \"orders\": param \"a\" must now be set: saved queries without a value will fail",
+        "Query \"orders\": param \"b\" must now be set: saved queries without a value will fail",
+        "Query \"orders\": param \"d\" changed from string to number",
+        "Query \"orders\": param \"d\" must now be set: saved queries without a value will fail",
+        "Connection field \"tenant\" must now be set: connections without a value will fail",
+        "Connection field \"region\" must now be set: connections without a value will fail"
+      ],
+      "changes": []
     }
   ]
 }

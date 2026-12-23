@@ -80,9 +80,11 @@ The backend exports Prometheus metrics through Grafana at
 | `entire_registry_cache_hits_total`             | counter   |                                                     |
 | `entire_registry_cache_misses_total`           | counter   |                                                     |
 | `entire_registry_cache_errors_total`           | counter   |                                                     |
+| `entire_host_policy_refusals_total`            | counter   | `rule`, `connector`                                 |
 
 Labels are bounded by the registry: a query id is used only when the manifest declares it (else
 `unknown`), `status_class` is `2xx` to `5xx`, `error_source` is `none`, `downstream` or `plugin`,
+`rule` and `connector` are the fixed sets of the [host policy](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/host-policy.md#monitoring-refusals-sec-fr-08),
 and URLs, parameter values and connection ids are never labels. Draft runs from the Test tab are
 not counted.
 
@@ -199,7 +201,10 @@ editor shows exactly what publishing would report:
   // Extra connection fields, rendered in each connection's settings.
   // type: string | number | select | secret   (secret → secureJsonData["config.<key>"])
   // required: queries and "Save & test" fail until the field has a value or a default.
-  // A secret can't have a default; a select default must be one of its options.
+  // A secret can't have a default; a select default must be one of its options; a number default
+  // must be one number (10 or "10"), not other text, a boolean or a list (MAN-FR-22).
+  // The backend refuses queries and "Save & test" while a number field's value isn't a JSON number
+  // or a select field's value isn't one of its options (a manifest can drop an option in use).
   "connection": {
     "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "required": true }],
   },
@@ -220,6 +225,11 @@ editor shows exactly what publishing would report:
       // required: the query editor flags it and the backend refuses the query while it is empty.
       // Every param also accepts a dashboard variable ($var). Declared options restrict select and
       // multiselect values to those options (or a variable); without options any value is allowed.
+      // The backend checks values too, whoever sends the query: a number must be a JSON number
+      // (12, -3.5, 1e3), even from a variable; a value from a dashboard variable skips the options
+      // check, so options are an editor aid, not an allow-list for what reaches the API.
+      // In a multiselect, an entry that is only a variable ($var, ${var}, [[var]]) adds one value
+      // per selected option, commas included; text around a variable makes one value.
       "params": [
         { "key": "status", "type": "multiselect", "options": ["open", "paid"], "required": true },
         { "key": "customer", "type": "string", "placeholder": "any" },
@@ -242,6 +252,8 @@ editor shows exactly what publishing would report:
         "rows": "$.data",
         "fields": [
           { "name": "time", "path": "$.created_at", "type": "time" },
+          // unit (s, ms, us, ns) reads epoch numbers in that unit instead of detecting it.
+          { "name": "paid", "path": "$.paid_at_us", "type": "time", "unit": "us" },
           { "name": "total", "path": "$.amount", "type": "number" },
         ],
       },
@@ -251,8 +263,9 @@ editor shows exactly what publishing would report:
 ```
 
 **SQL manifests** (`kind: sql`; PostgreSQL, MySQL/MariaDB, SQL Server/Azure SQL and ClickHouse) describe a database instead of an API. They
-declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth` and
-`health` belong to http manifests and are refused, as are `driver`, `sql` and `format` in an http manifest.
+declare a `driver` and give each query a `sql` statement instead of a `request`; `url`, `auth`,
+`health` and a query's `frame` belong to http manifests and are refused (a sql query's fields come
+from its columns), as are `driver`, `sql` and `format` in an http manifest.
 
 ```jsonc
 {
@@ -278,7 +291,7 @@ declare a `driver` and give each query a `sql` statement instead of a `request`;
 
 **SQL connections** (SQL-FR-02) set the database server instead of a URL and auth type: **Host**
 (a name or IP address, without scheme or port), **Port** (empty uses 5432, 3306, 1433 or 9000 for
-postgres, mysql, mssql and clickhouse; ClickHouse's native protocol with TLS usually listens on 9440), **Database** (required for postgres and mysql), **Username**
+postgres, mysql, mssql and clickhouse; ClickHouse with TLS uses its secure native port 9440), **Database** (required for postgres and mysql), **Username**
 and **Password**. **TLS** verifies the server certificate and host name by default, against an
 optional custom CA, with an optional client certificate and key; all three PEM blocks are stored
 encrypted in `secureJsonData`. **Disable** sends everything, the password included, unencrypted and
@@ -290,8 +303,13 @@ dropped with a warning).
 
 Every sql query runs in a read-only transaction that is always rolled back. PostgreSQL sessions
 also default to read-only and stop statements at the timeout server-side; MySQL sessions are set
-read-only before every query, because MySQL commits DDL implicitly, and a statement is stopped at
-the timeout by closing its connection. MySQL connections can't read files on the Grafana server
+read-only before every query, because MySQL commits DDL implicitly, and get the timeout as
+`max_execution_time` (MariaDB: `max_statement_time`, detected once per connection), so the server
+stops the statement instead of running on after its connection is closed. MySQL applies
+`max_execution_time` to `SELECT` statements only, and a statement can still raise its own limit
+(MySQL's `MAX_EXECUTION_TIME` hint, MariaDB's `SET STATEMENT … FOR`); for a hard cap, also set a
+limit on the server (MySQL's global `max_execution_time`, MariaDB's `MAX_STATEMENT_TIME` on the
+user). A server that has neither variable is refused. MySQL connections can't read files on the Grafana server
 (`LOAD DATA LOCAL INFILE`), never send the password in clear text and run one statement per query;
 `DECIMAL` columns become numbers. SQL Server has no read-only transactions: statements run in a
 transaction that is always rolled back, which undoes their changes unless the statement commits it
@@ -310,7 +328,8 @@ refuses all changes) and is stopped at the timeout by closing the connection. A 
 the user is granted, so give such a user only `SELECT` grants and a `max_execution_time` constraint
 in its profile, or use a profile without `readonly`. `Decimal` columns become numbers, `Nullable`
 columns nullable fields, and types frames can't hold (`UUID`, `IPv4`, `Int128`, `Array`, `Map`) text. Result columns become
-frame fields typed from the database's column types. A query with `"format": "time_series"`
+frame fields typed from the database's column types. On SQL Server, `$__timeGroup` works for times after 2038 too
+and returns `datetime2`. A query with `"format": "time_series"`
 (SQL-FR-06) needs a time column and at least one numeric column: rows are sorted by the first time
 column, and text and boolean columns become labels, so a long result (`time, host, cpu`) turns into
 one `cpu` series per host, with null where a host has no row at a time. Without text columns the
@@ -325,7 +344,10 @@ host policy like any URL, so a database on the Grafana host or a private network
 query's own params, `${config.key}` for declared connection fields, and `${__from}`, `${__to}`,
 `${__from:ms}`, `${__to:ms}`. `health` can use connection fields and the time range; a `template`
 base URL only connection fields; a `static` URL none. A sql query's statement may use the same
-references as an http query. Any other reference is a validation error.
+references as an http query. Any other reference is a validation error. Param keys can't start with
+`config.` or `__`: those name connection fields and the time range. A query request sets only the
+params its query declares: a param under a reserved key is refused, and any other undeclared param
+is ignored, so viewers can't change a connection field's value through a panel.
 
 **Request bodies:** `body` is a JSON template and is sent as `application/json`. A reference inside
 a JSON string is JSON-escaped (`{"q": "name:${name}"}`), and a reference used as a whole value is
@@ -357,8 +379,18 @@ HTTP connections are closed before the plugin exits.
 
 **Time fields:** a `time` column accepts RFC 3339 text with any offset (also with a space instead of
 `T`, without an offset, read as UTC, or a bare date), and epoch seconds or milliseconds as numbers or
-numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. Times are
-returned in UTC; anything else, or a time outside years 1 to 9999, becomes an empty cell.
+numeric strings. Values below 10¹¹ are read as seconds, larger ones as milliseconds. A field that
+declares `"unit"` (`s`, `ms`, `us` or `ns`) skips detection: its value is always that many units since
+the epoch (a JSON number or numeric string, fractions allowed, nanoseconds exact), and text such as
+RFC 3339 becomes an empty cell. Only `time` fields take a unit. Times are returned in UTC; anything
+else, or a time outside years 1 to 9999, becomes an empty cell.
+
+**Number fields:** JSON numbers keep every digit. A `number` column is a float64 while that is exact;
+when its integers need more than 53 bits it becomes an int64 (or uint64) column, exact in alerts,
+expressions and recorded queries, with an info notice that panels show those values rounded
+(browsers read numbers as doubles). If no integer type fits (fractions mixed with large integers,
+or integers beyond 64 bits) the values are rounded and a warning notice says how many. Declare IDs
+as `string` to display every digit; inferred columns do this for integers above 2⁵³.
 
 **Request safety:** values never change where a request goes. Path values are encoded as data
 (`a/b` → `a%2Fb`), `.`/`..` and empty segments are rejected, and values used in a `template` base URL
@@ -368,7 +400,10 @@ can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base UR
 query inspector and in error messages. A connection can only use an auth type its manifest lists; the
 backend refuses any other. Requests follow at most 3 redirects, and a redirect to another scheme, host
 or port drops the auth headers and every header carrying a secret; a redirect whose URL contains a
-secret (for example an echoed API key) is refused.
+secret (for example an echoed API key) is refused. A secret connection field is read only from
+`secureJsonData`; if a readable copy sits in `jsonData.config` (the field became `secret` later, or
+the value was written through the API), the connection editor removes it on the next save and asks
+for the value again.
 
 ## Layout
 

@@ -4,7 +4,10 @@ import { join } from 'path';
 import {
   checkJsonPath,
   compareManifests,
+  fieldValueError,
+  isNumberText,
   Manifest,
+  ManifestInput,
   parseManifest,
   resolveBaseUrl,
   resolveSqlTarget,
@@ -69,6 +72,14 @@ describe('parseManifest', () => {
     ['{"queries":[]}', 'manifest has no queries: add at least one to queries'],
     ['{"queries":[{"id":"a"},{"id":"a"}]}', 'query id "a" is used twice'],
     [withQueries(201, () => ''), 'a manifest can have at most 200 queries, not 201'],
+    [
+      '{"queries":[{"id":"a","params":[{"key":"config.token"}]}]}',
+      'query "a" params: key "config.token" is reserved: param keys can\'t start with "config." or "__"',
+    ],
+    [
+      '{"queries":[{"id":"a","params":[{"key":"__from"}]}]}',
+      'query "a" params: key "__from" is reserved: param keys can\'t start with "config." or "__"',
+    ],
   ])('rejects %p', (text, error) => {
     expect(parseManifest(text).error).toBe(error);
   });
@@ -119,6 +130,9 @@ describe('resolveSqlTarget (UI-FR-14)', () => {
     ['the standard port when none is set', 'mysql', { host: 'db', database: 'shop' }, 'db:3306/shop'],
     ['an empty port as unset', 'mssql', { host: 'db', port: '' }, 'db:1433'],
     ['IPv6 hosts in brackets', 'clickhouse', { host: '::1', port: 9440 }, '[::1]:9440'],
+    ['the ClickHouse secure port when TLS is on (SQL-FR-14)', 'clickhouse', { host: 'ch' }, 'ch:9440'],
+    ['the ClickHouse plain port when TLS is off', 'clickhouse', { host: 'ch', tlsMode: 'disable' }, 'ch:9000'],
+    ['one port for both TLS modes on postgres', 'postgres', { host: 'db', tlsMode: 'verify-full' }, 'db:5432'],
     ['nothing without a host', 'postgres', { database: 'shop' }, ''],
     ['nothing for a blank host', 'postgres', { host: '  ' }, ''],
   ] as const)('shows %s', (_label, driver, target, want) => {
@@ -301,5 +315,46 @@ describe('checkJsonPath', () => {
     ['$a', 'path "$a": expected . or [ at "a"'],
   ])('rejects %p', (path, error) => {
     expect(checkJsonPath(path)).toBe(error);
+  });
+});
+
+describe('isNumberText (MAN-FR-19)', () => {
+  it.each([
+    ['0', true],
+    ['-3.5', true],
+    ['2.5E-4', true],
+    [' 42 ', true],
+    ['\t5\n', true],
+    ['\u00a05', false],
+    ['', false],
+    ['01', false],
+    ['.5', false],
+    ['5.', false],
+    ['+1', false],
+    ['0x10', false],
+    ['Infinity', false],
+    ['$limit', false],
+  ])('%p -> %p', (text, expected) => {
+    expect(isNumberText(text)).toBe(expected);
+  });
+});
+
+describe('fieldValueError (MAN-FR-19)', () => {
+  it.each<[string, ManifestInput, string | undefined, string | undefined]>([
+    ['empty', { key: 'n', type: 'number' }, '', undefined],
+    ['unset', { key: 'n', type: 'number' }, undefined, undefined],
+    ['number', { key: 'n', type: 'number' }, '50', undefined],
+    ['not a number', { key: 'n', label: 'Page size', type: 'number' }, 'many', 'Page size must be a number'],
+    ['option', { key: 'r', type: 'select', options: ['eu', 'us'] }, 'us', undefined],
+    [
+      'dropped option',
+      { key: 'r', label: 'Region', type: 'select', options: ['eu', 'us'] },
+      'apac',
+      'Region: "apac" is no longer one of the options; choose another',
+    ],
+    ['select without options', { key: 'r', type: 'select' }, 'any', undefined],
+    ['text', { key: 't' }, 'anything', undefined],
+  ])('%s', (_, field, value, expected) => {
+    expect(fieldValueError(field, value)).toBe(expected);
   });
 });

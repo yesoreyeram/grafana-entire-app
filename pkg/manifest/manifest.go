@@ -148,6 +148,9 @@ type Field struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
 	Type string `json:"type,omitempty"` // string (default), number, time, boolean
+	// Unit is the epoch unit of a time field's numbers: s, ms, us or ns
+	// (HTTP-FR-11). Empty means detected from the value (HTTP-FR-09).
+	Unit string `json:"unit,omitempty"`
 }
 
 // Parse decodes a manifest, migrates it to the current schema version and

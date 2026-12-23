@@ -35,11 +35,18 @@ const maxNameLength = 128
 
 // defaultPorts are each driver's standard port, used when a connection
 // leaves the port empty. ClickHouse uses its native protocol port.
-var defaultPorts = map[string]int{
+var defaultPorts = map[string]uint16{
 	manifest.DriverPostgres:   5432,
 	manifest.DriverMySQL:      3306,
 	manifest.DriverMSSQL:      1433,
 	manifest.DriverClickHouse: 9000,
+}
+
+// defaultTLSPorts override defaultPorts for drivers that listen for TLS on a
+// separate port (SQL-FR-14): ClickHouse serves its secure native protocol
+// on 9440, and a TLS handshake on 9000 would fail.
+var defaultTLSPorts = map[string]uint16{
+	manifest.DriverClickHouse: 9440,
 }
 
 // databaseOptional lists the drivers that fall back to the user's default
@@ -51,9 +58,11 @@ var databaseOptional = map[string]bool{
 
 // Endpoint is a validated sql connection target.
 type Endpoint struct {
-	Driver   string
-	Host     string
-	Port     int
+	Driver string
+	Host   string
+	// Port is validated to 1-65535; uint16 keeps every driver's conversion
+	// a widening one (CI-FR-07).
+	Port     uint16
 	Database string
 	Username string
 	Password string
@@ -63,11 +72,15 @@ type Endpoint struct {
 
 // Address is host:port, with IPv6 hosts in brackets.
 func (e *Endpoint) Address() string {
-	return net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
+	return net.JoinHostPort(e.Host, strconv.FormatUint(uint64(e.Port), 10))
 }
 
-// DefaultPort is the port a driver uses when the connection sets none.
-func DefaultPort(driver string) (int, bool) {
+// DefaultPort is the port a driver uses when the connection sets none; with
+// TLS on, it is the driver's TLS port where that differs (SQL-FR-14).
+func DefaultPort(driver string, withTLS bool) (uint16, bool) {
+	if p, ok := defaultTLSPorts[driver]; ok && withTLS {
+		return p, true
+	}
 	p, ok := defaultPorts[driver]
 	return p, ok
 }
@@ -76,13 +89,17 @@ func DefaultPort(driver string) (int, bool) {
 // its endpoint. Errors name the setting to fix and never contain the
 // password or a PEM block.
 func FromSettings(driver string, s *models.PluginSettings) (*Endpoint, error) {
-	defaultPort, ok := DefaultPort(driver)
-	if !ok {
+	if _, ok := defaultPorts[driver]; !ok {
 		return nil, fmt.Errorf("unknown sql driver %q", driver)
 	}
 	if err := checkHost(s.Host); err != nil {
 		return nil, err
 	}
+	tlsConfig, err := tlsConfigFor(s)
+	if err != nil {
+		return nil, err
+	}
+	defaultPort, _ := DefaultPort(driver, tlsConfig != nil)
 	port, err := portOrDefault(s.Port, defaultPort)
 	if err != nil {
 		return nil, err
@@ -91,10 +108,6 @@ func FromSettings(driver string, s *models.PluginSettings) (*Endpoint, error) {
 		return nil, err
 	}
 	if err := checkUsername(s.Username); err != nil {
-		return nil, err
-	}
-	tlsConfig, err := tlsConfigFor(s)
-	if err != nil {
 		return nil, err
 	}
 	return &Endpoint{
@@ -109,14 +122,14 @@ func FromSettings(driver string, s *models.PluginSettings) (*Endpoint, error) {
 }
 
 // portOrDefault reads jsonData.port: unset means the driver's default port.
-func portOrDefault(port float64, defaultPort int) (int, error) {
+func portOrDefault(port float64, defaultPort uint16) (uint16, error) {
 	if port == 0 {
 		return defaultPort, nil
 	}
 	if math.IsNaN(port) || port != math.Trunc(port) || port < 1 || port > 65535 {
 		return 0, fmt.Errorf("port must be a whole number from 1 to 65535, got %v", port)
 	}
-	return int(port), nil
+	return uint16(port), nil
 }
 
 func checkDatabase(driver, database string) error {

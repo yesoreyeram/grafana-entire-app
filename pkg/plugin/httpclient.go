@@ -22,6 +22,9 @@ type clientConfig struct {
 	resolver      netguard.Resolver
 	// redact removes the connection's secrets from what spans record (AUTH-NFR-01).
 	redact redactFunc
+	// report wraps the outermost transport to log and count host policy
+	// refusals (SEC-FR-08); nil reports nothing.
+	report func(http.RoundTripper) http.RoundTripper
 	// tracer records outgoing-request spans; nil means the plugin's default tracer.
 	tracer trace.Tracer
 }
@@ -62,6 +65,9 @@ func clientOptions(ctx context.Context, s backend.DataSourceInstanceSettings, cf
 	opts.ConfigureClient = func(_ httpclient.Options, c *http.Client) {
 		c.CheckRedirect = cfg.checkRedirect
 		c.Transport = netguard.RoundTripper(cfg.policy, c.Transport)
+		if cfg.report != nil {
+			c.Transport = cfg.report(c.Transport)
+		}
 	}
 	return opts, nil
 }
