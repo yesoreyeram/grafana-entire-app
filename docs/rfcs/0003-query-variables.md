@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                |
 | -------------- | ------------------------------------------------------------------------------------ |
-| Status         | Draft (revision 6, after the phase 0 spike and later review rounds)                  |
+| Status         | Accepted (2026-12-23, #66; revision 6)                                               |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                    |
 | Created        | 2026-12-20                                                                           |
 | Area           | variables (new), ui, manifest, security                                              |
