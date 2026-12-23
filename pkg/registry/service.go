@@ -212,7 +212,10 @@ func entryFor(r *Registry, name string) (*Entry, error) {
 		return e, nil
 	}
 	if !newNamePattern.MatchString(name) {
-		return nil, &InvalidError{Reason: "a new manifest name must use lowercase letters, digits and dashes, starting with a letter or digit"}
+		return nil, &InvalidError{Reason: "a new manifest name must use lowercase letters, digits and dashes, start with a letter or digit, and have at most 63 characters"}
+	}
+	if name == reservedName {
+		return nil, &InvalidError{Reason: fmt.Sprintf("the manifest name %q is reserved: choose another name", name)}
 	}
 	e := &Entry{Name: name, History: []Revision{}}
 	r.Manifests[name] = e
@@ -252,9 +255,13 @@ func validManifest(name string, raw json.RawMessage) (checkedManifest, error) {
 // maxNameLength bounds manifest names; they are map keys and URL segments.
 const maxNameLength = 100
 
-// newNamePattern is the name rule for new manifests, as in the editor.
+// newNamePattern is the name rule for new manifests, as in the editor (MAN-FR-01).
 // Existing entries keep whatever name they were stored under.
-var newNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+var newNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// reservedName is the address of the editor's create form (/manifests/new), so
+// a manifest with this name could never be opened (REG-FR-17).
+const reservedName = "new"
 
 func checkName(name string) error {
 	if name == "" || len(name) > maxNameLength {

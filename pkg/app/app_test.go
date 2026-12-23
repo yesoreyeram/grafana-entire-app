@@ -294,3 +294,35 @@ func TestWriteErrorSource(t *testing.T) {
 		})
 	}
 }
+
+// TST-NFR-02: the factory's instances write through the injected registry
+// and log to the injected logger.
+func TestAppFactoryUsesInjectedRegistryAndLogger(t *testing.T) {
+	reg := &fakeRegistry{}
+	logger := &recordingLogger{}
+	inst, err := NewAppFactory(reg, logger)(context.Background(), backend.AppInstanceSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, ok := inst.(*App)
+	if !ok {
+		t.Fatalf("instance is %T, want *App", inst)
+	}
+	if status, body := call(t, a, "Admin", http.MethodPost, "manifests/demo/discard-draft", `{"etag":"t1"}`); status != http.StatusOK {
+		t.Fatalf("status = %d, body = %v", status, body)
+	}
+	if reg.call != "discard" || len(logger.lines) != 1 {
+		t.Errorf("registry call %q, audit lines %v; want the write and its audit line on the injected deps", reg.call, logger.lines)
+	}
+}
+
+// The production factory returns an app over the process registry service.
+func TestNewAppReturnsAnApp(t *testing.T) {
+	inst, err := NewApp(context.Background(), backend.AppInstanceSettings{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := inst.(*App); !ok {
+		t.Fatalf("instance is %T, want *App", inst)
+	}
+}

@@ -37,10 +37,15 @@ export interface ManifestRequest {
   body?: string;
 }
 
+/** Epoch units a time field can declare (HTTP-FR-11); mirrors nanosPerUnit in pkg/plugin/epoch.go. */
+export type EpochUnit = 's' | 'ms' | 'us' | 'ns';
+
 export interface ManifestField {
   name: string;
   path: string;
   type?: string;
+  /** The epoch unit of a time field's numbers; detected from the value when absent (HTTP-FR-09, HTTP-FR-11). */
+  unit?: EpochUnit;
 }
 
 export interface ManifestQuery {
@@ -106,23 +111,38 @@ export const SQL_DEFAULT_PORTS: Record<SqlDriver, number> = {
   clickhouse: 9000,
 };
 
-/** Where a sql connection points: its host, port and database settings (SQL-FR-02). */
+/**
+ * Ports that replace SQL_DEFAULT_PORTS when TLS is on, as defaultTLSPorts in
+ * pkg/sqlconn/endpoint.go (SQL-FR-14): ClickHouse serves TLS on its secure native port.
+ */
+export const SQL_DEFAULT_TLS_PORTS: Partial<Record<SqlDriver, number>> = {
+  clickhouse: 9440,
+};
+
+/** The port a sql connection uses when it sets none: TLS is on unless the mode is `disable`. */
+export function defaultSqlPort(driver: SqlDriver, tlsMode?: string): number {
+  const tlsPort = tlsMode === 'disable' ? undefined : SQL_DEFAULT_TLS_PORTS[driver];
+  return tlsPort ?? SQL_DEFAULT_PORTS[driver];
+}
+
+/** Where a sql connection points: its host, port, database and TLS settings (SQL-FR-02). */
 export interface SqlTarget {
   host?: string;
   port?: number | string;
   database?: string;
+  tlsMode?: string;
 }
 
 /**
  * The database a sql connection reaches, for display: host:port/database, with the driver's
- * standard port when none is set and IPv6 hosts in brackets. Empty when the host isn't set.
+ * standard port for the TLS mode when none is set and IPv6 hosts in brackets. Empty when the host isn't set.
  */
 export function resolveSqlTarget(driver: SqlDriver, target: SqlTarget = {}) {
   const host = target.host?.trim();
   if (!host) {
     return '';
   }
-  const port = String(target.port ?? '').trim() || String(SQL_DEFAULT_PORTS[driver]);
+  const port = String(target.port ?? '').trim() || String(defaultSqlPort(driver, target.tlsMode));
   const address = `${host.includes(':') ? `[${host}]` : host}:${port}`;
   return target.database ? `${address}/${target.database}` : address;
 }
@@ -317,6 +337,28 @@ function defaultValues(d: ManifestInput['default']): string[] {
   return Array.isArray(d) ? d.map(String) : [String(d)];
 }
 
+/** How much of a refused value an error repeats, as maxQuotedValue in pkg/manifest/input_values.go. */
+const MAX_QUOTED_VALUE = 64;
+
+/** Keeps an error readable when a refused value is long, as shorten in pkg/manifest/input_values.go. */
+function shorten(text: string): string {
+  const chars = [...text];
+  return chars.length <= MAX_QUOTED_VALUE ? text : chars.slice(0, MAX_QUOTED_VALUE).join('') + '…';
+}
+
+/**
+ * Refuses a number input's default that isn't one number (MAN-FR-22), as checkNumberDefault in
+ * pkg/manifest/input_rules.go: every query would otherwise fail the value check (MAN-FR-19).
+ * A JSON number or number text such as "10" is accepted.
+ */
+function numberDefaultError(d: ManifestInput['default']): string | undefined {
+  if (Array.isArray(d)) {
+    return 'default must be one number, not a list';
+  }
+  const text = defaultValues(d).find((v) => v !== '' && !isNumberText(v));
+  return text === undefined ? undefined : `default must be a number, not ${quote(shorten(text))}`;
+}
+
 function checkInput(input: ManifestInput, types: InputType[]): string | undefined {
   const t = input.type ?? 'string';
   if (!types.includes(t)) {
@@ -324,6 +366,12 @@ function checkInput(input: ManifestInput, types: InputType[]): string | undefine
   }
   if (t === 'secret' && input.default !== undefined && input.default !== null) {
     return `a secret can't have a default`;
+  }
+  if (t === 'number') {
+    const error = numberDefaultError(input.default);
+    if (error) {
+      return error;
+    }
   }
   if ((t === 'select' || t === 'multiselect') && (input.options ?? []).length > 0) {
     const outside = defaultValues(input.default).find((d) => !input.options!.includes(d));
@@ -554,11 +602,17 @@ function validateFrame(frame: ManifestQuery['frame']): string | undefined {
     if (fieldError) {
       return `frame.fields[${i}].path: ${fieldError}`;
     }
+    if (fields[i].unit !== undefined && fields[i].type !== 'time') {
+      return `frame.fields[${i}].unit: only a time field has a unit`;
+    }
   }
   return undefined;
 }
 
-/** Every query's frame paths are valid JSONPath (MAN-FR-21), as validateFrames in pkg/manifest/frame_rules.go. */
+/**
+ * Every query's frame paths are valid JSONPath (MAN-FR-21) and only time fields declare an epoch unit (HTTP-FR-11), as
+ * validateFrames in pkg/manifest/frame_rules.go.
+ */
 export function validateFrames(manifest: Manifest): string | undefined {
   for (const q of manifest.queries) {
     const error = validateFrame(q.frame);
@@ -578,6 +632,34 @@ export function isEmptyValue(value: unknown): boolean {
     return value.every(isEmptyValue);
   }
   return String(value) === '';
+}
+
+// The JSON number grammar, as jsonNumber in pkg/manifest/input_values.go (MAN-FR-19).
+const JSON_NUMBER = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
+
+/** Whether text, trimmed of JSON whitespace, is a JSON number, as IsNumberText in pkg/manifest/input_values.go. */
+export function isNumberText(text: string): boolean {
+  return JSON_NUMBER.test(text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''));
+}
+
+/**
+ * Why a connection field's stored value doesn't fit its type, or undefined when it fits (MAN-FR-19).
+ * The backend refuses queries and Save & test with such a value (checkFieldValues in
+ * pkg/plugin/values.go); a manifest can drop an option a connection still uses.
+ */
+export function fieldValueError(field: ManifestInput, value: string | undefined): string | undefined {
+  if (value === undefined || value === '' || field.type === 'secret') {
+    return undefined;
+  }
+  const label = field.label ?? field.key;
+  if (field.type === 'number' && !isNumberText(value)) {
+    return `${label} must be a number`;
+  }
+  const options = field.options ?? [];
+  if (field.type === 'select' && options.length > 0 && !options.includes(value)) {
+    return `${label}: "${value}" is no longer one of the options; choose another`;
+  }
+  return undefined;
 }
 
 /** Mirrors the constants in pkg/manifest/format_rules.go (MAN-FR-15, MAN-FR-16, MAN-NFR-01). */
@@ -675,11 +757,14 @@ function validateSqlParts(manifest: Manifest): string | undefined {
   return part ? `${part[0]} is only used by http manifests: remove it from this sql manifest` : undefined;
 }
 
-/** Every query of a sql manifest has a statement and no request, as validateSQLShape in pkg/manifest/kind_rules.go. */
+/** Every query of a sql manifest has a statement and no request or frame (SQL-FR-12), as validateSQLShape in pkg/manifest/kind_rules.go. */
 function validateSqlQueries(manifest: Manifest): string | undefined {
   for (const q of manifest.queries) {
     if (q.request !== undefined) {
       return `query ${quote(q.id)}: request is only used by http manifests: write the statement in sql`;
+    }
+    if (q.frame?.rows || (q.frame?.fields ?? []).length > 0) {
+      return `query ${quote(q.id)}: frame is only used by http manifests: a sql query's fields come from its columns`;
     }
     if (isBlank(q.sql)) {
       return `query ${quote(q.id)} needs sql: the statement it runs`;
@@ -763,6 +848,13 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
   return error ? { manifest, error } : { manifest };
 }
 
+/** Whether every saved query or connection must set the input itself: it is required and has no default (REG-FR-18). */
+function mustBeSet(input: ManifestInput): boolean {
+  const { default: value } = input;
+  const hasDefault = Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '';
+  return !!input.required && !hasDefault;
+}
+
 /**
  * Compares a published manifest with a new one. Breaking changes are those that can break saved panels,
  * alerts or connection settings, because every connection follows the published manifest.
@@ -792,10 +884,17 @@ export function compareManifests(
       } else if ((np.type ?? 'string') !== (p.type ?? 'string')) {
         breaking.push(`Query "${id}": param "${p.key}" changed from ${p.type ?? 'string'} to ${np.type ?? 'string'}`);
       }
+      if (np && mustBeSet(np) && !mustBeSet(p)) {
+        breaking.push(`Query "${id}": param "${p.key}" must now be set: saved queries without a value will fail`);
+      }
     }
     for (const p of nq.params ?? []) {
       if (!(pq.params ?? []).some((x) => x.key === p.key)) {
-        changes.push(`Query "${id}": param "${p.key}" added`);
+        if (mustBeSet(p)) {
+          breaking.push(`Query "${id}": required param "${p.key}" added: saved queries don't set it and will fail`);
+        } else {
+          changes.push(`Query "${id}": param "${p.key}" added`);
+        }
       }
     }
     const nextFields = new Map((nq.frame?.fields ?? []).map((f) => [f.name, f]));
@@ -805,6 +904,10 @@ export function compareManifests(
         breaking.push(`Query "${id}": column "${f.name}" removed`);
       } else if ((nf.type ?? 'string') !== (f.type ?? 'string')) {
         breaking.push(`Query "${id}": column "${f.name}" changed from ${f.type ?? 'string'} to ${nf.type ?? 'string'}`);
+      } else if ((nf.unit ?? '') !== (f.unit ?? '')) {
+        changes.push(
+          `Query "${id}": column "${f.name}" unit changed from ${f.unit ?? 'detected'} to ${nf.unit ?? 'detected'}`
+        );
       }
     }
     if (JSON.stringify(pq.request) !== JSON.stringify(nq.request)) {
@@ -829,12 +932,17 @@ export function compareManifests(
   const prevFields = new Map((prev.connection?.fields ?? []).map((f) => [f.key, f]));
   for (const f of next.connection?.fields ?? []) {
     const pf = prevFields.get(f.key);
-    if (!pf) {
+    if (!pf && mustBeSet(f)) {
+      breaking.push(`Required connection field "${f.key}" added: connections fail until it is set`);
+    } else if (!pf) {
       changes.push(`Connection field "${f.key}" added`);
     } else if ((pf.type ?? 'string') !== (f.type ?? 'string')) {
       breaking.push(
         `Connection field "${f.key}" changed from ${pf.type ?? 'string'} to ${f.type ?? 'string'}: existing values may not fit`
       );
+    }
+    if (pf && mustBeSet(f) && !mustBeSet(pf)) {
+      breaking.push(`Connection field "${f.key}" must now be set: connections without a value will fail`);
     }
   }
   for (const key of prevFields.keys()) {

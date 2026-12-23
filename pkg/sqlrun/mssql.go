@@ -43,7 +43,7 @@ func openMSSQL(ep *sqlconn.Endpoint, opts Options) (*sql.DB, error) {
 func mssqlConfig(ep *sqlconn.Endpoint, opts Options) msdsn.Config {
 	cfg := msdsn.Config{
 		Host:               ep.Host,
-		Port:               uint64(ep.Port), // #nosec G115 -- sqlconn validates 1-65535
+		Port:               uint64(ep.Port),
 		Database:           ep.Database,
 		User:               ep.Username,
 		Password:           ep.Password,

@@ -56,6 +56,9 @@ func (m *Manifest) validateSQLShape() error {
 		if q.Request != nil {
 			return fmt.Errorf("query %s: request is only used by http manifests: write the statement in sql", quote(q.ID))
 		}
+		if q.Frame.declared() {
+			return fmt.Errorf("query %s: frame is only used by http manifests: a sql query's fields come from its columns", quote(q.ID))
+		}
 		if isBlank(q.SQL) {
 			return fmt.Errorf("query %s needs sql: the statement it runs", quote(q.ID))
 		}
@@ -91,4 +94,11 @@ func (m *Manifest) rejectHTTPParts() error {
 		}
 	}
 	return nil
+}
+
+// declared reports whether the frame maps anything. A sql query takes its
+// fields from the column metadata, so a frame there would be silently ignored
+// (SQL-FR-12); an empty frame object counts as absent.
+func (f *Frame) declared() bool {
+	return f.Rows != "" || len(f.Fields) > 0
 }

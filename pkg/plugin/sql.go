@@ -34,15 +34,16 @@ type sqlPool struct {
 	closed bool // set by Dispose; no pool is opened afterwards
 }
 
-// sqlOptions are the connection's limits (SQL-NFR-02) and its dialer, which
-// applies the host policy to every database address (SQL-NFR-06).
-func sqlOptions(s *models.PluginSettings, timeout time.Duration, policy *netguard.Policy) (sqlrun.Options, error) {
+// sqlOptionsFor are the connection's limits (SQL-NFR-02) and its dialer, which
+// applies the host policy to every database address (SQL-NFR-06) and reports
+// what it refuses (SEC-FR-08).
+func (d *Datasource) sqlOptionsFor(s *models.PluginSettings, timeout time.Duration) (sqlrun.Options, error) {
 	rowLimit, err := s.RowLimit()
 	if err != nil {
 		return sqlrun.Options{}, err
 	}
-	dialer := netguard.NewDialer(policy, net.DefaultResolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
-	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: dialer.DialContext}, nil
+	dialer := netguard.NewDialer(d.policy, d.resolver, (&net.Dialer{Timeout: sqlDialTimeout, KeepAlive: 30 * time.Second}).DialContext)
+	return sqlrun.Options{Limits: sqlrun.Limits{Timeout: timeout, RowLimit: rowLimit}, Dial: d.reportingDial(connectorSQL, dialer.DialContext)}, nil
 }
 
 // sqlDB returns the pool for the manifest's driver, opening it if needed.
@@ -81,12 +82,12 @@ func (d *Datasource) closeSQL() {
 func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolved, qt *manifest.QueryType, v vars, draft bool) backend.DataResponse {
 	m := r.Manifest
 	v.manifest = m
-	if err := checkRequiredFields(m, v); err != nil {
-		return userError(backend.StatusBadRequest, err.Error())
+	if err := checkConnectionFields(m, v); err != nil {
+		return userError(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	stmt, err := compileSQL(m.Driver, qt, v, q.Interval)
 	if err != nil {
-		return userError(backend.StatusBadRequest, err.Error())
+		return userError(backend.StatusBadRequest, d.redact(err.Error()))
 	}
 	meta := sqlMeta(origin{manifest: m.Name, revision: r.Revision, draft: draft}, stmt.SQL)
 	db, err := d.sqlDB(m)
@@ -99,7 +100,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	}
 	frame, err = shapeResult(frame, qt)
 	if err != nil {
-		return withMeta(userError(backend.StatusBadRequest, fmt.Sprintf("query %q: %v", qt.ID, err)), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, d.redact(fmt.Sprintf("query %q: %v", qt.ID, err))), q.RefID, meta)
 	}
 	d.frameRedactor().apply(frame)
 	frame.Name = qt.ID
@@ -200,6 +201,9 @@ func (d *Datasource) poolFailure(err error) backend.DataResponse {
 // SELECT 1 and reports the server version.
 func (d *Datasource) sqlHealth(ctx context.Context, m *manifest.Manifest) (*backend.CheckHealthResult, error) {
 	if err := checkRuntime(m); err != nil {
+		return d.unhealthy(err)
+	}
+	if err := checkConnectionFields(m, vars{settings: d.settings, manifest: m}); err != nil {
 		return d.unhealthy(err)
 	}
 	db, err := d.sqlDB(m)

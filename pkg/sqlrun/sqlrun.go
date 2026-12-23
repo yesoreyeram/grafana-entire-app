@@ -56,18 +56,24 @@ type Options struct {
 	Dial netguard.DialFunc
 }
 
+// sessionHook runs on the connection before every statement and returns the
+// context the statement runs with. Databases whose DDL commits implicitly
+// (MySQL) make the session read-only there and set the server-side statement
+// timeout, since a read-only transaction alone doesn't stop CREATE or DROP and
+// a statement may change session settings for the next; ClickHouse returns a
+// context carrying its read-only query settings. A hook may keep state for
+// its pool, such as the server's flavor.
+type sessionHook func(context.Context, *sql.Conn, Limits) (context.Context, error)
+
 // driver is one database family's runtime.
 type driver struct {
 	// open builds the pool without connecting.
 	open func(*sqlconn.Endpoint, Options) (*sql.DB, error)
 	// versionQuery returns the server version as one text column.
 	versionQuery string
-	// prepareSession, when set, runs on the connection before every
-	// statement and returns the context the statement runs with. Databases
-	// whose DDL commits implicitly (MySQL) make the session read-only there,
-	// since a read-only transaction alone doesn't stop CREATE or DROP;
-	// ClickHouse returns a context carrying its read-only query settings.
-	prepareSession func(context.Context, *sql.Conn, Limits) (context.Context, error)
+	// newSession, when set, returns the session hook of a new pool (see
+	// sessionHook).
+	newSession func() sessionHook
 	// rollbackOnly marks databases without read-only transactions (SQL
 	// Server): statements run in an ordinary transaction that is still always
 	// rolled back, and only a read-only database user stops a statement that
@@ -84,10 +90,10 @@ type driver struct {
 var drivers = map[string]driver{
 	manifest.DriverPostgres: {open: openPostgres, versionQuery: "SHOW server_version"},
 	manifest.DriverMySQL: {
-		open:           openMySQL,
-		versionQuery:   "SELECT VERSION()",
-		prepareSession: mysqlReadOnlySession,
-		converters:     mysqlConverters,
+		open:         openMySQL,
+		versionQuery: "SELECT VERSION()",
+		newSession:   newMySQLSession,
+		converters:   mysqlConverters,
 	},
 	manifest.DriverMSSQL: {
 		open:         openMSSQL,
@@ -98,7 +104,7 @@ var drivers = map[string]driver{
 	manifest.DriverClickHouse: {
 		open:           openClickHouse,
 		versionQuery:   "SELECT version()",
-		prepareSession: clickhouseReadOnlySession,
+		newSession:     func() sessionHook { return clickhouseReadOnlySession },
 		noTransactions: true,
 		converters:     clickhouseConverters,
 	},
@@ -122,9 +128,10 @@ func SupportedDrivers() string {
 
 // DB is one connection's pool.
 type DB struct {
-	db     *sql.DB
-	driver driver
-	limits Limits
+	db      *sql.DB
+	driver  driver
+	session sessionHook
+	limits  Limits
 }
 
 // Open creates the pool of an endpoint. It doesn't connect: the first query or
@@ -145,7 +152,11 @@ func Open(ep *sqlconn.Endpoint, opts Options) (*DB, error) {
 	db.SetMaxIdleConns(MaxIdleConns)
 	db.SetConnMaxLifetime(ConnMaxLifetime)
 	db.SetConnMaxIdleTime(ConnMaxIdleTime)
-	return &DB{db: db, driver: d, limits: opts.Limits}, nil
+	pool := &DB{db: db, driver: d, limits: opts.Limits}
+	if d.newSession != nil {
+		pool.session = d.newSession()
+	}
+	return pool, nil
 }
 
 func checkOptions(opts Options) error {

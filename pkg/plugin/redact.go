@@ -2,12 +2,10 @@ package plugin
 
 import (
 	"encoding/base64"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
-	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
 // minRedactableLen is the shortest secret that redaction can replace by
@@ -41,12 +39,21 @@ func (d *Datasource) secrets() []string {
 // sentCredentials lists the forms in which the plugin sends a secret that
 // don't contain the secret verbatim. Basic auth sends
 // base64(username:password); the Bearer token and the API key (header or
-// query) are sent as they are, so the secrets themselves match them.
+// query) are sent as they are, so the secrets themselves match them. The
+// Basic credential is also listed without its padding, which decodes to the
+// same username and password.
 func (d *Datasource) sentCredentials() []string {
 	if d.settings == nil || d.settings.Password == "" {
 		return nil
 	}
-	return []string{basicCredential(d.settings.Username, d.settings.Password)}
+	basic := basicCredential(d.settings.Username, d.settings.Password)
+	return []string{basic, strings.TrimRight(basic, "=")}
+}
+
+// credentials lists everything that must not leave the connection: its
+// secrets and the forms the plugin sends them in.
+func (d *Datasource) credentials() []string {
+	return append(d.secrets(), d.sentCredentials()...)
 }
 
 // basicCredential is the value of a Basic Authorization header after "Basic ".
@@ -77,23 +84,7 @@ func (d *Datasource) redact(s string) string {
 	if d.hasShortSecret() {
 		return withheldMessage
 	}
-	return redactValues(s, append(d.secrets(), d.sentCredentials()...))
-}
-
-// redactValues replaces every value, raw and in the encodings a request
-// carries it in (query, path and JSON string), with ***. Values shorter than
-// minRedactableLen are skipped; redact withholds text before it gets here.
-func redactValues(s string, values []string) string {
-	for _, v := range values {
-		if len(v) < minRedactableLen {
-			continue
-		}
-		s = strings.ReplaceAll(s, url.QueryEscape(v), masked)
-		s = strings.ReplaceAll(s, url.PathEscape(v), masked)
-		s = strings.ReplaceAll(s, manifest.EscapeJSONString(v), masked) // as rendered in a JSON body
-		s = strings.ReplaceAll(s, v, masked)
-	}
-	return s
+	return maskForms(s, secretForms(d.credentials()))
 }
 
 // secretMarginBytes bounds the longest secret form redaction must find whole

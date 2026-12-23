@@ -3,7 +3,6 @@ package plugin
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	neturl "net/url"
@@ -30,20 +29,17 @@ func tracedDS(t *testing.T, url string, jsonData map[string]any, secure map[stri
 		t.Fatal(err)
 	}
 	s := backend.DataSourceInstanceSettings{URL: url, JSONData: b, DecryptedSecureJSONData: secure}
-	inst, err := NewDatasource(context.Background(), s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ds := inst.(*Datasource)
-	ds.source = staticSource{mustManifest(t, manifestJSON)}
+	d := testDeps(t)
+	d.source = staticSource{mustManifest(t, manifestJSON)}
+	ds := newTestDatasource(t, d, url, jsonData, secure)
 
 	rec := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
 	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 	client, err := newHTTPClient(context.Background(), s, clientConfig{
 		timeout:  5 * time.Second,
-		policy:   HostPolicy,
-		resolver: net.DefaultResolver,
+		policy:   ds.policy,
+		resolver: ds.resolver,
 		redact:   ds.redact,
 		tracer:   tp.Tracer("test"),
 	})

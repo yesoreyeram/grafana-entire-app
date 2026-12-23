@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -8,6 +9,16 @@ describe('manifest schema', () => {
   it('is the copy the backend embeds', () => {
     const backend = readFileSync(join(__dirname, '../../pkg/manifest/manifest.schema.json'), 'utf8');
     expect(JSON.parse(backend)).toEqual(MANIFEST_SCHEMA);
+  });
+
+  it('is what the precompiled validator was generated from (SEC-NFR-06)', () => {
+    const script = join(__dirname, '../../scripts/manifest-validator.mjs');
+    expect(() => execFileSync(process.execPath, [script, '--check'], { stdio: 'pipe' })).not.toThrow();
+  });
+
+  it('is checked without generating code at runtime (SEC-NFR-06)', () => {
+    const generated = readFileSync(join(__dirname, 'generated/validateManifest.js'), 'utf8');
+    expect(generated).not.toMatch(/\beval\(|new Function|require\(|\bimport\b/);
   });
 
   it('accepts every bundled sample', () => {

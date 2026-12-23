@@ -12,6 +12,7 @@
     "e2e": "playwright test",
     "server": "docker compose up --build",
     "sign": "sign-plugin",
+    "schema:compile": "node scripts/manifest-validator.mjs",
     "provisioning": "node scripts/provisioning.mjs",
     "test:coverage": "jest --coverage --maxWorkers 4",
     "format": "prettier --write .",
@@ -38,6 +39,7 @@
     "@types/react-dom": "^19.0.0",
     "@typescript-eslint/eslint-plugin": "^8.38.0",
     "@typescript-eslint/parser": "^8.38.0",
+    "ajv": "8.20.0",
     "copy-webpack-plugin": "^14.0.0",
     "css-loader": "^7.1.0",
     "diagnostics-webpack-plugin": "^1.0.1",
@@ -79,7 +81,6 @@
     "@grafana/runtime": "13.2.4",
     "@grafana/schema": "13.2.4",
     "@grafana/ui": "13.2.4",
-    "ajv": "8.20.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.18.8",
@@ -88,7 +89,9 @@
   "packageManager": "pnpm@10.26.1",
   "pnpm": {
     "overrides": {
-      "react-router-dom-v5-compat>react-router": "^7.18.8"
+      "react-router-dom-v5-compat>react-router": "^7.18.8",
+      "jest-environment-jsdom>jsdom": "^31.3.0",
+      "parse5": "^8.1.1"
     }
   }
 }

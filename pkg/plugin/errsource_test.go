@@ -111,10 +111,11 @@ func TestQueryFailuresNameTheirSource(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			d := testDeps(t)
 			if tt.policy != nil {
-				withHostPolicy(t, testPolicy(t, *tt.policy))
+				d = d.withPolicy(t, *tt.policy)
 			}
-			ds := newDS(t, tt.url, map[string]any{"team": "core"}, nil)
+			ds := newDSWith(t, d, tt.url, map[string]any{"team": "core"}, nil)
 			if tt.source != nil {
 				ds.source = tt.source
 			}

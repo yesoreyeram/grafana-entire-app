@@ -37,28 +37,20 @@ var Registry ManifestSource = newGrafanaRegistry()
 // admins and editors can't change it. Read once per plugin process.
 var HostPolicy = netguard.Load(os.Getenv)
 
-// NewDatasource creates one connection: its own settings plus the name of a
-// manifest in the app's registry. The manifest itself is not stored here; the
-// published definition is resolved from the registry when needed.
-//
-// Invalid settings don't fail instance creation: the error is kept and
-// reported by Save & test and by every query, where users can see it.
-func NewDatasource(ctx context.Context, s backend.DataSourceInstanceSettings) (instancemgmt.Instance, error) {
-	ds := &Datasource{source: Registry, client: &http.Client{}, logger: backend.Logger, metrics: Metrics, uid: s.UID, tracker: connections}
-	ds.err = ds.configure(ctx, s)
-	ds.tracker.add(ds)
-	ds.logConfigured(ctx)
-	return ds, nil
-}
+// errNoHostPolicy fails a connection created without a host policy, so a
+// wiring mistake refuses every request instead of allowing every host.
+var errNoHostPolicy = errors.New("no host policy is configured for this connection")
 
 // Datasource is one connection.
 type Datasource struct {
 	uid           string
 	logger        runtimeLogger
-	metrics       queryObserver    // nil means no metrics
-	now           func() time.Time // the clock queries are timed with; nil means time.Now
+	metrics       connectionObserver // nil means no metrics
+	now           func() time.Time   // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
+	policy        *netguard.Policy  // the hosts requests and database dials may reach (SEC-FR-01)
+	resolver      netguard.Resolver // resolves hosts before the policy checks their addresses
 	client        *http.Client
 	responseLimit int64
 	sqlOptions    sqlrun.Options
@@ -85,18 +77,22 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 	if d.responseLimit, err = settings.ResponseLimit(); err != nil {
 		return err
 	}
-	if err := HostPolicy.Err(); err != nil {
+	if d.policy == nil {
+		return errNoHostPolicy
+	}
+	if err := d.policy.Err(); err != nil {
 		return err
 	}
-	if d.sqlOptions, err = sqlOptions(settings, timeout, HostPolicy); err != nil {
+	if d.sqlOptions, err = d.sqlOptionsFor(settings, timeout); err != nil {
 		return err
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
 		timeout:       timeout,
-		checkRedirect: redirectPolicy(d.secrets),
-		policy:        HostPolicy,
-		resolver:      net.DefaultResolver,
+		checkRedirect: redirectPolicy(d.credentials),
+		policy:        d.policy,
+		resolver:      d.resolver,
 		redact:        d.redact,
+		report:        d.reportingTransport,
 	})
 	if err != nil {
 		return err
@@ -172,6 +168,11 @@ type queryModel struct {
 	// body (the Test tab's response details, OBS-FR-05). Every query a user
 	// can run may set it; it only keeps other frames small.
 	Inspect bool `json:"inspect"`
+	// VariableParams lists the params whose value came from a dashboard
+	// variable (set by the frontend when it resolves them). They skip only the
+	// options check (MAN-FR-19): a variable can hold any value, so options are
+	// never an allow-list.
+	VariableParams []string `json:"variableParams"`
 }
 
 // QueryData runs every query. Panels, alert rules and recorded queries all
@@ -233,6 +234,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	if err := checkRequiredParams(qt, params); err != nil {
 		return userError(backend.StatusBadRequest, err.Error())
 	}
+	if err := checkParamValues(qt, params, qm.VariableParams); err != nil {
+		return userError(backend.StatusBadRequest, err.Error())
+	}
 	v := vars{params: params, settings: d.settings, query: qt, from: q.TimeRange.From, to: q.TimeRange.To}
 	if m.Kind == manifest.KindSQL {
 		return d.sqlQuery(ctx, q, r, qt, v, qm.Draft)
@@ -244,9 +248,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	creds := credentialsOf(m)
 	ex := exchange{request: summarizeRequest(req, creds, d.redact)}
-	started := time.Now()
+	started := d.clock()
 	res, err := doJSON(d.client, req, d.responseLimit, d.redact)
-	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(time.Since(started))}
+	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(d.clock().Sub(started))}
 	if qm.Inspect {
 		ex.response.inspect(res, creds, d.redact)
 	}
@@ -260,9 +264,12 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
-		return withMeta(userError(backend.StatusBadRequest, err.Error()), q.RefID, meta)
+		return withMeta(userError(backend.StatusBadRequest, d.redact(err.Error())), q.RefID, meta)
 	}
 	frame.RefID = q.RefID
+	if frame.Meta != nil {
+		meta.Notices = append(meta.Notices, frame.Meta.Notices...)
+	}
 	frame.SetMeta(meta)
 	d.frameRedactor().apply(frame)
 	return backend.DataResponse{Frames: data.Frames{frame}}
@@ -321,7 +328,7 @@ func (d *Datasource) checkManifestHealth(ctx context.Context, m *manifest.Manife
 			Message: fmt.Sprintf("Manifest %s loaded with %d queries (no health request declared).", m.Name, len(m.Queries)),
 		}, nil
 	}
-	now := time.Now()
+	now := d.clock()
 	req, err := buildRequest(ctx, m, m.Health, vars{params: map[string]any{}, settings: d.settings, from: now.Add(-time.Hour), to: now})
 	if err != nil {
 		return d.unhealthy(err)
