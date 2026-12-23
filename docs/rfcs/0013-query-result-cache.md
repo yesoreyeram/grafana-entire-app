@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                                                                                                       |
+| Status         | Draft (revision 15)                                                                                                                                                                                                                                       |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
@@ -167,7 +167,7 @@ The closure also returns a **`runInfo`** that never leaves the process: `share` 
 and reuse can't be shown safe, so even the current flight's followers don't get it), a `store` flag
 (false on `no-store`, `private`, `no-cache`, `must-revalidate` with a zero `max-age`, or any directive
 that can't be parsed) and a `maxFresh` duration: the freshness lifetime (`s-maxage`, else `max-age`, else `Expires` minus
-`Date`) **minus the response's current age** as RFC 9111 §4.2.3 computes it, in every branch: the runtime
+`Date`, else, for a response with **no** freshness information, the effective TTL; revision 15) **minus the response's current age** as RFC 9111 §4.2.3 computes it, in every branch: the runtime
 records `request_time` before sending and `response_time` when the headers arrive;
 `apparent_age = max(0, response_time − Date)`,
 `corrected_age_value = Age + (response_time − request_time)`,
@@ -176,11 +176,19 @@ records `request_time` before sending and `response_time` when the headers arriv
 (`Age: 20`, `max-age=30` and a 20 s request leave no freshness), and so an already-stale answer (for example `Expires` 60 s after `Date` with
 `Age: 120`) has `maxFresh` ≤ 0 and isn't stored; read **before** `doJSON`'s `upstreamResponse.header` is dropped (today the headers reach the
 frames only for inspect runs, `pkg/plugin/exchange.go`, `responseSummary.inspect`), and `leaderLocal`
-(the leader's own cancellation or deadline, §6.6). A closure that doesn't set `share` (a code path added
+(the leader's own cancellation or deadline, §6.6). **Exhausted freshness is leader-only too**
+(revision 15): when `maxFresh` ≤ 0 and the response carries `must-revalidate`, `proxy-revalidate` or
+`s-maxage` (or any freshness lifetime of zero, such as `max-age=0`), `share` is `leaderOnly`, so a
+follower of the same flight never receives an answer its upstream says must be revalidated; v1 doesn't
+revalidate, so the follower runs its own request. A closure that doesn't set `share` (a code path added
 later) yields `leaderOnly`, so a missing signal fails closed: not stored and not shared. SQL sets
 `shared`. A query with several HTTP responses (RFC 0010 pages, RFC 0001 steps, once they become eligible)
 combines them strictly: any `leaderOnly` makes the result `leaderOnly`, any `store=false` makes it
-unstorable, and `maxFresh` is the minimum. Both the store decision and follower delivery read `runInfo`, never the frames.
+unstorable, and `maxFresh` is the minimum. **A successful SQL run** sets `share` `shared`, `store`
+true and `maxFresh` = the effective TTL (a database answer has no freshness headers); a successful
+HTTP run whose response has no `Cache-Control`, `Expires` or other freshness information sets `store`
+true and `maxFresh` = the effective TTL minus its current age (revision 15). Acceptance: an ordinary SQL
+query and a header-less API response are each stored and hit on the second call. Both the store decision and follower delivery read `runInfo`, never the frames.
 
 **Order.** Eligibility (§6.4) is decided **before** alignment: `cache.align` snaps the time range only
 for a request that is eligible, and is then rendered with the snapped range; every bypass (alert, draft,
@@ -284,10 +292,11 @@ A query is **eligible** only if all hold; otherwise it is a bypass with one reas
 
 1. The admin switch is on; the effective TTL > 0 (`no_ttl`); the connection hasn't switched it off
    (`connection_off`).
-2. Not a draft (`draft`). Not an inspect run by a registry editor (`inspect`): `inspect` is settable by
-   any query (`datasource.go:166-169`), so for users who can't use drafts (`drafts.allowed` false) it is
-   **not** a bypass; they get the normal (possibly cached) answer without the inspect details. Otherwise
-   it would be the viewer bypass control D4 rejects. Concretely, `cached` passes the closure a **sanitised copy** of the query model with `Inspect` false
+2. Not a draft (`draft`). `inspect` is **never** a bypass (revision 15, RFC 0014 cross-check): RFC 0014
+   (#95) makes `QueryData` clear `inspect` for every caller, with no authorization check, and serves
+   inspect details only from its `POST inspect` resource route, which never reads or writes this cache.
+   So no caller, registry editor or not, can use `inspect` to skip the cache (the viewer bypass D4
+   rejects), and no check runs for it. Concretely, `cached` passes the closure a **sanitised copy** of the query model with `Inspect` false
    for every eligible request, and the closure reads only that parameter (a closure that captured the
    caller's model would still see `Inspect: true`; the regression test below
    enforce it), so `responseSummary.inspect`
@@ -313,6 +322,13 @@ A query is **eligible** only if all hold; otherwise it is a bypass with one reas
    middleware set is Entire's replacement set (`pkg/plugin/httpclient.go:48-51`), so `oauthPassThru` or
    `keepCookies` in `jsonData` can't come back through `HTTPClientOptions`. Checked once in `configure`
    from the built options, never from a `jsonData` copy; the editor shows status from the backend.
+   **Propagated context** (revision 15): the tracing middleware injects the global propagator's headers
+   after the request is built (`pkg/plugin/tracing.go:72`), and `baggage` or `tracestate` can carry user
+   or tenant metadata, so two callers could send different upstream headers under one key. For an
+   eligible run the middleware injects into a scratch carrier first, and if that carrier holds any key
+   other than `traceparent` the run is a bypass (`propagated_context`); `traceparent` identifies a span,
+   not a caller. Regression: two contexts with different `baggage` both call the upstream and nothing
+   is stored.
 6. No **credential position is caller-scoped** (`caller_credential`): the query's rendered
    `Authorization`, `Proxy-Authorization`, API-key header or query parameter, and any header or query
    value a `secret` field is placed in (RFC 0008), comes only from connection settings and literals,
@@ -336,7 +352,12 @@ of zero or less means not stored; no configured secret of the connection **parse
 `1e6`) until AUTH-NFR-08 (numeric echoes hidden from number fields) is Done, because `frameRedactor`
 only scans string and JSON cells (`pkg/plugin/framesecrets.go:76-80`) and an upstream echo of such a
 secret becomes a number field (`pkg/plugin/runtime.go:318-336`) that would be stored unredacted
-(`numeric_secret` bypass, checked once in `configure`); the encoded size ≤ `max_entry_bytes` and fits the connection's share; the connection hasn't been
+(`numeric_secret` bypass, checked once in `configure`); likewise no configured secret **parses as a time**
+under any layout `pkg/plugin/timeparse.go` accepts (`2006-01-02T15:04:05Z`, epoch digits are covered by
+the numeric rule) until time-valued secrets are redacted from time fields, because `frameRedactor`
+skips time cells and an echo mapped to a `time` field would be stored readable (`time_secret` bypass,
+revision 15; regression: a timestamp-shaped secret echoed into a `time` field is never stored or
+shared); the encoded size ≤ `max_entry_bytes` and fits the connection's share; the connection hasn't been
 purged (§6.5).
 
 ### 6.5 Storage, memory and eviction
@@ -710,3 +731,8 @@ default off; no drop in `pkg/plugin` coverage; the security tests for T1–T17 i
 | 68  | Copilot re-review 5, MEDIUM                                                                                                                                       | A panicking leader strands its flight and quota                                                                                                                                                                                                                                                                       | Completion, removal and slot release in a `defer`; panic is leader-local and re-raised to `safeQuery` (§6.6)                                                                                                                                                                                                                                                                     |
 | 69  | Copilot ([#84 r4999569868](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999569868)), P2                                                 | §6.7's `runInfo` lacked the `store` veto and `maxFresh` from §6.1                                                                                                                                                                                                                                                     | `runInfo` has `Share`, `Store`, `MaxFresh`, `RespondedAt`, `LeaderLocal`; every zero value fails closed (§6.7)                                                                                                                                                                                                                                                                   |
 | 70  | Copilot r4999569805 and r4999569729 (review of 80383a3)                                                                                                           | Signed/decimal numeric secrets; response delay in the age                                                                                                                                                                                                                                                             | Already fixed in 235e6e0 (rows 64, 66)                                                                                                                                                                                                                                                                                                                                           |
+| 71  | Copilot ([r4999659555](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999659555), security)                                               | The tracing middleware injects propagated `baggage`/`tracestate` after the eligibility check, so identity-bearing context could differ under one key                                                                                                                                                                  | Eligible runs inject into a scratch carrier first; any key other than `traceparent` makes the run a bypass (`propagated_context`); two-context regression (§6.4 item 5, SCL-CACHE-04) — revision 15                                                                                                                                                                              |
+| 72  | Copilot ([r4999659609](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999659609), security)                                               | A timestamp-shaped secret mapped into a `time` field passes the numeric guard and `frameRedactor` skips time cells                                                                                                                                                                                                    | `time_secret` bypass for any secret that parses under `timeparse.go`'s layouts until time-cell redaction exists; regression (§6.4, SCL-CACHE-07) — revision 15                                                                                                                                                                                                                   |
+| 73  | Copilot ([r4999659651](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999659651), correctness)                                            | `max-age=0, must-revalidate` only vetoed storage; followers still got an answer that needed revalidation                                                                                                                                                                                                              | Exhausted freshness with `must-revalidate`, `proxy-revalidate`, `s-maxage` or a zero lifetime makes the run `leaderOnly`; concurrent-miss acceptance (§6.2, SCL-CACHE-08) — revision 15                                                                                                                                                                                          |
+| 74  | Copilot ([r4999659720](https://github.com/yesoreyeram/grafana-entire-app/pull/84#discussion_r4999659720), correctness)                                            | SQL and header-less HTTP runs had no defined `store`/`maxFresh`, so they could never be stored                                                                                                                                                                                                                        | SQL success: `shared`, stored, `maxFresh` = effective TTL; header-less HTTP: stored, effective TTL minus current age; acceptance for both (§6.2, SCL-CACHE-07) — revision 15                                                                                                                                                                                                     |
+| 75  | RFC 0014 cross-check (PR comments on #84, 2026-12-22)                                                                                                             | RFC 0014 revision 14 clears `inspect` for every `QueryData` caller; the `drafts.allowed` bypass for editors' inspect runs is obsolete                                                                                                                                                                                 | `inspect` is never a bypass; no authorization check for it (§6.4 item 2, SCL-CACHE-05) — revision 15                                                                                                                                                                                                                                                                             |
