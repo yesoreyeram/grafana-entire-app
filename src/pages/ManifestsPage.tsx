@@ -11,7 +11,7 @@ import { StatusBadges, TargetBadge, timeAgo, usePageStyles } from '../components
 /** All manifests in the registry, as a searchable grid. */
 function ManifestsPage() {
   const s = usePageStyles();
-  const { registry, connections, error, loading, reload } = useRegistry();
+  const { registry, connections, registryError, connectionsError, loading, reload } = useRegistry();
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
   const { canEditManifests } = usePermissions();
@@ -69,7 +69,8 @@ function ManifestsPage() {
           {READ_ONLY_MESSAGE}
         </Alert>
       )}
-      {error && <Alert title="Could not load the registry">{error}</Alert>}
+      {registryError && <Alert title="Could not load the registry">{registryError}</Alert>}
+      {connectionsError && <Alert title="Could not load connections">{connectionsError}</Alert>}
       {loading && !registry && <LoadingPlaceholder text="Loading manifests" />}
 
       {registry && Object.keys(registry.manifests).length === 0 ? (
@@ -130,7 +131,7 @@ function ManifestsPage() {
                       <div className={s.muted}>queries</div>
                     </div>
                     <div>
-                      <div className={s.statValue}>{used}</div>
+                      <div className={s.statValue}>{connectionsError ? '—' : used}</div>
                       <div className={s.muted}>connections</div>
                     </div>
                     <div className={s.muted} style={{ marginLeft: 'auto', alignSelf: 'flex-end' }}>

@@ -49,6 +49,8 @@ describe('paramError', () => {
       'Limit must be a number or a dashboard variable',
     ],
     ['blank number', { key: 'n', type: 'number' }, '  ', 'n must be a number or a dashboard variable'],
+    ['number the backend refuses', { key: 'n', type: 'number' }, '0x10', 'n must be a number or a dashboard variable'],
+    ['leading dot', { key: 'n', type: 'number' }, '.5', 'n must be a number or a dashboard variable'],
     ['declared option', { key: 's', type: 'select', options: ['a', 'b'] }, 'b', undefined],
     ['undeclared option', { key: 's', type: 'select', options: ['a', 'b'] }, 'c', 's: "c" is not one of the options'],
     ['option from a variable', { key: 's', type: 'select', options: ['a'] }, '${env}', undefined],

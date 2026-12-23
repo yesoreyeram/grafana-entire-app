@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"encoding/json"
 	"math"
 	"regexp"
 	"strconv"
@@ -41,6 +42,10 @@ func parseTime(v any) *time.Time {
 		ok bool
 	)
 	switch t := v.(type) {
+	case json.Number:
+		if f, err := t.Float64(); err == nil {
+			ts, ok = fromEpoch(f)
+		}
 	case float64:
 		ts, ok = fromEpoch(t)
 	case string:

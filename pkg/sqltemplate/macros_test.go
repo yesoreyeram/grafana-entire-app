@@ -27,7 +27,8 @@ func TestTimeMacros(t *testing.T) {
 		"mysql time group": {MySQL, "SELECT $__timeGroup(ts, 1h)",
 			"SELECT FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(ts) / 3600) * 3600)", nil},
 		"mssql time group": {MSSQL, "SELECT $__timeGroup(ts, 1d)",
-			"SELECT DATEADD(second, DATEDIFF_BIG(second, '1970-01-01', ts) / 86400 * 86400, '1970-01-01')", nil},
+			"SELECT DATEADD(second, CAST((DATEDIFF_BIG(second, '1970-01-01', ts) / 86400 * 86400) % 86400 AS int), " +
+				"DATEADD(day, CAST((DATEDIFF_BIG(second, '1970-01-01', ts) / 86400 * 86400) / 86400 AS int), CAST('1970-01-01' AS datetime2)))", nil},
 		"clickhouse time group with the query interval": {ClickHouse, "SELECT $__timeGroup(ts, $__interval)",
 			"SELECT toStartOfInterval(ts, INTERVAL 30 second)", nil},
 		"sub-second buckets round up to one second": {ClickHouse, "SELECT $__timeGroup(ts, 500ms)",

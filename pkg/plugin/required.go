@@ -13,9 +13,13 @@ import (
 func checkRequiredFields(m *manifest.Manifest, v vars) error {
 	for i := range m.Connection.Fields {
 		f := &m.Connection.Fields[i]
-		if f.Required && v.lookup("config."+f.Key) == "" {
-			return fmt.Errorf("connection field %q is required: set it in this connection's settings", labelOf(f))
+		if !f.Required || v.lookup("config."+f.Key) != "" {
+			continue
 		}
+		if f.Type == manifest.InputSecret && stringify(v.settings.Config[f.Key]) != "" {
+			return fmt.Errorf("connection field %q is a secret: its value in readable settings (jsonData.config) is ignored; enter it again in this connection's settings", labelOf(f))
+		}
+		return fmt.Errorf("connection field %q is required: set it in this connection's settings", labelOf(f))
 	}
 	return nil
 }

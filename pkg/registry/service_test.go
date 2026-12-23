@@ -212,6 +212,8 @@ func TestServiceRefusesInvalidManifests(t *testing.T) {
 		{"null", `null`, "demo", "must be a JSON object"},
 		{"no queries", `{"url":{"type":"input"}}`, "demo", "no queries"},
 		{"bad new name", validManifestJSON, "Bad_Name", "lowercase letters"},
+		{"64 characters", validManifestJSON, strings.Repeat("a", 64), "at most 63 characters"},
+		{"reserved name", validManifestJSON, "new", "reserved"},
 		{"empty name", validManifestJSON, "", "1 to 100 characters"},
 	}
 	for _, tt := range tests {
@@ -248,6 +250,8 @@ func TestServiceEtagConflicts(t *testing.T) {
 	}{
 		{"matching tag", publishedDemo, "demo", ptr("t1"), false, true},
 		{"create when absent", `{}`, "new-one", nil, false, true},
+		{"create with 63 characters", `{}`, strings.Repeat("a", 63), nil, false, true},
+		{"edit an entry stored under a reserved name", strings.Replace(publishedDemo, `"demo":`, `"new":`, 1), "new", ptr("t1"), false, true},
 		{"stale tag", publishedDemo, "demo", ptr("old"), true, false},
 		{"create when someone else created it", publishedDemo, "demo", nil, true, false},
 		{"edit after someone else deleted it", `{}`, "demo", ptr("t1"), false, false},

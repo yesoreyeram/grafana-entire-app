@@ -84,7 +84,9 @@ func (s revisionSource) Resolve(_ context.Context, _ string, draft bool) (Resolv
 const logSecret = "k1-log-secret"
 
 // loggedDS is a connection at revision 7 with an API key, a fixed clock that
-// advances 25 ms per reading, and a recording logger.
+// advances 25 ms per reading, and a recording logger. A query that calls the
+// upstream reads the clock four times (query start, request sent, response
+// read, query end), so it logs 75 ms in all and 25 ms upstream (TST-NFR-02).
 func loggedDS(t *testing.T, url string) (*Datasource, *levelLogger) {
 	t.Helper()
 	ds := newDS(t, url, map[string]any{"authType": "apiKey", "config": map[string]any{"team": "core"}}, map[string]string{"apiKey": logSecret})
@@ -115,13 +117,13 @@ func TestQueryLogLine(t *testing.T) {
 		{
 			name: "success is debug with the request detail", query: `{"queryId":"raw"}`, upstream: http.StatusOK,
 			wantLevel: "debug", wantMsg: "Query succeeded", wantStatus: 200,
-			wantFields: map[string]any{"manifest": "demo", "revision": 7, "queryId": "raw", "kind": "http", "draft": false, "upstreamStatus": 200},
+			wantFields: map[string]any{"manifest": "demo", "revision": 7, "queryId": "raw", "kind": "http", "draft": false, "upstreamStatus": 200, "durationMs": 75.0, "upstreamMs": 25.0},
 			absent:     []string{"errorSource", "error"},
 		},
 		{
 			name: "upstream failure is a downstream warning without the body", query: `{"queryId":"raw"}`, upstream: http.StatusInternalServerError,
 			wantLevel: "warn", wantMsg: "Query failed", wantStatus: int(backend.StatusBadGateway),
-			wantFields: map[string]any{"errorSource": "downstream", "upstreamStatus": 500, "revision": 7},
+			wantFields: map[string]any{"errorSource": "downstream", "upstreamStatus": 500, "revision": 7, "durationMs": 75.0, "upstreamMs": 25.0},
 			absent:     []string{"error"},
 		},
 		{
@@ -133,7 +135,7 @@ func TestQueryLogLine(t *testing.T) {
 		{
 			name: "draft has no revision", query: `{"queryId":"raw","draft":true}`, upstream: http.StatusOK,
 			wantLevel: "debug", wantMsg: "Query succeeded", wantStatus: 200,
-			wantFields: map[string]any{"revision": 0, "draft": true},
+			wantFields: map[string]any{"revision": 0, "draft": true, "durationMs": 75.0, "upstreamMs": 25.0},
 		},
 		{
 			name: "invalid query JSON is a warning", query: `{`, upstream: http.StatusOK,
