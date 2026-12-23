@@ -115,7 +115,7 @@ Evidence from `mvp` at `0bc9492`:
 ## 5. Use cases
 
 1. **Release.** The owner pushes tag `v1.1.0`. `release.yml` builds unsigned artifacts in a read-only job,
-   then a `sign` job in the `release` environment waits for the owner's approval, signs, attests and hands
+   then a `sign` job in the `release` environment waits for the owner's approval, signs, an `attest` job attests, and they hand
    the archive to a `publish` job that alone holds `contents: write` and creates a draft GitHub release
    with the zip, `SHA256SUMS`, the SBOM and the changelog section.
 2. **Operator verification.** An operator downloads `yesoreyeram-entire-app-1.1.0.zip` and runs
