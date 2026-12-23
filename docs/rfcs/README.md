@@ -29,7 +29,7 @@ used by any file here **or** any open PR titled `RFC NNNN: …`, so concurrent d
    - every thread is answered with the fixing commit or a reason. A clean re-review of the head counts as
      the reviewer's agreement, for security threads too;
    - **no security finding is open, deferred or accepted as a residual risk.** Fix it, or cut that part
-     from the RFC;
+     from the RFC. A remaining limit that is not a finding is listed in the acceptance record;
    - CI is green and the branch has no conflicts.
 
    **Limits.** After one full review round on a revision, only security and correctness findings change
@@ -42,6 +42,11 @@ used by any file here **or** any open PR titled `RFC NNNN: …`, so concurrent d
 
 4. **Epic.** After the merge, the next run:
    - sets the RFC's status to `Accepted` in its header table;
+   - adds an **Acceptance record** below the header table, with three parts: the **approvals** (each
+     reviewer, the commit or revision reviewed, the outcome, and any exception), the **key decisions
+     changed in review**, and what to **revisit during implementation** (open gates, stated residual
+     risks, deferred parts, assumptions to recheck). The build keeps the last list current: an item is
+     ticked off with its evidence or moved to a requirement;
    - opens an **epic issue** (labels `epic`, the area label and the priority) whose body has the
      detailed plan: phases, the checklist of requirement IDs per phase, dependencies, the feature
      flag, the test plan and the definition of done;

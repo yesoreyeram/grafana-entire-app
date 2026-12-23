@@ -1,14 +1,48 @@
 # RFC 0015: Supply-chain integrity for CI and releases (pinned actions and tools, a scoped signing token, provenance and SBOM)
 
-| Field          | Value                                                                                                                                     |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 15)                                                                                                                       |
-| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                         |
-| Created        | 2026-12-23                                                                                                                                |
-| Area           | security, ci                                                                                                                              |
-| Requirements   | [ci-release.md](../requirements/ci-release.md) `CI-SC-01`…`CI-SC-10`, all `Proposed (RFC 0015)`; designs SEC-NFR-02, SEC-NFR-04, CI-FR-04 |
-| Related        | CI-FR-01, CI-FR-03, CI-FR-04, CI-FR-07, CI-NFR-04, CI-NFR-05, SEC-NFR-02, SEC-NFR-04                                                      |
-| Decision owner | Repository owner                                                                                                                          |
+| Field          | Value                                                                                                                      |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Status         | Accepted (2026-12-23), merged in #97 as `7246b85`                                                                          |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                |
+| Epic           | #100                                                                                                                       |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                          |
+| Created        | 2026-12-23                                                                                                                 |
+| Area           | security, ci                                                                                                               |
+| Requirements   | [ci-release.md](../requirements/ci-release.md) `CI-SC-01`…`CI-SC-10`, all `Todo`; designs SEC-NFR-02, SEC-NFR-04, CI-FR-04 |
+| Related        | CI-FR-01, CI-FR-03, CI-FR-04, CI-FR-07, CI-NFR-04, CI-NFR-05, SEC-NFR-02, SEC-NFR-04                                       |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                          |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                           | On                    | Outcome                                                                                                                                                                                                    |
+| -------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect                        | revision 1            | 9 findings folded in (rows 1–9)                                                                                                                                                                            |
+| Personas: system-design-architect, infra-architect | revision 1            | Findings folded in (rows 10–17)                                                                                                                                                                            |
+| Persona: rfc-consistency-reviewer                  | before the PR         | 13 findings fixed (row 18)                                                                                                                                                                                 |
+| Codex                                              | `d012195`, 2026-12-23 | No findings                                                                                                                                                                                                |
+| Copilot                                            | `d012195`, 2026-12-23 | No additional security or design findings                                                                                                                                                                  |
+| CI                                                 | `d012195`             | Green                                                                                                                                                                                                      |
+| Owner                                              | 2026-12-23            | Decisions Q1–Q6 and the §6.8 checklist: "Agree what ever recommended. Consider no compromise in security." Merge: delegated: "You can merge RFCs on your own like any other PR once the validations done." |
+
+The separate Codex security review was requested but never started; the Codex review of the head covers it.
+
+### Key decisions changed in review
+
+- Attestation moved to its own job, so neither the build nor the signer can mint an OIDC identity (rows 22–24).
+- The token-bearing step runs one exact `sign-plugin` command, not a repository task, with a fixed guard and no `continue-on-error` (rows 25, 47, 48).
+- `node` and `pnpm` are pinned with checksums **before** signing is enabled, in phase 2 rather than 3 (row 30).
+- Dispatch runs are accepted only on `-rc.N` tags and never sign a stable version (row 40).
+- `publish` checks every file against the digests of the `sign` job (rows 44–46).
+
+### Revisit during implementation
+
+- Phase 0 gates **G1 to G6** are open; record the evidence in the epic before the phase that relies on them. The Grafana plugin docs could not be fetched while drafting (G2, G5).
+- T9: a compromised build dependency can still ship under valid provenance. Reproducible builds are in the RFC backlog (#70).
+- Q5: decide again after phase 3 whether zizmor `low` findings fail CI.
+- Q2: replace the `cp-update` PAT with a GitHub App token.
+- §6.8 needs repository settings (environments, rulesets, secrets, private reporting) that a pull request can't set.
 
 ## 1. Summary
 

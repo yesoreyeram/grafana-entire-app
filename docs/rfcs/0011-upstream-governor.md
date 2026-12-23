@@ -2,13 +2,49 @@
 
 | Field          | Value                                                                                                                                                                                                                                         |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 14)                                                                                                                                                                                                                           |
+| Status         | Accepted (2026-12-23), merged in #80 as `6ab6470`                                                                                                                                                                                             |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                                   |
+| Epic           | #99                                                                                                                                                                                                                                           |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                             |
 | Created        | 2026-12-21                                                                                                                                                                                                                                    |
 | Area           | reliability, scalability, http, sql, security, observability, ui                                                                                                                                                                              |
-| Requirements   | [reliability.md](../requirements/reliability.md) `REL-GOV-01`…`REL-GOV-16`, all `Proposed (RFC 0011)`; refines HTTP-FR-07, SCL-FR-03, REL-FR-03, HTTP-NFR-04 and REL-FR-04                                                                    |
+| Requirements   | [reliability.md](../requirements/reliability.md) `REL-GOV-01`…`REL-GOV-16`, all `Todo`; refines HTTP-FR-07, SCL-FR-03, REL-FR-03, HTTP-NFR-04 and REL-FR-04                                                                                   |
 | Related        | REL-FR-01, REL-FR-05, REL-NFR-01, REL-NFR-03, SQL-NFR-03, HTTP-NFR-01, SEC-FR-01, SEC-FR-07, SEC-FR-09, AUD-FR-04, OBS-FR-02/03/04/06, OBS-NFR-01, SCL-NFR-03; RFC 0001 (#61), RFC 0004 (#69), RFC 0008 (#74), RFC 0009 (#78), RFC 0010 (#79) |
-| Decision owner | Repository owner                                                                                                                                                                                                                              |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                                             |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                                                            | On                    | Outcome                                                                                  |
+| ----------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------- |
+| Persona: security-architect                                                         | revision 1            | Approve with changes; 13 findings folded in (rows 1–13)                                  |
+| Persona: system-design-architect, with the observability, testing and UX checklists | revision 1            | Findings folded in (rows 14–24)                                                          |
+| Persona: rfc-consistency-reviewer                                                   | revision 1            | Findings fixed (row 26)                                                                  |
+| Codex                                                                               | `7ed8c4b`             | No findings                                                                              |
+| Copilot                                                                             | `7ed8c4b`, 2026-12-21 | No further findings                                                                      |
+| CI                                                                                  | `7ed8c4b`             | Green                                                                                    |
+| Owner                                                                               | 2026-12-23            | Delegated: "You can merge RFCs on your own like any other PR once the validations done." |
+
+The separate Codex security review was requested but never started; the Codex review of the head covers it.
+
+### Key decisions changed in review
+
+- The alert reserve applies at **every** gate (connection, destination, process), not only the connection (row 27).
+- State registry simplified: tombstones and markers were removed after five rounds; only an over-share org's own idle entries may be evicted (rows 85–87, Q8).
+- Buckets and destination limits ship in observe mode for one release (row 23, Q7).
+- Retries and transport replays are bounded separately; the last permitted send uses a single-use transport (rows 67–73).
+- One deadline per query starts before admission and token waits (row 88).
+
+### Revisit during implementation
+
+- Phase 0 gates **GATE-1 to GATE-3** are open: prove them before the code that relies on them, and record the evidence in §13. RFC 0003 §2.1 already shows that a client can set `FromAlert` itself, so expect the §6.3 fallback for GATE-1.
+- R1: limits are per replica.
+- R4: HTTP/2 may re-send provably unprocessed streams, charged after the fact and only down to the bucket's floor.
+- R5: slots and queues are enforced from the first release; watch connections that run more than 8 calls at once.
+- R6: an over-share org can lose idle state. Recheck the table size with real data.
+- Q3: a breaker per path is a later option. Q7: switch the buckets to `enforce` in phase 2.
+- References to RFC 0001 reservations wait: RFC 0001 is dismissed. RFC 0010 must use this bucket.
 
 ## 1. Summary
 

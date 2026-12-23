@@ -2,13 +2,44 @@
 
 | Field          | Value                                                                                |
 | -------------- | ------------------------------------------------------------------------------------ |
-| Status         | Accepted (2026-12-23, #66; revision 6)                                               |
+| Status         | Accepted (2026-12-23), merged in #66 as `134c0ec`                                    |
+| Approvals      | See [Acceptance record](#acceptance-record)                                          |
+| Epic           | #98                                                                                  |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                    |
 | Created        | 2026-12-20                                                                           |
 | Area           | variables (new), ui, manifest, security                                              |
-| Requirements   | [variables.md](../requirements/variables.md) (`VAR-*`, all `Proposed (RFC 0003)`)    |
+| Requirements   | [variables.md](../requirements/variables.md) (`VAR-*`, all `Todo`)                   |
 | Related        | MAN-FR-14 (dependent dropdowns), RFC 0001 (`internal` queries, `columns`), SEC-FR-09 |
-| Decision owner | Repository owner                                                                     |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                    |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                          | On                    | Outcome                                                                                  |
+| ------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------- |
+| Personas: security, system design, UX/UI, testing | revision 1            | Findings resolved in revision 2                                                          |
+| Codex                                             | `956ab34`             | No findings                                                                              |
+| Copilot                                           | `956ab34`, 2026-12-21 | No new findings                                                                          |
+| CI                                                | `956ab34`             | Green                                                                                    |
+| Owner                                             | 2026-12-23            | Delegated: "You can merge RFCs on your own like any other PR once the validations done." |
+
+The separate Codex security review was requested but never started; the Codex review of the head covers it.
+
+### Key decisions changed in review
+
+- Panel frames and variable options no longer rely on the shared redactor alone: a row whose text, value or property matches a secret is **dropped**, checked before and after normalisation (rows 1, 14–43).
+- Variable queries are **refused** on connections with a secret under 3 bytes, instead of accepting the gap (row 47).
+- ClickHouse: only `readonly=0` profiles are eligible, because an inline `SETTINGS` clause can lift the limits on the others (row 55).
+- Pipeline queries can't populate variables; the claim that they work automatically was removed (row 65).
+- Run status shared with the editor carries a fixed error class, never message text (row 62).
+
+### Revisit during implementation
+
+- A driver reads one SQL cell or one ClickHouse block completely before the plugin can measure it, so memory for it is bounded only by the database (§5.2 step 2). Recheck when a driver allows a hard limit.
+- Every reference to RFC 0001 (`internal` queries, `columns`, pipeline variables) waits: RFC 0001 is dismissed. Phase 1 must not depend on them.
+- Option caching stays out of scope until SCL-FR-04 (RFC 0013) is settled.
+- The spike covered Grafana 13.2.0 and 13.4.0; rerun its regression tests when the minimum version changes.
 
 ## 1. Summary
 
