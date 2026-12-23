@@ -48,7 +48,7 @@ const withSql: Registry = {
     },
   },
 };
-let state: { registry: Registry; connections?: Connection[] };
+let state: { registry: Registry; connections?: Connection[]; registryError?: string; connectionsError?: string };
 
 jest.mock('../shared/useRegistry', () => ({
   useRegistry: () => ({ connections: [], ...state, loading: false, reload: jest.fn() }),
@@ -94,6 +94,25 @@ describe('ManifestsPage (UI-FR-11)', () => {
     grant();
     render(<ManifestsPage />);
     expect(screen.getByRole('heading', { name: 'demo' })).toBeInTheDocument();
+  });
+});
+
+describe('when the connections could not be loaded (UI-FR-17)', () => {
+  it('lists the manifests without claiming that nothing uses them', () => {
+    state = { registry, connectionsError: 'Forbidden' };
+    grant();
+    render(<ManifestsPage />);
+    expect(screen.getByText('Forbidden')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'demo' })).toBeInTheDocument();
+    expect(screen.getByText('connections').parentElement).toHaveTextContent('—');
+  });
+
+  it('does not say there are no connections yet', () => {
+    state = { registry, connectionsError: 'Forbidden' };
+    grant(ACTIONS.createConnection);
+    render(<ConnectionsPage />);
+    expect(screen.getByText('Forbidden')).toBeInTheDocument();
+    expect(screen.queryByText('No connections yet')).not.toBeInTheDocument();
   });
 });
 

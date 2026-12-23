@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { css } from '@emotion/css';
 import { DataSourcePluginOptionsEditorProps, GrafanaTheme2 } from '@grafana/data';
 import {
@@ -12,11 +12,20 @@ import {
   TextLink,
   useStyles2,
 } from '@grafana/ui';
-import { AUTH_LABELS, AuthType, isEmptyValue, ManifestInput, resolveBaseUrl, urlType } from '../../shared/manifest';
+import {
+  AUTH_LABELS,
+  AuthType,
+  fieldValueError,
+  isEmptyValue,
+  Manifest,
+  ManifestInput,
+  resolveBaseUrl,
+  urlType,
+} from '../../shared/manifest';
 import { APP_ID, loadRegistry, manifestNameOf, Registry } from '../../shared/registry';
 import { MyDataSourceOptions, MySecureJsonData } from '../types';
 import { RequestLimits } from './RequestLimits';
-import { requiredProps, settingsUpdaters } from './settingsUpdaters';
+import { requiredProps, settingsUpdaters, withoutReadableSecrets } from './settingsUpdaters';
 import { SqlConnection } from './SqlConnection';
 
 interface Props extends DataSourcePluginOptionsEditorProps<MyDataSourceOptions, MySecureJsonData> {}
@@ -46,6 +55,7 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
   const { jsonData, secureJsonFields, secureJsonData } = options;
   const [registry, setRegistry] = useState<Registry>();
   const [registryError, setRegistryError] = useState<string>();
+  const [removedSecrets, setRemovedSecrets] = useState<string[]>([]);
   const name = manifestNameOf(jsonData);
 
   useEffect(() => {
@@ -61,6 +71,22 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       : registry && !name
         ? 'Pick the manifest this connection follows.'
         : undefined;
+
+  // A readable value under a secret field's key is dropped from the settings, so the next save
+  // removes it; the warning stays after the drop (AUTH-FR-17).
+  const readable = useMemo(
+    () => (manifest ? withoutReadableSecrets(options, manifest) : undefined),
+    [manifest, options]
+  );
+  const newlyRemoved = readable?.removed.filter((key) => !removedSecrets.includes(key)) ?? [];
+  if (newlyRemoved.length > 0) {
+    setRemovedSecrets([...removedSecrets, ...newlyRemoved]);
+  }
+  useEffect(() => {
+    if (readable && readable.removed.length > 0) {
+      onOptionsChange(readable.options);
+    }
+  }, [readable, onOptionsChange]);
 
   const { setJsonData, setSecret, resetSecret } = settingsUpdaters(options, onOptionsChange);
   const sqlDriver = manifest?.kind === 'sql' ? manifest.driver : undefined;
@@ -96,10 +122,14 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
       return secretField(`config.${f.key}`, label, f.description, f.required);
     }
     const value = jsonData.config?.[f.key] ?? '';
+    const required = requiredProps(label, f.required, isEmptyValue(value) && isEmptyValue(f.default));
+    const valueError = fieldValueError(f, value);
     const fieldProps = {
       label,
       description: f.description,
-      ...requiredProps(label, f.required, isEmptyValue(value) && isEmptyValue(f.default)),
+      ...required,
+      invalid: required.invalid || !!valueError,
+      error: required.error ?? valueError,
     };
     const setValue = (v: string) => setJsonData({ config: { ...jsonData.config, [f.key]: v } });
     if (f.type === 'select') {
@@ -154,6 +184,8 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
         </Field>
         {error && <Alert severity="warning" title={error} />}
       </FieldSet>
+
+      {manifest && removedSecrets.length > 0 && <ReadableSecretsRemoved manifest={manifest} keys={removedSecrets} />}
 
       {manifest && sqlDriver && (
         <>
@@ -228,5 +260,20 @@ export function ConfigEditor({ options, onOptionsChange }: Props) {
 
       {manifest && <RequestLimits jsonData={jsonData} onChange={setJsonData} sql={!!sqlDriver} />}
     </>
+  );
+}
+
+/**
+ * Says which secret fields had a readable value that the editor removed (AUTH-FR-17). Names the
+ * fields, never the values.
+ */
+function ReadableSecretsRemoved({ manifest, keys }: { manifest: Manifest; keys: string[] }) {
+  const labels = keys.map((key) => manifest.connection?.fields?.find((f) => f.key === key)?.label ?? key);
+  return (
+    <Alert severity="warning" title="Readable secret values removed">
+      {labels.length === 1
+        ? `${labels[0]} had a value stored where anyone who can read this connection sees it. Save to remove it, enter it again in its secret field, and consider rotating it.`
+        : `${labels.join(', ')} had values stored where anyone who can read this connection sees them. Save to remove them, enter them again in their secret fields, and consider rotating them.`}
+    </Alert>
   );
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
@@ -26,6 +26,7 @@ import {
   discardDraft,
   ExpectedEtag,
   publish,
+  Registry,
   RegistryConflictError,
   saveDraft,
 } from '../shared/registry';
@@ -39,7 +40,11 @@ import { TestTab } from './manifest/TestTab';
 import { ConnectionsTab } from './manifest/ConnectionsTab';
 import { HistoryTab } from './manifest/HistoryTab';
 
+/** The name rule for new manifests, as in pkg/registry/service.go (MAN-FR-01). */
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+const MAX_NAME_LENGTH = 63;
+/** The route parameter of the create form, so no manifest can have this name (REG-FR-17). */
+const NEW_ROUTE = 'new';
 type TabId = 'definition' | 'preview' | 'test' | 'connections' | 'history';
 
 /** The editor shows the manifest body; the name is a separate field. */
@@ -87,12 +92,46 @@ export function failureMessage(e: unknown): Message {
   return { severity: 'error', text: errorText(e) };
 }
 
-/** Create or edit one manifest: draft, test, publish, and see who uses it. */
+/** Why a manifest can't be saved under this name, if it can't. */
+export function nameProblem(name: string, taken: boolean): string | undefined {
+  if (!name) {
+    return 'Give the manifest a name.';
+  }
+  if (!NAME_PATTERN.test(name)) {
+    return 'Use lowercase letters, digits and dashes.';
+  }
+  if (name.length > MAX_NAME_LENGTH) {
+    return `Use at most ${MAX_NAME_LENGTH} characters.`;
+  }
+  if (name === NEW_ROUTE) {
+    return `"${NEW_ROUTE}" is reserved. Choose another name.`;
+  }
+  return taken ? `A manifest called "${name}" already exists.` : undefined;
+}
+
+/**
+ * The page of the manifest in the route. Each manifest gets its own editor, so unsaved text can't
+ * follow the user to another manifest and be saved there (UI-FR-17).
+ */
 function ManifestPage() {
+  const { name = NEW_ROUTE } = useParams();
+  // What the create form reports once its manifest is saved; the new manifest's editor shows it.
+  const [created, setCreated] = useState<Message>();
+  useEffect(() => () => setCreated(undefined), [name]);
+  return <ManifestEditor key={name} routeName={name} initialMessage={created} onCreated={setCreated} />;
+}
+
+interface ManifestEditorProps {
+  routeName: string;
+  initialMessage?: Message;
+  onCreated: (message: Message) => void;
+}
+
+/** Create or edit one manifest: draft, test, publish, and see who uses it. */
+function ManifestEditor({ routeName, initialMessage, onCreated }: ManifestEditorProps) {
   const s = usePageStyles();
-  const { name: routeName = 'new' } = useParams();
-  const isNew = routeName === 'new';
-  const { registry, connections, loading, reload } = useRegistry();
+  const isNew = routeName === NEW_ROUTE;
+  const { registry, registryError, connections, connectionsError, loading, reload, setRegistry } = useRegistry();
   const entry = isNew ? undefined : registry?.manifests[routeName];
   const { canEditManifests, canCreateConnections } = usePermissions();
 
@@ -102,7 +141,7 @@ function ManifestPage() {
   const [newName, setNewName] = useState('');
   const [tab, setTab] = useState<TabId>('definition');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<Message>();
+  const [message, setMessage] = useState<Message | undefined>(initialMessage);
   const [confirmPublish, setConfirmPublish] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [creatingConnection, setCreatingConnection] = useState(false);
@@ -111,7 +150,7 @@ function ManifestPage() {
   const unsaved = canEditManifests && hasUnsavedChanges({ isNew, newName, text, editing, saved: savedManifest });
   const guard = useUnsavedChangesGuard(unsaved);
 
-  if (loading && !registry) {
+  if (!registry && !registryError) {
     return <LoadingPlaceholder text="Loading manifest" />;
   }
   if (isNew && !canEditManifests) {
@@ -123,7 +162,15 @@ function ManifestPage() {
       </PluginPage>
     );
   }
-  if (!isNew && registry && !entry) {
+  if (!registry) {
+    // Without the registry there is nothing to edit or to check a new name against (UI-FR-17).
+    return (
+      <PluginPage pageNav={{ text: isNew ? 'New manifest' : routeName }}>
+        <LoadError title="Could not load the manifest" error={registryError} busy={loading} onRetry={reload} />
+      </PluginPage>
+    );
+  }
+  if (!isNew && !entry) {
     return (
       <PluginPage>
         <Alert title={`Manifest "${routeName}" not found`} />
@@ -132,13 +179,7 @@ function ManifestPage() {
   }
 
   const name = isNew ? newName.trim() : routeName;
-  const nameError = !name
-    ? 'Give the manifest a name.'
-    : !NAME_PATTERN.test(name)
-      ? 'Use lowercase letters, digits and dashes.'
-      : isNew && registry?.manifests[name]
-        ? `A manifest called "${name}" already exists.`
-        : undefined;
+  const nameError = isNew ? nameProblem(name, !!registry.manifests[name]) : undefined;
 
   // Until edited, the editor shows the draft, else the published manifest, else a blank one.
   const saved = savedManifest;
@@ -151,21 +192,26 @@ function ManifestPage() {
   }
   const { manifest: draft, error: draftError } = parseManifest(withName);
   const dirty = !saved || editorText !== bodyText(saved);
-  const diff = draft ? compareManifests(entry?.current?.manifest, draft) : undefined;
+  const diff = draft && !draftError ? compareManifests(entry?.current?.manifest, draft) : undefined;
   const unchangedFromPublished = !!entry?.current && editorText === bodyText(entry.current.manifest);
   const used = connections.filter((c) => c.manifest === routeName);
   const invalid = !!draftError || !!nameError;
   // The entry tag this page read; writes are refused if someone else changed the entry since.
   const expected: ExpectedEtag = isNew ? null : (entry?.etag ?? null);
 
-  const run = async (fn: () => Promise<unknown>, success: string): Promise<boolean> => {
+  // Writes and then shows the registry the server returned. The editor is read-only meanwhile; text
+  // set in another way, such as restoring a revision, is newer than what was written, so it stays.
+  const run = async (write: () => Promise<Registry>, success: string): Promise<boolean> => {
+    const written = text;
     setBusy(true);
     try {
-      await fn();
+      const next = await write();
+      if (!isNew) {
+        setRegistry(next);
+      }
       setMessage({ severity: 'success', text: success });
-      setText(undefined);
+      setText((current) => (current === written ? undefined : current));
       setEditing(false);
-      await reload();
       return true;
     } catch (e) {
       setMessage(failureMessage(e));
@@ -175,23 +221,25 @@ function ManifestPage() {
     }
   };
 
+  // A new manifest moves on to its own page, which shows the outcome.
+  const runAndOpen = async (write: () => Promise<Registry>, success: string) => {
+    if ((await run(write, success)) && isNew) {
+      onCreated({ severity: 'success', text: success });
+      guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
+    }
+  };
+
   const newConnection = canCreateConnections ? () => setCreatingConnection(true) : undefined;
   const onSaveDraft = () =>
-    run(async () => {
-      await saveDraft(name, draft!, expected);
-      if (isNew) {
-        guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
-      }
-    }, 'Draft saved. Connections keep using the published manifest until you publish.');
+    runAndOpen(
+      () => saveDraft(name, draft!, expected),
+      'Draft saved. Connections keep using the published manifest until you publish.'
+    );
+  const connectionCount = connectionsError ? undefined : `${used.length} connection${used.length === 1 ? '' : 's'}`;
   const doPublish = () =>
-    run(
-      async () => {
-        await publish(name, draft!, expected);
-        if (isNew) {
-          guard.navigate(prefixRoute(`${ROUTES.Manifests}/${name}`), true);
-        }
-      },
-      `Published. ${used.length} connection${used.length === 1 ? '' : 's'} now use this definition.`
+    runAndOpen(
+      () => publish(name, draft!, expected),
+      `Published. ${connectionCount ?? 'All its connections'} now use this definition.`
     );
 
   return (
@@ -253,7 +301,7 @@ function ManifestPage() {
               {entry?.current &&
                 `Published ${timeAgo(entry.current.publishedAt)}${entry.current.publishedBy ? ` by ${entry.current.publishedBy}` : ''}`}
               {entry?.draft && ` · Draft saved ${timeAgo(entry.draft.updatedAt)}`}
-              {` · ${used.length} connection${used.length === 1 ? '' : 's'}`}
+              {connectionCount && ` · ${connectionCount}`}
             </span>
           </Stack>
         )}
@@ -262,6 +310,22 @@ function ManifestPage() {
           <Alert severity="info" title={READ_ONLY_TITLE}>
             {READ_ONLY_MESSAGE}
           </Alert>
+        )}
+        {registryError && (
+          <LoadError
+            title="Could not refresh the manifest. It may be out of date"
+            error={registryError}
+            busy={loading}
+            onRetry={reload}
+          />
+        )}
+        {connectionsError && (
+          <LoadError
+            title="Could not load the connections of this manifest"
+            error={connectionsError}
+            busy={loading}
+            onRetry={reload}
+          />
         )}
         {message && (
           <Alert severity={message.severity} title={message.text} onRemove={() => setMessage(undefined)}>
@@ -294,7 +358,7 @@ function ManifestPage() {
             <Tab
               label="Connections"
               icon="plug"
-              counter={used.length}
+              counter={connectionsError ? undefined : used.length}
               active={tab === 'connections'}
               onChangeTab={() => setTab('connections')}
             />
@@ -322,7 +386,7 @@ function ManifestPage() {
               diff={diff}
               isNew={isNew}
               dirty={dirty}
-              readOnly={!canEditManifests}
+              readOnly={!canEditManifests || busy}
             />
           )}
           {tab === 'preview' && <PreviewTab manifest={draft} error={draftError} />}
@@ -389,7 +453,7 @@ function ManifestPage() {
       <ConfirmModal
         isOpen={confirmDelete}
         title={`Delete ${name}?`}
-        body={<DeleteBody connections={used} />}
+        body={<DeleteBody connections={used} unknown={!!connectionsError} />}
         confirmText={used.length > 0 ? 'Delete anyway' : 'Delete'}
         confirmationText={used.length > 0 ? name : undefined}
         onConfirm={async () => {
@@ -435,13 +499,42 @@ function ManifestPage() {
   );
 }
 
+interface LoadErrorProps {
+  title: string;
+  error?: string;
+  busy: boolean;
+  onRetry: () => void;
+}
+
+/** A failed load, with a way to try again. */
+function LoadError({ title, error, busy, onRetry }: LoadErrorProps) {
+  return (
+    <Alert severity="error" title={title}>
+      <Stack direction="column" gap={1} alignItems="flex-start">
+        {error}
+        <Button size="sm" variant="secondary" icon="sync" disabled={busy} onClick={onRetry}>
+          Try again
+        </Button>
+      </Stack>
+    </Alert>
+  );
+}
+
 const getDeleteStyles = (theme: GrafanaTheme2) => ({
   list: css({ paddingLeft: theme.spacing(3), margin: theme.spacing(1, 0, 2) }),
 });
 
 /** What deleting removes and, when connections use the manifest, which ones break (REG-FR-06). */
-export function DeleteBody({ connections }: { connections: Connection[] }) {
+export function DeleteBody({ connections, unknown = false }: { connections: Connection[]; unknown?: boolean }) {
   const s = useStyles2(getDeleteStyles);
+  if (unknown && connections.length === 0) {
+    return (
+      <p>
+        This removes the manifest and its history. The connections could not be loaded; if any use it, nothing is
+        deleted and they are listed.
+      </p>
+    );
+  }
   if (connections.length === 0) {
     return <p>This removes the manifest and its history. No connections use it.</p>;
   }

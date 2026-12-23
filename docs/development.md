@@ -29,6 +29,12 @@ Without mise, run the commands in `mise.toml` directly. Go is 1.27.5 with `grafa
 v0.303. Without mise, `GOTOOLCHAIN=go1.27.5` downloads the toolchain through the Go module proxy.
 Set `PLAYWRIGHT_CHANNEL=chrome` to run e2e with an installed Google Chrome.
 
+Unit tests inject their dependencies instead of changing package state (TST-NFR-02). A connection
+takes its manifest source, host policy, DNS resolver, logger, metrics, clock and connection set from
+`deps` (`pkg/plugin/deps.go`): tests build one with `testDeps(t)` (plain http to loopback allowed) and
+`newTestDatasource`, and swap single fields, such as `withPolicy` or a fake resolver. The app takes its
+registry and logger through `app.NewAppFactory`. `NewDatasource` and `NewApp` use the process defaults.
+
 SQL integration tests (`pkg/sqlrun`, `pkg/plugin`) run when a test database is configured, and are
 skipped otherwise. CI runs them against PostgreSQL, MySQL, SQL Server and ClickHouse service
 containers; they include every sql sample manifest end to end (Save & test and each query with its
@@ -76,6 +82,13 @@ asserts only the redacted request, so it passes whether or not httpbin answers.
 `tests/layout.light.spec.ts` and `tests/layout.dark.spec.ts` open every page at 1280 px, the
 narrowest supported width, in each theme and fail on horizontal scroll (UI-NFR-02). Add new pages
 to `describeLayout` in `tests/layout.ts`.
+
+### Manifest schema
+
+`src/schemas/manifest.schema.json` is compiled to `src/shared/generated/validateManifest.js`, so the
+browser generates no code and the app works under a CSP without `'unsafe-eval'` (SEC-NFR-06). After
+changing the schema, run `pnpm run schema:compile` and copy it to `pkg/manifest/`; unit tests fail while
+either copy is out of date.
 
 ## CI
 

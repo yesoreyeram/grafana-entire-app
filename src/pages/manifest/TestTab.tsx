@@ -55,7 +55,7 @@ export function TestTab({
   const [uid, setUid] = useState<string | undefined>(connections[0]?.uid);
   const [target, setTarget] = useState<'draft' | 'published'>(draftRunnable ? 'draft' : 'published');
   const [queryId, setQueryId] = useState<string>();
-  const [params, setParams] = useState<Record<string, string>>({});
+  const [params, setParams] = useState<ReadonlyMap<string, string>>(new Map());
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<RunResult>();
   // The run in flight. Unsubscribing aborts its HTTP request, and Grafana then
@@ -93,13 +93,12 @@ export function TestTab({
     setRunning(true);
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
-    const values: Record<string, string | string[]> = {};
-    for (const p of query.params ?? []) {
-      const v = params[p.key];
-      if (v) {
-        values[p.key] = p.type === 'multiselect' ? v.split(',').map((x) => x.trim()) : v;
-      }
-    }
+    const values = Object.fromEntries(
+      (query.params ?? []).flatMap((p) => {
+        const v = params.get(p.key);
+        return v ? [[p.key, p.type === 'multiselect' ? v.split(',').map((x) => x.trim()) : v]] : [];
+      })
+    );
     inFlight.current = getBackendSrv()
       .fetch<{ results: Record<string, QueryResult> }>({
         url: '/api/ds/query',
@@ -187,7 +186,7 @@ export function TestTab({
               value={query?.id ?? null}
               onChange={(o) => {
                 setQueryId(o.value);
-                setParams({});
+                setParams(new Map());
               }}
             />
           </Field>
@@ -201,8 +200,8 @@ export function TestTab({
               <Input
                 width={20}
                 placeholder={p.placeholder ?? (p.options ?? []).join(', ')}
-                value={params[p.key] ?? ''}
-                onChange={(e) => setParams({ ...params, [p.key]: e.currentTarget.value })}
+                value={params.get(p.key) ?? ''}
+                onChange={(e) => setParams(new Map(params).set(p.key, e.currentTarget.value))}
               />
             </Field>
           ))}

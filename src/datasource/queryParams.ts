@@ -1,4 +1,4 @@
-import { isEmptyValue, ManifestInput } from '../shared/manifest';
+import { isEmptyValue, isNumberText, ManifestInput } from '../shared/manifest';
 
 /** A param value as stored in the query model. */
 export type ParamValue = string | string[];
@@ -23,10 +23,6 @@ export function effectiveValue(p: ManifestInput, params: Record<string, ParamVal
   return Array.isArray(p.default) ? p.default.map(String) : String(p.default);
 }
 
-function isNumber(value: string): boolean {
-  return value.trim() !== '' && Number.isFinite(Number(value));
-}
-
 function asList(value: ParamValue | undefined): string[] {
   if (value === undefined) {
     return [];
@@ -45,7 +41,7 @@ export function paramError(p: ManifestInput, value: ParamValue | undefined): str
     return p.required ? `${label} is required` : undefined;
   }
   const values = asList(value).filter((v) => v !== '' && !isVariableRef(v));
-  if (p.type === 'number' && values.some((v) => !isNumber(v))) {
+  if (p.type === 'number' && values.some((v) => !isNumberText(v))) {
     return `${label} must be a number or a dashboard variable`;
   }
   const declared = p.options ?? [];

@@ -16,19 +16,37 @@ used by any file here **or** any open PR titled `RFC NNNN: …`, so concurrent d
 2. **Review.** Open a separate pull request for the RFC alone, targeting `mvp`. The specialist
    personas in `.github/agents/` (system design, security, UX/UI, observability, testing and the
    others that apply) review it; their findings and how the RFC answers them go in the review log.
-3. **Approval.** The repository owner approves and merges the RFC PR. Only the owner merges RFCs, and
-   only when the PR has **no outstanding review**:
-   - every review thread (personas, Codex, Copilot, people) is answered and resolved, and every
-     requested review has been delivered;
-   - **security findings take precedence and block the merge** until there is agreement: either the
-     RFC is changed to fix the finding, or the reviewer and the owner agree in the thread that it is not
-     an issue. A security finding is never closed by deferring it or accepting the risk;
-   - CI is green on the PR's head.
+   After their findings are folded in, the `rfc-consistency-reviewer` persona does a fresh-eyes
+   consistency pass before the PR is opened. When a design rests on Grafana platform behaviour that
+   can't be verified from the docs at drafting time, the RFC states it as a phase 0 **gate** (checks
+   with evidence) instead of assuming it.
+3. **Merge.** The run that finds an RFC PR validated squash-merges it, pinned to the reviewed commit
+   (owner decision, 2026-12-23). Validated means, on the PR's **current head**:
+   - the specialist personas reviewed the design, `security-architect` always among them;
+   - Codex reviewed it, with security named first in the request, and has no open finding. Its separate
+     security review isn't required, because it has started on only one RFC PR (#79); it counts when it runs;
+   - Copilot's latest review has no open finding;
+   - every thread is answered with the fixing commit or a reason. A clean re-review of the head counts as
+     the reviewer's agreement, for security threads too;
+   - **no security finding is open, deferred or accepted as a residual risk.** Fix it, or cut that part
+     from the RFC. A remaining limit that is not a finding is listed in the acceptance record;
+   - CI is green and the branch has no conflicts.
 
-   The PR description keeps a review checklist that says what is still outstanding.
+   **Limits.** After one full review round on a revision, only security and correctness findings change
+   the RFC; the rest become lines in the `RFC backlog` epic. If findings keep coming in one part of the
+   design, cut that part into a later RFC.
+
+   **On hold.** When Codex was asked to review the head and has posted nothing after 24 hours, convert the
+   PR to a draft, say so in a comment and move on to other work. "No issues found" is a review. A draft
+   returns to review when Codex answers or its RFC is next revised.
 
 4. **Epic.** After the merge, the next run:
    - sets the RFC's status to `Accepted` in its header table;
+   - adds an **Acceptance record** below the header table, with three parts: the **approvals** (each
+     reviewer, the commit or revision reviewed, the outcome, and any exception), the **key decisions
+     changed in review**, and what to **revisit during implementation** (open gates, stated residual
+     risks, deferred parts, assumptions to recheck). The build keeps the last list current: an item is
+     ticked off with its evidence or moved to a requirement;
    - opens an **epic issue** (labels `epic`, the area label and the priority) whose body has the
      detailed plan: phases, the checklist of requirement IDs per phase, dependencies, the feature
      flag, the test plan and the definition of done;
@@ -45,18 +63,19 @@ resolved, it conflicts with another RFC or a decision already taken, or its valu
 cost. Its document is then set to `Dismissed` (or `Rejected`) with a **Decision** section giving every
 reason and linking the review threads; its requirement rows are removed from `docs/requirements/` (the
 RFC keeps them as history); and its PR may be merged by the scheduled RFC run, so the record lives in
-the repository. Only RFCs with status `Dismissed` or `Rejected` may be merged that way; **accepted RFCs
-are merged by the owner only**.
+the repository. It needs green CI, not a clean review.
 
 ## RFC pipeline
 
-A scheduled run drafts at most **one** new RFC per run (a feature, design improvement, UX refresh,
-security hardening, tooling or developer-experience upgrade, testing improvement, or anything else that
-adds value), and keeps **at most 20 main RFC PRs open**: when 20 are open, the run works on the open ones
-(answering reviews, revising, dismissing) instead of drafting, and records each new idea as a **draft
-line item** in the `RFC backlog` epic issue (title, expected value, area, the evidence that prompted it)
-so a later run can turn it into an RFC when a slot frees up, oldest and most valuable first. Every new RFC states its expected value
-and checks that no open or merged RFC, epic or requirement already covers it.
+**No new RFC is drafted while any RFC PR is open and not on hold as a draft** (owner decision,
+2026-12-23). Until then the scheduled run closes the open ones: it answers reviews, merges, cuts or
+dismisses, and records each new idea as a **draft line item** in the `RFC backlog` epic issue (title,
+expected value, area, the evidence that prompted it). After that it drafts at most one new RFC per run
+and keeps at most **three** main RFC PRs open. Every new RFC states its expected value and checks that no
+open or merged RFC, epic or requirement already covers it.
+
+RFC runs change `mvp` only by merging RFC PRs and with the epic step above. Lessons for the personas and
+skills go into the RFC PR that taught them, not into commits of their own.
 
 Runs can overlap when one overruns the hour. Before resuming or revising an RFC branch, a run fetches
 it and lists its PRs: if the branch got a push or its PR got an author comment in the last 45 minutes,
@@ -68,4 +87,4 @@ by the next run that finds it idle.
 When part of an RFC can evolve independently (its own decision, phasing or reviewers), it is split into
 a **sub-RFC**: its own file and PR titled `RFC NNNN: <title> (sub-RFC of MMMM)`, a `Parent` row in its
 header table, and a link both ways. The parent keeps a short summary and defers to the sub-RFC. Sub-RFCs
-follow the same review, merge and dismissal rules, but **don't count towards the 20-RFC cap**.
+follow the same review, merge and dismissal rules, but **don't count towards the cap**.

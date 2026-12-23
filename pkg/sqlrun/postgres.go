@@ -36,7 +36,7 @@ func postgresConfig(ep *sqlconn.Endpoint, opts Options) (*pgx.ConnConfig, error)
 		return nil, fmt.Errorf("could not prepare the PostgreSQL configuration: %w", err)
 	}
 	cfg.Host = ep.Host
-	cfg.Port = uint16(ep.Port) // #nosec G115 -- sqlconn validates 1-65535
+	cfg.Port = ep.Port
 	cfg.Database = ep.Database
 	cfg.User = ep.Username
 	cfg.Password = ep.Password

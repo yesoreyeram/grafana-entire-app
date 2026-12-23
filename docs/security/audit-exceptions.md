@@ -5,6 +5,10 @@ when the vulnerable code is not shipped in this plugin's bundle or is unreachabl
 listed here and in `package.json` → `pnpm.auditConfig.ignoreGhsas`. Review every exception
 monthly and remove it as soon as a fixed version is available upstream.
 
-| Advisory                                   | Package            | Path                                         | Why it is excepted                                                                                                                                               | Added      | Review by  |
-| ------------------------------------------ | ------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---------- |
-| GHSA-x8j4-g9rr-8j87 (ReDoS in `matchPath`) | `react-router` 6.x | `@grafana/ui` → `react-router-dom-v5-compat` | `@grafana/ui`, `react-router` and `react-router-dom` are externals provided by Grafana at runtime; this plugin does not bundle them. Fixed by upgrading Grafana. | 2026-12-18 | 2027-01-18 |
+None. The last one, GHSA-x8j4-g9rr-8j87 (ReDoS in `react-router` 6.x `matchPath`), was removed on
+2026-12-21 by upgrading to `react-router-dom` 7 and overriding the `react-router` that
+`@grafana/ui`'s `react-router-dom-v5-compat` resolves to 7.x (`package.json` → `pnpm.overrides`).
+`src/packaging.test.ts` fails if a vulnerable `react-router` returns to the lockfile.
+
+| Advisory | Package | Path | Why it is excepted | Added | Review by |
+| -------- | ------- | ---- | ------------------ | ----- | --------- |

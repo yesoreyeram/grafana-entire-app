@@ -45,9 +45,18 @@ type App struct {
 // write lock covers all of them.
 var registryService = registry.NewService(registry.NewGrafanaAPI(), registry.NewGrafanaAPI())
 
-// NewApp is the instance factory Grafana calls when the app's settings change.
-func NewApp(_ context.Context, _ backend.AppInstanceSettings) (instancemgmt.Instance, error) {
-	return New(registryService, log.DefaultLogger), nil
+// NewApp is the instance factory Grafana calls when the app's settings
+// change. Its instances use the process registry service and logger.
+func NewApp(ctx context.Context, s backend.AppInstanceSettings) (instancemgmt.Instance, error) {
+	return NewAppFactory(registryService, log.DefaultLogger)(ctx, s)
+}
+
+// NewAppFactory returns an instance factory whose apps write through reg and
+// log to logger, so tests inject both (TST-NFR-02).
+func NewAppFactory(reg Registry, logger Logger) func(context.Context, backend.AppInstanceSettings) (instancemgmt.Instance, error) {
+	return func(context.Context, backend.AppInstanceSettings) (instancemgmt.Instance, error) {
+		return New(reg, logger), nil
+	}
 }
 
 // New returns an App over the given registry.
