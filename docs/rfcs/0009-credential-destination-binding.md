@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 24)                                                                                                                                                                                            |
+| Status         | Draft (revision 25)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -229,7 +229,7 @@ reverted needs no settings reload:
 
 | Envelope                                    | Keys                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsSkipVerify`, `serverName`, `basicUser`, `positions`, `proxy`, `setId`                                                                                                                                                                                              |
+| HTTP credential (`bound.*` on an http kind) | `v`, `secret`, `apiBase`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsSkipVerify`, `serverName`, `authType`, `basicUser`, `positions`, `proxy`, `setId`                                                                                                                                                                                  |
 | SQL credential (`bound.*` on a sql kind)    | `v`, `secret`, `sqlTarget`, `configDigest`, `templatesDigest`, `caDigest`, `clientCertDigest`, `tlsMode`, `positions`, `proxy`, `setId`                                                                                                                                                                                                                             |
 | OAuth2 client (`oauth2Client`, RFC 0008)    | RFC 0008 §6.3's set (`v`, `secret`, `manifest`, `tokenUrl`, `apiBase`, `clientId`, `configDigest`, `caDigest`, `authDigest`; `manifest` keeps RFC 0008's manifest-reference and revision-pin check) **plus `proxy`, `clientCertDigest` and `templatesDigest`** (the amendments of §6.9); no `setId`, because an `oauth2` connection has no other credential (below) |
 
@@ -308,6 +308,16 @@ ${config.tenantKey}` with a literal tenant removes the routing secret from the u
 - `basicUser` (HTTP only): the effective Basic username (`jsonData.username`, read at
   `pkg/plugin/runtime.go:264`) when the auth type is `basic`, else `""`. It isn't a connection field, so
   `configDigest` doesn't cover it, and a gateway can route by it; a change is `config_changed`.
+- `authType` (HTTP only, revision 25): the effective auth type (`jsonData.authType` as `setAuth` reads
+  it: `none`, `basic`, `bearer`, `apiKey`) when the credential was entered, in **every** HTTP envelope of
+  the set, `secret` fields included. A datasource writer can change `jsonData.authType` without any
+  secret (`AllowsAuth` permits `none`, `pkg/manifest/auth_rules.go`); switching `bearer` to `none` would
+  drop the `Authorization` header while a retained `secret` field is still sent, and a gateway that picks
+  the tenant from `Authorization` could then route that field to another tenant. The runtime compares
+  the effective auth type with every used envelope's `authType` before any network call and refuses a
+  mismatch (`auth_type_changed`), so changing the auth type needs every credential re-entered (the
+  editor already asks for the whole set, `setId`). Regression: an API update switching `bearer` to
+  `none` on a connection with a bound `secret` field is refused with nothing reaching the trap server.
 - `proxy`: whether the connection uses Grafana's secure SOCKS proxy (`jsonData.enableSecureSocksProxy`,
   which a datasource writer can change per connection). Through the proxy the destination resolves on
   another network and only the hostname check applies (`httpclient.go` comment above `clientOptions`),
@@ -405,7 +415,8 @@ credential in the request's used set:
 3. **Transport and identity.** The resolved `tlsSkipVerify`, `serverName`, CA digest, client-certificate
    digest and `proxy` must equal the envelope's, else `tls_changed` (skip-verify, server name, client
    certificate), `ca_changed` or `proxy_changed`; the effective Basic username must equal `basicUser`,
-   else `config_changed`.
+   else `config_changed`; the effective auth type must equal `authType`, else `auth_type_changed`
+   (revision 25).
 4. Positions were already enforced by `Use` (`credential_position_changed`).
 
 Both destination and positions come from the **manifest object passed to `buildRequest`**, the draft
@@ -510,7 +521,9 @@ renderer.
   rule applies: entering a secret on a connection with a configured client certificate that wasn't
   retyped in this session requires the certificate and key to be re-entered or reset in the same save.
   The HTTP "TLS" section gains client certificate and key fields (`Field` + `TextArea`, configured/Reset,
-  as `SqlConnection.tsx:59` does) writing `jsonData.tlsAuth`, `tlsClientCert` and `tlsClientKey`.
+  as `SqlConnection.tsx:59` does) writing only the `jsonData.tlsAuth` flag to `jsonData`; the
+  certificate and key go to `secureJsonData.tlsClientCert` and `secureJsonData.tlsClientKey` (AUTH-FR-03),
+  never to readable `jsonData` (revision 25).
 - If the binding can't be computed (an empty template field), no envelope is written and the field says
   which value to fill in first.
 
@@ -520,7 +533,7 @@ resource `GET credential-status` renders the current destination with the **stor
 returns, per key, `{key, states, boundAddress, boundTransport, currentTransport}`. `states` is the list of
 **every** mismatch found, or `["ok"]`, from the full reason set: `credential_unbound`,
 `legacy_credentials_present`, `api_address_changed`, `config_changed`, `tls_changed`, `ca_changed`,
-`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`, `credential_set_mismatch`, `request_changed`.
+`proxy_changed`, `credential_position_changed`, `sql_target_changed`, `credential_kind_changed`, `credential_set_mismatch`, `request_changed`, `auth_type_changed`.
 `boundTransport` and
 `currentTransport` are the non-secret transport values (`scheme`, `tlsSkipVerify`, `serverName`,
 `caDigest`, `proxy`, or `tlsMode` for SQL), so the editor can show and confirm a downgrade from the
@@ -605,7 +618,7 @@ host and path changes for non-OAuth2 credentials (§6.9).
   `redirect_outside_api_base`, plus this RFC's `credential_unbound`, `tls_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
   `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `credential_set_mismatch`, `request_changed`; RFC 0008's `client_secret_unbound` stays for
+  `credential_set_mismatch`, `request_changed`, `auth_type_changed`; RFC 0008's `client_secret_unbound` stays for
   OAuth2) and the `entire_secret_refused_total` counter. Whichever lands first builds them. Differences
   are deliberate: OAuth2 refuses `serverName`, `http` and skip-verify outright, other credentials bind
   them (a self-signed development API keeps working when entered that way); OAuth2 binds a
@@ -740,7 +753,7 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   first) with reasons `credential_unbound`, `api_address_changed`, `tls_changed`, `ca_changed`,
   `credential_position_changed`, `sql_target_changed`, `config_changed`, `proxy_changed`,
   `secret_in_redirect`, `legacy_credentials_present`, `credential_kind_changed`,
-  `credential_set_mismatch`, `request_changed`, `redirect_outside_api_base`. Draft runs aren't
+  `credential_set_mismatch`, `request_changed`, `auth_type_changed`, `redirect_outside_api_base`. Draft runs aren't
   counted (`observeQuery` already skips them).
 - One `warn` log line per connection instance and reason, with `datasourceUid`, manifest, key name and
   reason; never the secret, envelope, URL path or host. The query span gets a `credential_refused`
@@ -1038,3 +1051,5 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 92  | Copilot (security, [4999179324](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4999179324))                                                                                                                                                                                               | AUTH-BIND-07's acceptance omitted the client-certificate fields and their re-entry rule, so the requirement could be marked done without them                                                            | AUTH-BIND-07 now names the client certificate and key fields and the re-entry rule, with an RTL test in its acceptance (revision 24)                                                                                                                                                                                                                                                                                                   |
 | 93  | Copilot ([4999179407](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4999179407))                                                                                                                                                                                                         | PR description named revision 21                                                                                                                                                                         | PR description and checklist synchronised with revision 24                                                                                                                                                                                                                                                                                                                                                                             |
 | 94  | Copilot (security, [4999179467](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r4999179467))                                                                                                                                                                                               | §13 called SEC-FR-11 met, but the reviewed tree had no `pkg/plugin/params.go`                                                                                                                            | The claim is true on `mvp` (210c541, #81); the branch was behind, so `mvp` is merged into it in revision 24 and the reviewed tree now has the control; §13 says so                                                                                                                                                                                                                                                                     |
+| 95  | Codex (P1 security, [5014562239](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5014562239))                                                                                                                                                                                              | A writer can switch `jsonData.authType` from `bearer` to `none`, dropping the routing `Authorization` header while a bound `secret` field is still sent                                                  | Every HTTP envelope binds the effective `authType`; a mismatch refuses with `auth_type_changed` before any network call; API-update regression (§6.1, AUTH-BIND-01, AUTH-BIND-03) — revision 25                                                                                                                                                                                                                                        |
+| 96  | Copilot (security, [5014601935](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5014601935))                                                                                                                                                                                               | AUTH-BIND-07 named `tlsClientCert` and `tlsClientKey` as `jsonData` fields                                                                                                                               | Only the `tlsAuth` flag is in `jsonData`; certificate and key are `secureJsonData` keys (§6.6, AUTH-BIND-07) — revision 25                                                                                                                                                                                                                                                                                                             |
