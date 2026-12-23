@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                          |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 26)                                                                                                                                                                                            |
+| Status         | Draft (revision 27)                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                              |
 | Created        | 2026-12-21                                                                                                                                                                                                     |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                  |
@@ -442,6 +442,19 @@ from the redirected request's context (Go copies the context to each hop). When 
 Today's cross-origin stripping (`redirect.go:36-41`) stays as a second layer, and requests with an empty
 used set behave as today.
 
+**Client certificate key is a credential** (revision 27). A request that uses no secret could otherwise
+have an empty used set while the transport still presents the connection's TLS client certificate, so a
+datasource writer could retarget it (base URL, host field) and authenticate as the owner's identity to
+any host that trusts that certificate. The client key is therefore stored as **`bound.tlsClientKey`**,
+an HTTP or SQL envelope of its kind whose `secret` is the PEM key, with the same destination, transport
+and `setId` as the other envelopes; the plugin builds the TLS client configuration from that envelope
+(through `Use`), never from `secureJsonData.tlsClientKey`. Every request of a connection with a client
+certificate has the key in its used set, so the first-hop check (rule 2), every redirect rule above and
+the Save & test preflight apply even when no other secret is used. A raw `tlsClientKey` is an old raw
+key: refused (`credential_unbound`) and purged like the others (§6.7). Test: a certificate-only
+connection whose base URL a writer changes to a trap host fails with `api_address_changed` before any
+dial, and a redirect to the trap host is refused.
+
 **Save & test preflight** (AUTH-BIND-01). `CheckHealth` returns success without any request when the
 manifest declares no health request (`pkg/plugin/datasource.go:310-314`), and a health request can omit
 `secret` fields queries use. Before any health result or network call, Save & test therefore runs a
@@ -521,8 +534,8 @@ renderer.
   retyped in this session requires the certificate and key to be re-entered or reset in the same save.
   The HTTP "TLS" section gains client certificate and key fields (`Field` + `TextArea`, configured/Reset,
   as `SqlConnection.tsx:59` does) writing only the `jsonData.tlsAuth` flag to `jsonData`; the
-  certificate and key go to `secureJsonData.tlsClientCert` and `secureJsonData.tlsClientKey` (AUTH-FR-03),
-  never to readable `jsonData` (revision 25).
+  certificate goes to `secureJsonData.tlsClientCert` and the key to the `bound.tlsClientKey` envelope
+  (AUTH-FR-03; revision 27), never to readable `jsonData` (revision 25).
 - If the binding can't be computed (an empty template field), no envelope is written and the field says
   which value to fill in first.
 
@@ -675,8 +688,8 @@ upstream API or database, network observer, an older plugin build during rollbac
 
 - R1: Someone who can replace a secret can still replace it with their own. That sends their secret,
   not the owner's.
-- R2: The TLS client certificate is presented to whatever host the connection dials; the host learns
-  the public certificate, not the key. Which certificate is presented is bound (`clientCertDigest`), so
+- R2: The TLS client certificate is presented only to its bound destination (revision 27: the key is a
+  `bound.tlsClientKey` envelope); the host learns the public certificate, not the key. Which certificate is presented is bound (`clientCertDigest`), so
   replacing it stops the other credentials; the cost is re-entering a stored certificate with any new
   secret.
 - R3 (narrowed in revision 19 by `templatesDigest`): requests that use **no** credential remain the
@@ -1047,3 +1060,5 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 97  | Copilot (security, HIGH, PR comment on 847880c, item 1)                                                                                                                                                                                                                                                          | The Save & test preflight did not compare the new HTTP `authType`, so a `bearer` → `none` update could pass with no health request or one that omits the secret                                          | Preflight now matches every stored HTTP envelope against the current effective `authType`; no-health and health-omits-secret regressions added (§6, AUTH-BIND-01) — revision 26                                                                                                                                                                                                                                                        |
 | 98  | Codex (P2, [5033298741](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5033298741)) and Copilot (MEDIUM, PR comment on 847880c, item 2)                                                                                                                                                   | The complete HTTP envelope example omitted the now-required `authType`, so the parser test vector was invalid                                                                                            | `"authType": "bearer"` added to the example — revision 26                                                                                                                                                                                                                                                                                                                                                                              |
 | 99  | RFC 0002 cross-check (dismissed in #62, 2026-12-23)                                                                                                                                                                                                                                                              | The RFC still defined `bound.connectionString`, its parsed-password redaction and its tests for a feature that will not be built                                                                         | Removed; §6.9 records the dismissal, and AUTH-BIND-01 and AUTH-BIND-11 no longer mention connection strings — revision 26                                                                                                                                                                                                                                                                                                              |
+| 100 | Copilot (security, HIGH, PR comment on 4f713a7, item 1)                                                                                                                                                                                                                                                          | A client-certificate-only request has an empty used set, so no destination or redirect check runs and a writer can retarget it to a host that trusts the certificate                                     | The client key is a credential: stored as `bound.tlsClientKey` with destination and transport, used on every request of a connection with a client certificate; first-hop, redirect and preflight checks apply; trap-host retargeting test (§6, §8, §7 R2, AUTH-BIND-01) — revision 27                                                                                                                                                 |
+| 101 | Copilot (LOW, same comment, item 2)                                                                                                                                                                                                                                                                              | PR description still said revision 24                                                                                                                                                                    | Description updated to revision 27                                                                                                                                                                                                                                                                                                                                                                                                     |
