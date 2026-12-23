@@ -283,6 +283,9 @@ func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
 	if len(fields) == 0 {
 		fields = inferFields(matched)
 	}
+	if err := checkFrameSize(len(matched), len(fields)); err != nil {
+		return nil, err
+	}
 	frame := data.NewFrame(name)
 	var notices []data.Notice
 	for _, fd := range fields {
@@ -296,6 +299,26 @@ func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
 		frame.SetMeta(&data.FrameMeta{Notices: notices})
 	}
 	return frame, nil
+}
+
+// maxFrameColumns and maxFrameCells bound a frame before its columns are
+// allocated (HTTP-NFR-07). Every column holds one cell per row, also for rows
+// without the value, so a small sparse response could otherwise need far more
+// memory than its size suggests.
+const (
+	maxFrameColumns = 10_000
+	maxFrameCells   = 5_000_000
+)
+
+// checkFrameSize refuses a frame over the column or cell limit.
+func checkFrameSize(rows, columns int) error {
+	if columns > maxFrameColumns {
+		return fmt.Errorf("the response maps to %d columns, the limit is %d: list the columns you need in the query's frame.fields", columns, maxFrameColumns)
+	}
+	if columns > 0 && rows > maxFrameCells/columns {
+		return fmt.Errorf("the response maps to %d rows × %d columns, the limit is %d cells: list fewer columns in the query's frame.fields or request fewer rows", rows, columns, maxFrameCells)
+	}
+	return nil
 }
 
 // inferFields builds one column per key of the first object row.

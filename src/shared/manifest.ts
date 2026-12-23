@@ -848,6 +848,13 @@ export function parseManifest(text?: string): { manifest?: Manifest; error?: str
   return error ? { manifest, error } : { manifest };
 }
 
+/** Whether every saved query or connection must set the input itself: it is required and has no default (REG-FR-18). */
+function mustBeSet(input: ManifestInput): boolean {
+  const { default: value } = input;
+  const hasDefault = Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '';
+  return !!input.required && !hasDefault;
+}
+
 /**
  * Compares a published manifest with a new one. Breaking changes are those that can break saved panels,
  * alerts or connection settings, because every connection follows the published manifest.
@@ -877,10 +884,17 @@ export function compareManifests(
       } else if ((np.type ?? 'string') !== (p.type ?? 'string')) {
         breaking.push(`Query "${id}": param "${p.key}" changed from ${p.type ?? 'string'} to ${np.type ?? 'string'}`);
       }
+      if (np && mustBeSet(np) && !mustBeSet(p)) {
+        breaking.push(`Query "${id}": param "${p.key}" must now be set: saved queries without a value will fail`);
+      }
     }
     for (const p of nq.params ?? []) {
       if (!(pq.params ?? []).some((x) => x.key === p.key)) {
-        changes.push(`Query "${id}": param "${p.key}" added`);
+        if (mustBeSet(p)) {
+          breaking.push(`Query "${id}": required param "${p.key}" added: saved queries don't set it and will fail`);
+        } else {
+          changes.push(`Query "${id}": param "${p.key}" added`);
+        }
       }
     }
     const nextFields = new Map((nq.frame?.fields ?? []).map((f) => [f.name, f]));
@@ -918,12 +932,17 @@ export function compareManifests(
   const prevFields = new Map((prev.connection?.fields ?? []).map((f) => [f.key, f]));
   for (const f of next.connection?.fields ?? []) {
     const pf = prevFields.get(f.key);
-    if (!pf) {
+    if (!pf && mustBeSet(f)) {
+      breaking.push(`Required connection field "${f.key}" added: connections fail until it is set`);
+    } else if (!pf) {
       changes.push(`Connection field "${f.key}" added`);
     } else if ((pf.type ?? 'string') !== (f.type ?? 'string')) {
       breaking.push(
         `Connection field "${f.key}" changed from ${pf.type ?? 'string'} to ${f.type ?? 'string'}: existing values may not fit`
       );
+    }
+    if (pf && mustBeSet(f) && !mustBeSet(pf)) {
+      breaking.push(`Connection field "${f.key}" must now be set: connections without a value will fail`);
     }
   }
   for (const key of prevFields.keys()) {

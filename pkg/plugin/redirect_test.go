@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -187,4 +188,73 @@ func mustURL(t *testing.T, raw string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+// A Location can carry the credential with only some characters escaped, in
+// lower case, or escaped twice; the other host decodes them all (AUTH-NFR-09).
+func TestRedirectCarryingAnEncodedSecretIsRefused(t *testing.T) {
+	const key = "alpha/secret key"
+	for name, echoed := range map[string]string{
+		"partly encoded":       "%61lpha%2Fsecret%20key",
+		"lower case escapes":   "alpha%2fsecret%20key",
+		"plus for space":       "alpha%2fsecret+key",
+		"encoded twice":        "%2561lpha%252Fsecret%2520key",
+		"next to a bad escape": "100%zz-alpha%2fsecret%20key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := newRecorder(t)
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", other.srv.URL+"/stats?key="+echoed)
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer origin.Close()
+			ds := newDS(t, origin.URL, map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": key})
+			ds.source = staticSource{mustManifest(t, echoManifest)}
+
+			res := run(t, ds, `{"queryId":"echo"}`)
+			if res.Error == nil || !strings.Contains(res.Error.Error(), errSecretInRedirect.Error()) {
+				t.Fatalf("error = %v, want the redirect refused", res.Error)
+			}
+			if strings.Contains(res.Error.Error(), echoed) {
+				t.Fatalf("error leaks the encoded key: %v", res.Error)
+			}
+			if other.hits.Load() != 0 {
+				t.Fatal("the other host received the key")
+			}
+		})
+	}
+}
+
+// 307 and 308 repeat the POST body: one with a secret in it must not reach
+// another host, one without is still sent (AUTH-NFR-09).
+func TestCrossOriginRedirectOfABody(t *testing.T) {
+	const secret = `ten"ant-secret`
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		for body, refused := range map[string]bool{`{"tenant":"${config.tenant}"}`: true, `{"page":1}`: false} {
+			t.Run(http.StatusText(status)+"/"+body, func(t *testing.T) {
+				other := newRecorder(t)
+				origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					http.Redirect(w, r, other.srv.URL+"/stats", status)
+				}))
+				defer origin.Close()
+				ds := newDS(t, origin.URL, map[string]any{}, map[string]string{"config.tenant": secret})
+				ds.source = staticSource{mustManifest(t, `{"name":"demo","connection":{"fields":[{"key":"tenant","type":"secret"}]},
+					"queries":[{"id":"q","request":{"method":"POST","path":"/","body":`+strconv.Quote(body)+`}}]}`)}
+
+				res := run(t, ds, `{"queryId":"q"}`)
+				if !refused {
+					if res.Error != nil || other.hits.Load() != 1 {
+						t.Fatalf("error = %v, hits = %d; want the redirect followed", res.Error, other.hits.Load())
+					}
+					return
+				}
+				if res.Error == nil || !strings.Contains(res.Error.Error(), errSecretInReplayedBody.Error()) {
+					t.Fatalf("error = %v, want the redirect refused", res.Error)
+				}
+				if other.hits.Load() != 0 {
+					t.Fatal("the other host received the body")
+				}
+			})
+		}
+	}
 }

@@ -42,7 +42,7 @@ type upstreamResponse struct {
 func doJSON(client *http.Client, req *http.Request, limit int64, redact redactFunc) (upstreamResponse, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return upstreamResponse{}, err
+		return upstreamResponse{}, withoutRedirectURL(err)
 	}
 	defer resp.Body.Close()
 	out := upstreamResponse{status: resp.StatusCode, header: resp.Header}

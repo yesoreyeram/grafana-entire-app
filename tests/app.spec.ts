@@ -96,6 +96,34 @@ test.describe('Manifest editor unsaved changes (UI-FR-10)', () => {
   });
 });
 
+test.describe('Manifest editor without the registry (UI-FR-17)', () => {
+  test('offers nothing to save until the registry loads', async ({ page }) => {
+    await page.goto(`${APP}/manifests`);
+    const tile = page.getByRole('main').getByRole('button', { name: /jsonplaceholder/ });
+    await expect(tile).toBeVisible();
+
+    const settings = '**/api/plugins/yesoreyeram-entire-app/settings';
+    await page.route(settings, (route) => route.fulfill({ status: 500, json: { message: 'Database is locked' } }));
+    await tile.click();
+    await expect(page.getByText('Could not load the manifest')).toBeVisible();
+    await expect(page.getByText('Database is locked')).toBeVisible();
+    await expect(definitionEditor(page)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Publish', exact: true })).toHaveCount(0);
+
+    await page.unroute(settings);
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByText('Valid manifest')).toBeVisible();
+    await expect(definitionEditor(page)).toContainText('jsonplaceholder.typicode.com');
+  });
+
+  test('refuses the name of the create form (REG-FR-17)', async ({ page }) => {
+    await page.goto(`${APP}/manifests/new`);
+    await page.getByRole('textbox', { name: /Name/ }).fill('new');
+    await expect(page.getByText('"new" is reserved. Choose another name.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+  });
+});
+
 test.describe('Manifest schema in the editor (MAN-FR-10)', () => {
   test('suggests manifest properties', async ({ page }) => {
     await page.goto(`${APP}/manifests/new`);

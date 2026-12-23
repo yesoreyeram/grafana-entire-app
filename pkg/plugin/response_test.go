@@ -3,12 +3,15 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
 func TestDecodeJSON(t *testing.T) {
@@ -194,5 +197,45 @@ func TestTimeColumnsAcceptEveryFormat(t *testing.T) {
 	}
 	if _, ok := seen.ConcreteAt(4); ok {
 		t.Fatal("an unparseable time should be null")
+	}
+}
+
+// A few megabytes of sparse JSON must not turn into gigabytes of cells
+// (HTTP-NFR-07): the size is checked before any column is allocated.
+func TestToFrameBoundsCells(t *testing.T) {
+	sparse := func(columns, rows int) string {
+		first := make(map[string]int, columns)
+		for i := range columns {
+			first[fmt.Sprintf("k%d", i)] = i
+		}
+		b, err := json.Marshal(first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "[" + string(b) + strings.Repeat(",{}", rows-1) + "]"
+	}
+	tests := []struct {
+		name          string
+		columns, rows int
+		want          string
+	}{
+		{"sparse rows", 10_000, 100_000, "100000 rows × 10000 columns"},
+		{"one cell row over the limit", 5_000, 1_001, "1001 rows × 5000 columns"},
+		{"too many columns", 10_001, 1, "10001 columns"},
+		{"at the limit", 5_000, 1_000, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			frame, err := toFrame("q", manifest.Frame{Rows: "$"}, decodeBody(t, sparse(tt.columns, tt.rows)))
+			if tt.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.want)
+				}
+				return
+			}
+			if err != nil || len(frame.Fields) != tt.columns || frame.Fields[0].Len() != tt.rows {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }
