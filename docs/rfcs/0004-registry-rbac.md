@@ -1,14 +1,48 @@
 # RFC 0004: Least-privilege registry roles — plugin RBAC actions for authoring, publishing and drafts
 
-| Field          | Value                                                                                                                                              |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 18)                                                                                                                                |
-| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                  |
-| Created        | 2026-12-20                                                                                                                                         |
-| Area           | security, registry, ui                                                                                                                             |
-| Requirements   | [security.md](../requirements/security.md) `SEC-RBAC-01`…`SEC-RBAC-09`, [ui-ux.md](../requirements/ui-ux.md) `UI-FR-16`, all `Proposed (RFC 0004)` |
-| Related        | REG-NFR-04, REG-NFR-06, SEC-FR-05, SEC-FR-09, UI-FR-11, UI-FR-12; RFC 0001 (#61) §6.5, RFC 0002 (#62) §4.4, RFC 0005 (#71) §6.1, §6.3              |
-| Decision owner | Repository owner                                                                                                                                   |
+| Field          | Value                                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Status         | Accepted (2026-12-23), merged in #69 as `3f1041e` (revision 18)                                                                       |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                           |
+| Epic           | #105                                                                                                                                  |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                     |
+| Created        | 2026-12-20                                                                                                                            |
+| Area           | security, registry, ui                                                                                                                |
+| Requirements   | [security.md](../requirements/security.md) `SEC-RBAC-01`…`SEC-RBAC-09`, [ui-ux.md](../requirements/ui-ux.md) `UI-FR-16`, all `Todo`   |
+| Related        | REG-NFR-04, REG-NFR-06, SEC-FR-05, SEC-FR-09, UI-FR-11, UI-FR-12; RFC 0001 (#61) §6.5, RFC 0002 (#62) §4.4, RFC 0005 (#71) §6.1, §6.3 |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                     |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                           | On                                     | Outcome                                                                                                                                                                     |
+| -------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect                        | revision 1; revision 17 pass (row 133) | Findings folded in; the revision 17 cuts weaken no control and leave no security finding open or accepted as a residual risk                                                |
+| Personas: system-design-architect, ux-ui-architect | revision 1                             | Findings folded in                                                                                                                                                          |
+| Persona: rfc-consistency-reviewer                  | before the PR                          | Findings fixed                                                                                                                                                              |
+| Codex                                              | `2a53b5b` (revision 18)                | No major issues. The on-hold note of 2026-12-23 was mistaken: Codex had reviewed `60161d2` on 2026-12-21 at 09:25 (row 134), and the PR returned to review with revision 17 |
+| Copilot                                            | `2a53b5b`, 2026-12-23                  | Re-review: no new findings                                                                                                                                                  |
+| CI                                                 | `2a53b5b`                              | Green                                                                                                                                                                       |
+| Owner                                              | 2026-12-23                             | Delegated: RFCs are merged by the RFC run once validated; no residual risk accepted on credential paths                                                                     |
+
+### Key decisions changed in review
+
+- No fallback to the org-role check on any authz error: every failure is a refusal (T2, §14 Q1).
+- Writes and core-action checks are uncached and uncoalesced; only `drafts:run` is cached, 30 s per replica (T3).
+- Publish takes no manifest: it promotes the stored draft at an `etag` or a history revision, with the `summaryDigest` of a preview (T7, §14 Q5).
+- Partial roles are refused until a compare-and-swap store exists: every write needs the full set (SEC-RBAC-08, T13).
+- A draft that changes where credentials go needs `datasources:write` on the connection; only byte-identical draft queries run with query access (SEC-RBAC-09, T14).
+- Revision 17 cut three parts whose findings kept coming: draft-definition connections, the two-release datasource fallback and the internal pool; the migration routes moved to RFC 0005. Requirement IDs were renamed `SEC-RBAC-01`…`09` after `SEC-FR-11` and `SEC-FR-20` were taken on `mvp`.
+- The permission monitor reports `ok` only from a fresh successful check (revision 18, row 135).
+
+### Revisit during implementation
+
+- [ ] Phase 0 Grafana gates are open (§12): `X-Grafana-Id` forwarding on app and datasource calls, OSS role `grants`, the narrowest permission-search scope, each plugin's core-action client with its own service account, uncached checks through authlib or the direct API, cross-org token refusal, exact-set registration on rolling upgrades, and a read-only permission that returns `jsonData`. A failing phase 1 gate returns the RFC for revision; a failing phase 2 gate means phase 2 doesn't ship.
+- [ ] Parts cut to the `RFC backlog` epic (#70): draft-only test connections, the datasource published-read route, the two-release datasource permission cutover, and internal-route admission with reserved background capacity. Per-manifest ownership stays there too.
+- [ ] RFC 0005 (#71) gates its draft reads on this RFC's permission `ok` state (fresh check, no `plugins:write`): keep the two in step if either changes.
+- [ ] Phase 4 (partial roles) waits for REG-FR-10 (RFC 0007, #73).
+- [ ] `github.com/grafana/authlib` is a new dependency: pinned and `govulncheck` clean.
 
 ## 1. Summary
 

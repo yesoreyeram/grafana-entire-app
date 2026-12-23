@@ -1,14 +1,45 @@
 # RFC 0012: SQL column identifier parameters (generated projection)
 
-| Field          | Value                                                                                                                                                                                                                                        |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 22)                                                                                                                                                                                                                          |
-| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                            |
-| Created        | 2026-12-21                                                                                                                                                                                                                                   |
-| Area           | sql, manifest, security, ui                                                                                                                                                                                                                  |
-| Requirements   | [sql-connector.md](../requirements/sql-connector.md) `SQL-IDN-01`…`SQL-IDN-04` and `SQL-IDN-08`…`SQL-IDN-12`, all `Proposed (RFC 0012)`; refines SQL-FR-04 (columns). `SQL-IDN-05`…`07`, `13`, `14`: cut in revision 20 (Appendices A and B) |
-| Related        | SQL-FR-03, SQL-FR-05, SQL-FR-06, SQL-FR-10, SQL-FR-11, SQL-NFR-05, SEC-FR-09, SEC-FR-11, SEC-NFR-05, MAN-NFR-02, MAN-FR-10, MAN-FR-19, AUD-FR-01, REL-FR-01, OBS-NFR-01, UI-FR-15, UI-NFR-02; RFC 0003 (#66)                                 |
-| Decision owner | Repository owner                                                                                                                                                                                                                             |
+| Field          | Value                                                                                                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Status         | Accepted (2026-12-23), merged in #82 as `f3c91d9` (revision 22)                                                                                                                                                               |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                   |
+| Epic           | #106                                                                                                                                                                                                                          |
+| Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                             |
+| Created        | 2026-12-21                                                                                                                                                                                                                    |
+| Area           | sql, manifest, security, ui                                                                                                                                                                                                   |
+| Requirements   | [sql-connector.md](../requirements/sql-connector.md) `SQL-IDN-01`…`SQL-IDN-04` and `SQL-IDN-08`…`SQL-IDN-12`, all `Todo`; refines SQL-FR-04 (columns). `SQL-IDN-05`…`07`, `13`, `14`: cut in revision 20 (Appendices A and B) |
+| Related        | SQL-FR-03, SQL-FR-05, SQL-FR-06, SQL-FR-10, SQL-FR-11, SQL-NFR-05, SEC-FR-09, SEC-FR-11, SEC-NFR-05, MAN-NFR-02, MAN-FR-10, MAN-FR-19, AUD-FR-01, REL-FR-01, OBS-NFR-01, UI-FR-15, UI-NFR-02; RFC 0003 (#66)                  |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                             |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                          | On                      | Outcome                                                                                                 |
+| --------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect       | revision 1              | Findings folded in                                                                                      |
+| Persona: system-design-architect  | revision 1              | Findings folded in                                                                                      |
+| Persona: rfc-consistency-reviewer | before the PR           | Findings fixed                                                                                          |
+| Codex                             | `57197a0` (revision 22) | No major issues                                                                                         |
+| Copilot                           | `57197a0`, 2026-12-23   | Re-review: no new findings                                                                              |
+| CI                                | `57197a0`               | Green                                                                                                   |
+| Owner                             | 2026-12-23              | Delegated: RFCs are merged by the RFC run once validated; no residual risk accepted on credential paths |
+
+### Key decisions changed in review
+
+- Identifiers reach SQL only through a compiler-generated projection; no `${…}` reference to an identifier param in any template, names single-part (D13, D17).
+- Out-of-scope, non-NFC or unknown values are refused, never dropped or defaulted; quote, bracket, backslash and comma characters are refused in names (D1, D3, D10).
+- The sort direction is a manifest literal, never a param, because `select` options don't bind dashboard variables (D20, MAN-FR-19).
+- Fixed `keep` columns are author-written and disjoint from the picked param's `allow`; any change to `project` or a `keep` list is breaking in Compare (D21, revision 21).
+- Revision 20 cut two parts where findings kept clustering (D22, D23): see below.
+
+### Revisit during implementation
+
+- [ ] Phase 0 gate **G2** is open: `Combobox` and `MultiCombobox` with appended variable options and `createCustomValue={false}` in `@grafana/ui` 13.2.4, evidence in the epic.
+- [ ] Appendices A and B are later-RFC material, not phases of this RFC: lexical session pinning and lexer alignment (A), and table identifiers, catalog scopes and the schema browser (B, SQL-FR-08). Both are `RFC backlog` items in #70; the validators and runtime refuse their constructs (`identifier_gated`) until then.
+- [ ] Remaining limit, not a finding: during a mixed-version rollout older replicas refuse manifests that use `type: "identifier"` or `project`, failing those queries closed; stated in the release note.
+- [ ] Existing bind-path lexer gaps found in review (curly quotes, CR-ended comments) belong to Appendix A's backlog item, not to this build.
 
 ## 1. Summary
 
