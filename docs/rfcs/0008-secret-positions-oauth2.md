@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 27)                                                                                                                                                                                                         |
+| Status         | Draft (revision 28)                                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -352,7 +352,7 @@ changes the binding of every connection (§6.3).
 | ---------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `jsonData`       | `authType`       | `oauth2`                                                                                                                                                                                                                                                       |
 | `jsonData`       | `oauth2ClientId` | The client ID (not secret, ≤ 256 bytes).                                                                                                                                                                                                                       |
-| `jsonData`       | `oauth2Binding`  | A **display copy** of the binding (`{manifest, tokenUrl, apiBase, clientId, configDigest, caDigest, authDigest}`), so the editor can warn on load (§8). The backend never trusts it.                                                                           |
+| `jsonData`       | `oauth2Binding`  | A **display copy** of the binding (`{manifest, tokenUrl, apiBase, clientId, configDigest, caDigest, authDigest, requestDigest}`), so the editor can warn on load (§8). The backend never trusts it.                                                            |
 | `secureJsonData` | `oauth2Client`   | The **client envelope**: `{"v":1,"secret":"…","manifest":"graph","tokenUrl":"https://login.example.com/t1/oauth2/v2.0/token","apiBase":"https://graph.microsoft.com/v1.0","clientId":"…","configDigest":"sha256:…","caDigest":"none","authDigest":"sha256:…"}` |
 
 **What is bound.** Origins alone are too weak on shared hosts: on a path-routed gateway or a shared IdP
@@ -397,6 +397,17 @@ string>", "clientAuth": "header"|"body", "scopes": [<in manifest order, not sort
 "params": {<key>: "<rendered string>"}}`, with no other member: never the manifest's `tokenUrl`
   object (`{type, value}`) or any other key of the block. Scope order is kept because it is the order
   sent; reordering scopes therefore changes the digest (breaking in Compare, §6.2).
+- `requestDigest` (revision 28, closes R5): SHA-256 (same digest form) of the JCS form of
+  `{"queries": {<query id>: {"method", "path", "query", "headers", "body"}}, "params": {<query id>:
+{<param key>: {"type", "default", "options"}}}, "healthQuery": <id or null>}` taken from the manifest
+  revision the connection resolves, **unrendered** (template text exactly as published), every query of
+  the manifest included. Any change by a registry editor to where or how a token-bearing request is
+  sent (a path, a query or body template, a header, a method, a param default or option list, which
+  query Save & test runs) therefore no longer reaches the token until a **connection admin** has seen it:
+  the connection refuses with `requests_changed` until the admin opens the connection, reviews the
+  Compare diff the editor shows (§8), and re-enters the client secret, which rebuilds the envelope with
+  the new digest. Re-entering the secret is required, as for every other binding, because Grafana never
+  returns `secureJsonData` to the browser and the backend must not rewrite an envelope on its own.
 
 **Client certificates.** The SDK's TLS options (`HTTPClientOptions`, used by `clientOptions` in
 `pkg/plugin/httpclient.go`) still present a client certificate (`jsonData.tlsAuth`,
@@ -446,11 +457,11 @@ so **nobody can change the binding without re-entering the secret**: a datasourc
 know it can change the URL or the tenant field, but not the envelope.
 
 **Run-time check.** Before any token request, and before sending a token, the backend renders the token
-URL and base URL canonically and compares all seven bound values (`manifest`, `tokenUrl`, `apiBase`,
-`clientId`, `configDigest`, `caDigest`, `authDigest`). A mismatch fails the query before any
+URL and base URL canonically and compares all eight bound values (`manifest`, `tokenUrl`, `apiBase`,
+`clientId`, `configDigest`, `caDigest`, `authDigest`, `requestDigest`). A mismatch fails the query before any
 network call with `manifest_changed`, `token_endpoint_changed`, `api_address_changed`,
-`client_id_changed`, `config_changed`, `ca_changed` or
-`auth_changed`; all are downstream errors (the connection's settings or the published manifest caused
+`client_id_changed`, `config_changed`, `ca_changed`,
+`auth_changed` or `requests_changed`; all are downstream errors (the connection's settings or the published manifest caused
 them, REL-FR-01) with status 400 and the same user-facing copy (§8).
 
 **Every hop is checked.** Rendering the configured URLs isn't enough: an API response can redirect.
@@ -654,7 +665,7 @@ so the IdP sees up to N replicas × the per-replica rates below.
   (`framesecrets.go:77-81`, AUTH-NFR-08). `decodeJSON` (`response.go:80`) parses numbers into
   `float64`, so `9007199254740993` becomes `9007199254740992` before any check, and equality misses a
   token embedded in a longer number (`123456` in `91234567`) or written another way (`1e21` for the
-  token `1000000000000000000000`). For `oauth2` connections the body is therefore decoded with
+  token `1000000000000000000000`). For **every** connection holding a digit-only secret or token (revision 28: not only `oauth2`), the body is therefore decoded with
   `UseNumber`, keeping each number's **literal text** until token matching is done, and a JSON number
   node is redacted when a digit-only secret or token equals or is **contained in** any of three
   spellings: its literal; the plain decimal expansion of its exact value (`math/big`, no exponent, so
@@ -666,7 +677,7 @@ so the IdP sees up to N replicas × the per-replica rates below.
   digit-only secret or token, never expanded (revision 27). This runs on the decoded
   tree **before** frames, error snippets and inspector previews are produced, nested values included:
   in frames the value is nulled with a frame notice; in snippets and previews the node is re-encoded
-  as `"***"`. Conversion to `float64` happens only afterwards. Ahead of AUTH-NFR-08 for other secrets.
+  as `"***"`. Conversion to `float64` happens only afterwards. This implements AUTH-NFR-08 for every auth type (API keys, bearer tokens, basic passwords, `secret` fields), not only OAuth2 tokens.
 - **Memory only.** Tokens are never written to settings, disk, logs or spans, and `Dispose` drops them.
 
 ### 6.6 Health check (AUTH-FR-15)
@@ -756,14 +767,14 @@ viewer, upstream API, identity provider (IdP), network observer, DNS resolver.
   review, because some APIs require them.
 - R4: A secret typed into a non-secret field is not protected. The docs and the httpbin sample say so;
   nothing can detect it.
-- R5: Within the bound API base, the **manifest** decides which paths and query parameters a request
-  uses. A registry editor who changes a request template (method, path, query, headers, body, of a
-  query, including the one `healthQuery` names) or a param default of an `oauth2` manifest can send the token elsewhere under
-  the same base, including to another tenant selected by a header or body value. Registry editors are
-  trusted with the API surface; the publish review lists **every** such change of an `oauth2` manifest
-  as **security-relevant** (AUTH-FR-16), and RFC 0006's two-person rule applies where enabled; draft
-  runs with such a change are refused on `oauth2` connections (§6.3), so the review can't be skipped. Admins
-  should bind the narrowest base URL that isolates their tenant.
+- R5 (**closed in revision 28** by the owner's decision of 2026-12-23, no compromise on security):
+  within the bound API base, a registry editor could change a request template (method, path, query,
+  headers, body), a param default or the `healthQuery` of an `oauth2` manifest and send the token to
+  another endpoint or tenant under the same base, relying only on the publish review. The envelope now
+  binds `requestDigest` (§6.3): any such change refuses every query of the connection with
+  `requests_changed` until a connection admin reviews the diff and re-enters the secret. The publish
+  review still flags these changes as security-relevant (AUTH-FR-16), and draft runs with them stay
+  refused (§6.3). Admins should still bind the narrowest base URL that isolates their tenant.
 
 ## 8. UX
 
@@ -793,6 +804,12 @@ All controls are `@grafana/ui`, in the existing config editor (`ConfigEditor.tsx
   Before saving a change that would cause this, the field shows: "Saving this change stops queries
   until the client secret is re-entered." The backend's Save & test message for the same case uses the
   same title and body; it appears in Grafana's test-status box.
+
+  For `requests_changed` (revision 28) the same `Alert` reads "The manifest's requests changed since
+  this client secret was entered", lists the changed queries with the Compare summary (method, path,
+  query, header, body, default or `healthQuery` changes, each marked security-relevant), links to the
+  manifest's History diff, and offers "Reset client secret"; re-entering the secret is the connection
+  admin's approval of the new requests.
 
 - **Manifest pages** (AUTH-UI-02): placement and `auth.oauth2` errors in the validators' message format;
   the "Compared with published" panel (`DefinitionTab.tsx:51`) renders the new `security` list under its
@@ -824,7 +841,7 @@ published revision and is labelled with that revision's name.
 - `entire_oauth2_token_cache_total{manifest, result}`: `hit`, `miss`, `backoff`, mirroring the registry
   cache counters.
 - `entire_secret_refused_total{manifest, reason}`: `secret_position_refused`, `secret_in_redirect`,
-  `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `ca_changed`, `auth_changed`,
+  `token_endpoint_changed`, `api_address_changed`, `client_id_changed`, `ca_changed`, `auth_changed`, `requests_changed`,
   `client_secret_unbound`, `redirect_outside_api_base`, `redirect_encoding_refused`,
   `oauth2_server_name_override`, `oauth2_requires_verified_https`,
   `token_rate_limited`, `config_changed`, `oauth2_base_query`, `short_secret_redirect`,
@@ -949,6 +966,12 @@ Decided in this draft (stricter option on security; the owner may revisit):
 13. **Draft runs with routing changes on `oauth2` connections?** Decided **refused**
     (`draft_unreviewed_change`), not added to R5.
 14. **Redirects for short-secret connections?** Decided **all refused**, same origin included.
+15. **R5: accept the residual risk of request-template changes within the bound API base, or bind them?**
+    Decided by the owner on 2026-12-23 ("Agree what ever recommended. Consider no compromise in
+    security."): **bind** (`requestDigest`, §6.3); a changed template refuses with `requests_changed`
+    until a connection admin re-enters the secret.
+16. **Numeric echoes for non-`oauth2` secrets?** Decided **redacted for every connection** (AUTH-NFR-08
+    implemented here), not left to a later change.
 
 ## 15. Review log
 
@@ -1087,3 +1110,5 @@ Decided in this draft (stricter option on security; the owner may revisit):
 | 131 | Copilot (security, [5014574424](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r5014574424))                                                                                                                          | §6.1 prerequisite refused every undeclared key, contradicting SEC-FR-11 (#81)                                                                                                                                                                | Aligned with SEC-FR-11: reserved `config.*`/`__*` keys refused, other undeclared keys ignored and never rendered; stale-key regression; T27 (§6.1) — revision 27                                                                                      |
 | 132 | Copilot (security, [5014574331](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r5014574331))                                                                                                                          | AUTH-FR-11 acceptance said undeclared keys fail with `unknown_param`                                                                                                                                                                         | AUTH-FR-11 now states the SEC-FR-11 contract and tests both the reserved refusal and the ignored stale key — revision 27                                                                                                                              |
 | 133 | Copilot (security, [4997736115](https://github.com/yesoreyeram/grafana-entire-app/pull/74#discussion_r4997736115))                                                                                                                          | `"1"` and `"1.0"` digest alike as typed values while the URL text differs                                                                                                                                                                    | Already fixed by revision 25 (row 125): `configDigest` hashes the stored representation; answered in the thread                                                                                                                                       |
+| 134 | Owner decision (2026-12-23) and Copilot (security, MEDIUM, PR comment on 418a575)                                                                                                                                                           | R5: a registry editor can reroute the token within the bound API base, relying only on publish review                                                                                                                                        | Closed: the envelope binds `requestDigest` over every request template, param default and `healthQuery`; a change refuses with `requests_changed` until a connection admin re-enters the secret (§6.3, §7 R5, §14 Q15, AUTH-FR-13) — revision 28      |
+| 135 | Copilot (security, MEDIUM, PR comment on 418a575)                                                                                                                                                                                           | Numeric echoes of digit-only secrets stayed unredacted for non-`oauth2` auth types (AUTH-NFR-08 Todo)                                                                                                                                        | Numeric containment applies to every connection with a digit-only secret or token; AUTH-NFR-08 designed here (§6.5, §14 Q16, AUTH-SEC-03) — revision 28                                                                                               |
