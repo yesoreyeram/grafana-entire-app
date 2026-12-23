@@ -17,6 +17,46 @@ import (
 // ErrBlocked is wrapped by every policy refusal.
 var ErrBlocked = errors.New("blocked by the Entire host policy")
 
+// Rule names the part of the policy that refused a target (SEC-FR-08). The
+// values are stable and few, so they can label metrics.
+type Rule string
+
+// The rules a target can be refused by.
+const (
+	// RuleDeniedHost: the target is in denied_hosts or is a metadata hostname.
+	RuleDeniedHost Rule = "denied_host"
+	// RuleNotAllowed: allowed_hosts is set and doesn't include the target.
+	RuleNotAllowed Rule = "not_allowed"
+	// RuleInternalAddress: the target resolves to a built-in denied network
+	// (loopback, link-local, metadata, multicast and the like).
+	RuleInternalAddress Rule = "internal_address"
+	// RuleScheme: the scheme is not https, or http while allow_http is off.
+	RuleScheme Rule = "scheme"
+)
+
+// BlockedError is a policy refusal. It names the host as the request gave it
+// and the rule that refused it, never the address the host resolved to, so
+// messages and logs don't map internal DNS names for whoever reads them.
+type BlockedError struct {
+	Host   string
+	Rule   Rule
+	reason string
+}
+
+func (e *BlockedError) Error() string {
+	return fmt.Sprintf("request to %q %s: %s", e.Host, ErrBlocked, e.reason)
+}
+
+// Unwrap makes errors.Is(err, ErrBlocked) hold for every refusal.
+func (e *BlockedError) Unwrap() error { return ErrBlocked }
+
+// AsBlocked returns the refusal err wraps, if any.
+func AsBlocked(err error) (*BlockedError, bool) {
+	var b *BlockedError
+	ok := errors.As(err, &b)
+	return b, ok
+}
+
 // Config is the admin's policy, from the plugin's section in grafana.ini.
 // Every value is a list separated by commas or whitespace.
 type Config struct {
@@ -159,13 +199,13 @@ func (p *Policy) CheckHost(host string) error {
 		return p.CheckIP(host, ip)
 	}
 	if p.denied.matchesName(host) {
-		return blocked(host, "denied host")
+		return blocked(host, RuleDeniedHost, "denied host")
 	}
 	if p.allowed.empty() || p.allowed.matchesName(host) || len(p.allowed.networks) > 0 {
 		// With networks in the allow-list, the resolved address decides.
 		return nil
 	}
-	return blocked(host, "not in the allowed hosts")
+	return blocked(host, RuleNotAllowed, "not in the allowed hosts")
 }
 
 // CheckScheme checks a request's URL scheme (SEC-FR-02): https always, http
@@ -182,9 +222,9 @@ func (p *Policy) CheckScheme(host, scheme string) error {
 		if p.allowHTTP {
 			return nil
 		}
-		return blocked(normalizeHost(host), "plain http is not allowed, use https (a Grafana server admin can set allow_http = true)")
+		return blocked(normalizeHost(host), RuleScheme, "plain http is not allowed, use https (a Grafana server admin can set allow_http = true)")
 	default:
-		return blocked(normalizeHost(host), fmt.Sprintf("scheme %q is not allowed, use https", scheme))
+		return blocked(normalizeHost(host), RuleScheme, fmt.Sprintf("scheme %q is not allowed, use https", scheme))
 	}
 }
 
@@ -195,20 +235,20 @@ func (p *Policy) CheckIP(host string, ip netip.Addr) error {
 	}
 	host = normalizeHost(host)
 	if p.denied.matchesName(host) {
-		return blocked(host, "denied host")
+		return blocked(host, RuleDeniedHost, "denied host")
 	}
 	for _, addr := range candidates(ip) {
 		if p.denied.matchesNetwork(addr) {
-			return blocked(host, "denied host")
+			return blocked(host, RuleDeniedHost, "denied host")
 		}
 		if reason, ok := p.builtinDenied(addr); ok {
-			return blocked(host, reason)
+			return blocked(host, RuleInternalAddress, reason)
 		}
 	}
 	if p.allowed.empty() || p.allowed.matchesName(host) || p.allowed.matchesNetwork(ip.Unmap()) {
 		return nil
 	}
-	return blocked(host, "not in the allowed hosts")
+	return blocked(host, RuleNotAllowed, "not in the allowed hosts")
 }
 
 func (p *Policy) builtinDenied(ip netip.Addr) (string, bool) {
@@ -240,10 +280,9 @@ func candidates(ip netip.Addr) []netip.Addr {
 	return out
 }
 
-// blocked describes a refusal without the resolved address, so error messages
-// don't map internal DNS names for whoever reads them.
-func blocked(host, reason string) error {
-	return fmt.Errorf("request to %q %w: %s", host, ErrBlocked, reason)
+// blocked describes a refusal without the resolved address.
+func blocked(host string, rule Rule, reason string) error {
+	return &BlockedError{Host: host, Rule: rule, reason: reason}
 }
 
 func (l hostList) empty() bool {

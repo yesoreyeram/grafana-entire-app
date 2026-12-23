@@ -45,7 +45,7 @@ func (d *Datasource) log(ctx context.Context) runtimeLogger {
 }
 
 // observer returns the connection's metrics, or a no-op when it has none.
-func (d *Datasource) observer() queryObserver {
+func (d *Datasource) observer() connectionObserver {
 	if d.metrics == nil {
 		return nopMetrics{}
 	}

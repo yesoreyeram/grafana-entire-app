@@ -293,3 +293,55 @@ func TestLoadAllowHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusalsNameTheirRule(t *testing.T) {
+	p := mustParse(t, Config{AllowedHosts: "api.example.com, 10.0.0.0/8", DeniedHosts: "bad.example.com"})
+	httpsOnly := mustParse(t, Config{})
+	tests := []struct {
+		name  string
+		check func() error
+		host  string
+		rule  Rule
+	}{
+		{"denied name", func() error { return p.CheckHost("Bad.Example.com.") }, "bad.example.com", RuleDeniedHost},
+		{"metadata name", func() error { return p.CheckHost("metadata.google.internal") }, "metadata.google.internal", RuleDeniedHost},
+		{"name outside the allow-list", func() error {
+			return mustParse(t, Config{AllowedHosts: "api.example.com"}).CheckHost("other.example.com")
+		}, "other.example.com", RuleNotAllowed},
+		{"address outside the allow-list", func() error { return p.CheckIP("other.example.com", netip.MustParseAddr("192.0.2.1")) }, "other.example.com", RuleNotAllowed},
+		{"internal address", func() error { return p.CheckIP("api.example.com", netip.MustParseAddr("169.254.169.254")) }, "api.example.com", RuleInternalAddress},
+		{"plain http", func() error { return httpsOnly.CheckScheme("api.example.com", "http") }, "api.example.com", RuleScheme},
+		{"other scheme", func() error { return httpsOnly.CheckScheme("api.example.com", "ftp") }, "api.example.com", RuleScheme},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.check()
+			b, ok := AsBlocked(err)
+			if !ok {
+				t.Fatalf("error = %v, want a *BlockedError", err)
+			}
+			if b.Host != tt.host || b.Rule != tt.rule {
+				t.Errorf("refusal = {%q %q}, want {%q %q}", b.Host, b.Rule, tt.host, tt.rule)
+			}
+			if !errors.Is(err, ErrBlocked) || !IsBlocked(err) {
+				t.Errorf("refusal %v does not wrap ErrBlocked", err)
+			}
+		})
+	}
+}
+
+func TestBlockedErrorNeverNamesTheResolvedAddress(t *testing.T) {
+	err := mustParse(t, Config{}).CheckIP("db.internal.example.com", netip.MustParseAddr("127.0.0.1"))
+	if strings.Contains(err.Error(), "127.0.0.1") || !strings.Contains(err.Error(), "db.internal.example.com") {
+		t.Errorf("error = %q, want the host and not the address", err)
+	}
+}
+
+func TestAsBlockedIgnoresOtherErrors(t *testing.T) {
+	if _, ok := AsBlocked(errors.New("dial tcp: connection refused")); ok {
+		t.Error("AsBlocked matched an error that is not a refusal")
+	}
+	if _, ok := AsBlocked(nil); ok {
+		t.Error("AsBlocked matched nil")
+	}
+}

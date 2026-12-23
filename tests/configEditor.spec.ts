@@ -79,3 +79,33 @@ test('Save & test refuses plain http unless the server admin allows it (SEC-FR-0
   await expect(configPage.saveAndTest()).not.toBeOK();
   await expect(page.getByText(/plain http is not allowed, use https/)).toBeVisible();
 });
+
+test('a readable value under a secret field is removed on save (AUTH-FR-17)', async ({
+  gotoDataSourceConfigPage,
+  page,
+}) => {
+  // Written through the API, as a connection set up before the field became secret would hold it.
+  const created = await page.request.post('/api/datasources', {
+    data: {
+      name: `entire-e2e-readable-secret-${Date.now()}`,
+      type: 'yesoreyeram-entire-datasource',
+      access: 'proxy',
+      jsonData: { manifest: 'httpbin', config: { basicUser: 'user', basicPassword: 'readable-e2e-value' } },
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const { uid } = (await created.json()).datasource;
+  try {
+    const configPage = await gotoDataSourceConfigPage(uid);
+    await expect(page.getByText('Readable secret values removed')).toBeVisible();
+    await expect(page.getByText(/Expected basic auth password had a value stored/)).toBeVisible();
+    await expect(page.getByText('readable-e2e-value')).toBeHidden();
+
+    // Saving stores the cleaned settings, whatever the health check of httpbin.org says.
+    await configPage.saveAndTest();
+    const saved = await (await page.request.get(`/api/datasources/uid/${uid}`)).json();
+    expect(saved.jsonData.config).toEqual({ basicUser: 'user' });
+  } finally {
+    await page.request.delete(`/api/datasources/uid/${uid}`);
+  }
+});

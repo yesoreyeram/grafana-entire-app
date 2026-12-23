@@ -319,6 +319,11 @@
           "type": "string",
           "enum": ["string", "number", "boolean", "time"],
           "description": "Column type; string by default."
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["s", "ms", "us", "ns"],
+          "description": "Epoch unit of a time column's numbers (s, ms, us or ns); overrides detection."
         }
       }
     },

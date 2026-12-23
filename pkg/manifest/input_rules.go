@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,6 +31,17 @@ func (in *Input) TypeOrDefault() string {
 	return in.Type
 }
 
+// builtinPrefix marks the built-in references (${__from}, ${__to}, ...).
+const builtinPrefix = "__"
+
+// ReservedParamKey reports whether a query param key is reserved (SEC-FR-11):
+// "config." names a connection field and "__" the built-in time range, so a
+// param under such a key would shadow them. Manifests can't declare one and
+// the runtime refuses a query that sets one.
+func ReservedParamKey(key string) bool {
+	return strings.HasPrefix(key, configPrefix) || strings.HasPrefix(key, builtinPrefix)
+}
+
 // validateInputs checks the connection fields and every query's params.
 func (m *Manifest) validateInputs() error {
 	if err := validateInputList("connection.fields", m.Connection.Fields, connectionFieldTypes); err != nil {
@@ -37,8 +49,24 @@ func (m *Manifest) validateInputs() error {
 	}
 	for i := range m.Queries {
 		q := &m.Queries[i]
-		if err := validateInputList(fmt.Sprintf("query %s params", quote(q.ID)), q.Params, queryParamTypes); err != nil {
+		where := fmt.Sprintf("query %s params", quote(q.ID))
+		if err := validateInputList(where, q.Params, queryParamTypes); err != nil {
 			return err
+		}
+		if err := validateParamKeys(where, q.Params); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateParamKeys refuses param keys reserved for connection fields and
+// built-ins (SEC-FR-11).
+func validateParamKeys(where string, params []Input) error {
+	for i := range params {
+		if ReservedParamKey(params[i].Key) {
+			return fmt.Errorf("%s: key %s is reserved: param keys can't start with %s or %s",
+				where, quote(params[i].Key), quote(configPrefix), quote(builtinPrefix))
 		}
 	}
 	return nil
@@ -73,12 +101,31 @@ func validateInput(in *Input, types []string) error {
 		// A default would be stored in the manifest in plain text (AUTH-FR-03).
 		return fmt.Errorf("a secret can't have a default")
 	}
+	if t == InputNumber {
+		if err := in.checkNumberDefault(); err != nil {
+			return err
+		}
+	}
 	if (t == InputSelect || t == InputMultiSelect) && len(in.Options) > 0 {
 		for _, d := range defaultValues(in.Default) {
 			if !slices.Contains(in.Options, d) {
 				return fmt.Errorf("default %s is not one of the options", quote(d))
 			}
 		}
+	}
+	return nil
+}
+
+// checkNumberDefault refuses a number input's default that isn't one number
+// (MAN-FR-22): every query would otherwise fail the value check (MAN-FR-19).
+// A JSON number or number text such as "10" is accepted, so stored manifests
+// that run today keep running.
+func (in *Input) checkNumberDefault() error {
+	if _, isList := in.Default.([]any); isList {
+		return errors.New("default must be one number, not a list")
+	}
+	if err := in.CheckValue(in.Default, false); err != nil {
+		return fmt.Errorf("default %w", err)
 	}
 	return nil
 }

@@ -21,8 +21,7 @@ func TestDefaultHostPolicyRefusesLoopbackUpstream(t *testing.T) {
 		_, _ = w.Write([]byte(`[]`))
 	}))
 	defer srv.Close()
-	withHostPolicy(t, testPolicy(t, netguard.Config{}))
-	ds := newDS(t, srv.URL, map[string]any{}, nil)
+	ds := newDSWith(t, testDeps(t).withPolicy(t, netguard.Config{}), srv.URL, map[string]any{}, nil)
 
 	res := run(t, ds, `{"queryId":"raw"}`)
 	if res.Error == nil || !strings.Contains(res.Error.Error(), "loopback") || res.Status != backend.StatusForbidden {
@@ -58,12 +57,11 @@ func TestHostPolicyIsCheckedOnEveryRedirect(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			withHostPolicy(t, testPolicy(t, tt.policy))
 			from := redirector(t, tt.target).URL
 			if tt.byName {
 				from = byName(from)
 			}
-			ds := newDS(t, from, map[string]any{}, nil)
+			ds := newDSWith(t, testDeps(t).withPolicy(t, tt.policy), from, map[string]any{}, nil)
 			res := run(t, ds, `{"queryId":"raw"}`)
 			if res.Error == nil || !strings.Contains(res.Error.Error(), tt.want) {
 				t.Fatalf("query error = %v, want %q", res.Error, tt.want)
@@ -77,8 +75,8 @@ func TestHostPolicyIsCheckedOnEveryRedirect(t *testing.T) {
 
 func TestAllowListedUpstreamIsReached(t *testing.T) {
 	target := newRecorder(t)
-	withHostPolicy(t, testPolicy(t, netguard.Config{AllowedHosts: "127.0.0.1", AllowedInternalNetworks: "127.0.0.1", AllowHTTP: true}))
-	ds := newDS(t, target.srv.URL, map[string]any{}, nil)
+	allowListed := netguard.Config{AllowedHosts: "127.0.0.1", AllowedInternalNetworks: "127.0.0.1", AllowHTTP: true}
+	ds := newDSWith(t, testDeps(t).withPolicy(t, allowListed), target.srv.URL, map[string]any{}, nil)
 	if res := run(t, ds, `{"queryId":"raw"}`); res.Error != nil {
 		t.Fatalf("query failed: %v", res.Error)
 	}
@@ -114,8 +112,7 @@ func TestHTTPSRequiredUnlessAdminAllowsHTTP(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			before := target.hits.Load()
-			withHostPolicy(t, testPolicy(t, tt.policy))
-			res := run(t, newDS(t, tt.url, tt.jsonData, nil), `{"queryId":"raw"}`)
+			res := run(t, newDSWith(t, testDeps(t).withPolicy(t, tt.policy), tt.url, tt.jsonData, nil), `{"queryId":"raw"}`)
 			if tt.want == "" {
 				if res.Error != nil {
 					t.Fatalf("query failed: %v", res.Error)
@@ -134,8 +131,7 @@ func TestHTTPSRequiredUnlessAdminAllowsHTTP(t *testing.T) {
 
 func TestHealthCheckRequiresHTTPS(t *testing.T) {
 	target := newRecorder(t)
-	withHostPolicy(t, testPolicy(t, netguard.Config{AllowedInternalNetworks: "127.0.0.0/8"}))
-	ds := newDS(t, target.srv.URL, map[string]any{}, nil)
+	ds := newDSWith(t, testDeps(t).withPolicy(t, netguard.Config{AllowedInternalNetworks: "127.0.0.0/8"}), target.srv.URL, map[string]any{}, nil)
 	m, err := manifest.Parse(`{"name":"demo","health":{"path":"/health"},"queries":[{"id":"raw","request":{"path":"/stats"}}]}`)
 	if err != nil {
 		t.Fatal(err)
@@ -151,13 +147,14 @@ func TestHealthCheckRequiresHTTPS(t *testing.T) {
 }
 
 func TestInvalidHostPolicyFailsEveryConnection(t *testing.T) {
-	withHostPolicy(t, netguard.Load(func(k string) string {
+	d := testDeps(t)
+	d.policy = netguard.Load(func(k string) string {
 		if k == netguard.EnvDeniedHosts {
 			return "10.0.0.0/99"
 		}
 		return ""
-	}))
-	ds := newDS(t, "https://api.example.com", map[string]any{}, nil)
+	})
+	ds := newDSWith(t, d, "https://api.example.com", map[string]any{}, nil)
 	res := run(t, ds, `{"queryId":"raw"}`)
 	if res.Error == nil || !strings.Contains(res.Error.Error(), "denied_hosts") {
 		t.Fatalf("query error = %v, want the policy config error", res.Error)

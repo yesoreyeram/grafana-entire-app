@@ -1,6 +1,7 @@
 # Generated or managed files
 pnpm-lock.yaml
 provisioning/
+src/shared/generated/validateManifest.js
 dist/
 coverage/
 playwright-report/
