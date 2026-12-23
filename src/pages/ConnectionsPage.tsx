@@ -39,7 +39,7 @@ export function connectionAuth(m: Manifest | undefined, c: Connection) {
 /** Every connection (datasource) and the manifest it follows. */
 function ConnectionsPage() {
   const s = usePageStyles();
-  const { registry, connections, error, loading } = useRegistry();
+  const { registry, connections, registryError, connectionsError, loading } = useRegistry();
   const [search, setSearch] = useState('');
   const [manifestFilter, setManifestFilter] = useState<string>();
   const [creating, setCreating] = useState(false);
@@ -66,10 +66,11 @@ function ConnectionsPage() {
         Connections are datasources. Each has its own URL, credentials and permissions, and follows one manifest: use
         them in panels, alerts and Explore like any other datasource.
       </p>
-      {error && <Alert title="Could not load connections">{error}</Alert>}
+      {registryError && <Alert title="Could not load the registry">{registryError}</Alert>}
+      {connectionsError && <Alert title="Could not load connections">{connectionsError}</Alert>}
       {loading && !registry && <LoadingPlaceholder text="Loading connections" />}
 
-      {registry && connections.length === 0 ? (
+      {registry && !connectionsError && connections.length === 0 ? (
         <EmptyState
           variant="call-to-action"
           message="No connections yet"

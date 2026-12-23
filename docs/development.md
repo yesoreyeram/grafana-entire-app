@@ -83,6 +83,13 @@ asserts only the redacted request, so it passes whether or not httpbin answers.
 narrowest supported width, in each theme and fail on horizontal scroll (UI-NFR-02). Add new pages
 to `describeLayout` in `tests/layout.ts`.
 
+### Manifest schema
+
+`src/schemas/manifest.schema.json` is compiled to `src/shared/generated/validateManifest.js`, so the
+browser generates no code and the app works under a CSP without `'unsafe-eval'` (SEC-NFR-06). After
+changing the schema, run `pnpm run schema:compile` and copy it to `pkg/manifest/`; unit tests fail while
+either copy is out of date.
+
 ## CI
 
 `.github/workflows/ci.yml`: frontend, backend (race + fuzz, SQL integration tests against

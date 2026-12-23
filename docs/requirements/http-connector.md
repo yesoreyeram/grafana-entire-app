@@ -24,14 +24,15 @@ data frame.
 
 ## Non-functional requirements
 
-| ID          | Requirement                                                                                                                         | Priority | Status           |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------- |
-| HTTP-NFR-01 | Request timeout default 30 s, configurable per connection up to 120 s.                                                              | P0       | Done             |
-| HTTP-NFR-02 | Response size limit 20 MiB (configurable lower); exceeding it fails the query cleanly.                                              | P0       | Done             |
-| HTTP-NFR-03 | Use the SDK `httpclient` with Grafana's proxy, TLS and middleware settings; one client per connection, reused.                      | P0       | Done             |
-| HTTP-NFR-04 | Retries only for idempotent requests on 429/502/503/504, with backoff and `Retry-After`, max 2.                                     | P1       | Todo             |
-| HTTP-NFR-05 | p95 runtime overhead (excluding upstream time) under 10 ms for a 1 MiB response.                                                    | P1       | Todo (benchmark) |
-| HTTP-NFR-06 | Grafana's generic basic auth, custom headers and header forwarding are not applied; credentials come only from the manifest's auth. | P0       | Done             |
+| ID          | Requirement                                                                                                                                                                                     | Priority | Status                                       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------------- |
+| HTTP-NFR-01 | Request timeout default 30 s, configurable per connection up to 120 s.                                                                                                                          | P0       | Done                                         |
+| HTTP-NFR-02 | Response size limit 20 MiB (configurable lower); exceeding it fails the query cleanly.                                                                                                          | P0       | Done                                         |
+| HTTP-NFR-03 | Use the SDK `httpclient` with Grafana's proxy, TLS and middleware settings; one client per connection, reused.                                                                                  | P0       | Done                                         |
+| HTTP-NFR-04 | Retries only for idempotent requests on 429/502/503/504, with backoff and `Retry-After`, max 2.                                                                                                 | P1       | Todo                                         |
+| HTTP-NFR-05 | p95 runtime overhead (excluding upstream time) under 10 ms for a 1 MiB response.                                                                                                                | P1       | Todo (benchmark)                             |
+| HTTP-NFR-06 | Grafana's generic basic auth, custom headers and header forwarding are not applied; credentials come only from the manifest's auth.                                                             | P0       | Done                                         |
+| HTTP-NFR-07 | The cells of an http frame are bounded before its columns are allocated: a small sparse response (many keys in the first row, many empty rows) can't exhaust the plugin's memory; found in #96. | P0       | Done (#101: 10 000 columns, 5 000 000 cells) |
 
 ## Acceptance
 

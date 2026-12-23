@@ -22,6 +22,7 @@ The app must look and behave like the rest of Grafana: `@grafana/ui` components,
 | UI-FR-13 | Test: show the raw upstream response (status, headers, start of the body; secrets redacted) next to the table, so a frame mapping can be debugged against what the API returned; [RFC 0014](../rfcs/0014-inspect-access.md) (proposed) narrows it to users who can edit manifests. | P1       | Done (#53) |
 | UI-FR-14 | sql manifests and connections read as databases: the manifest grid shows the driver instead of the URL mode and auth types, and the connections list shows `host:port/database` and the database user instead of a URL and auth type.                                              | P1       | Done (#45) |
 | UI-FR-15 | Array params keep values that contain commas: dashboard variables are collected with a formatter, not split on commas.                                                                                                                                                             | P1       | Done (#64) |
+| UI-FR-17 | The manifest editor never saves the wrong definition: each manifest has its own editor state, nothing can be edited until the registry has loaded, a failed connections listing doesn't discard it, and edits can't be lost while a write is pending.                              | P0       | Done (#96) |
 
 ## Non-functional requirements
 

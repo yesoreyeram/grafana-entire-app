@@ -1,5 +1,5 @@
 import { BLANK_MANIFEST } from '../shared/manifest';
-import { bodyText, hasUnsavedChanges } from './ManifestPage';
+import { bodyText, hasUnsavedChanges, nameProblem } from './ManifestPage';
 
 const saved = { ...BLANK_MANIFEST, name: 'demo', description: 'Saved' };
 
@@ -24,5 +24,25 @@ describe('hasUnsavedChanges (UI-FR-10)', () => {
     ['new manifest with an edited body', { isNew: true, newName: '', text: '{}', editing: false }, true],
   ])('%s -> %p', (_label, input, want) => {
     expect(hasUnsavedChanges(input)).toBe(want);
+  });
+});
+
+describe('nameProblem (MAN-FR-01, REG-FR-17)', () => {
+  it.each([
+    ['my-api', false, undefined],
+    ['newest', false, undefined],
+    ['a'.repeat(63), false, undefined],
+    ['', false, /give the manifest a name/i],
+    ['Bad_Name', false, /lowercase letters/],
+    ['a'.repeat(64), false, /at most 63 characters/],
+    ['new', false, /reserved/],
+    ['my-api', true, /already exists/],
+  ])('%p, taken: %p', (name, taken, want) => {
+    const problem = nameProblem(name, taken);
+    if (want) {
+      expect(problem).toMatch(want);
+    } else {
+      expect(problem).toBeUndefined();
+    }
   });
 });
