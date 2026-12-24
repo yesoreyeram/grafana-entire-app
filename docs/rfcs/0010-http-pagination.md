@@ -2,14 +2,47 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 46)                                                                                                                                                                                                                                                                    |
+| Status         | Accepted (2026-12-24), merged in #79 as `231144c` (revision 46)                                                                                                                                                                                                                        |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                                                                            |
+| Epic           | #111                                                                                                                                                                                                                                                                                   |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                      |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                             |
 | Area           | manifest, http, security, observability, ui                                                                                                                                                                                                                                            |
-| Requirements   | [http-connector.md](../requirements/http-connector.md) `HTTP-PAG-01`…`HTTP-PAG-03`, `HTTP-PAG-05`…`HTTP-PAG-19`, `HTTP-PAG-21`, all `Proposed (RFC 0010)`; refines MAN-FR-13 and HTTP-FR-08 (offset and page parts)                                                                    |
+| Requirements   | [http-connector.md](../requirements/http-connector.md) `HTTP-PAG-01`…`HTTP-PAG-03`, `HTTP-PAG-05`…`HTTP-PAG-19`, `HTTP-PAG-21`, all `Todo`; refines MAN-FR-13 and HTTP-FR-08 (offset and page parts)                                                                                   |
 | Related        | HTTP-FR-01, HTTP-FR-05, HTTP-FR-13, HTTP-NFR-01, HTTP-NFR-02, SEC-FR-07, SEC-FR-10, AUTH-NFR-02, REL-FR-05, REL-GOV-03…05, OBS-FR-01/02/05; RFC 0003 (#66), RFC 0009 (#78), RFC 0011 (#80)                                                                                             |
 | Cut            | Revision 40 cut the `cursor` and `link` strategies, continuation scopes and keys, connection approvals and continuation masking into a later sub-RFC (`RFC backlog` epic #70); the cut text is kept in [Appendix A](#appendix-a-cut-in-revision-40-cursor-and-link-strategies-history) |
-| Decision owner | Repository owner                                                                                                                                                                                                                                                                       |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                                                                                      |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                          | On                          | Outcome                                                                                                                         |
+| --------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect       | revision 1 and later rounds | 2 high, 3 medium and 3 low findings folded in (rows 1–8); later security rows answered by fixes or the revision-40 cut          |
+| Persona: system-design-architect  | revision 1 and later rounds | Findings folded in (rows 9 and on), testing and UX lenses included                                                              |
+| Persona: rfc-consistency-reviewer | before the PR               | Findings fixed                                                                                                                  |
+| Codex                             | `bce7430` (revision 46)     | Security first: no major issues; every inline finding answered on its thread (last: row 234)                                    |
+| Copilot                           | `bce7430`, 2026-12-24       | Re-review: no security or correctness findings                                                                                  |
+| CI                                | `bce7430`                   | Green                                                                                                                           |
+| Owner                             | 2026-12-23                  | Delegated: RFCs are merged by the RFC run once validated; stricter option on security; no residual risk accepted on credentials |
+
+### Key decisions changed in review
+
+- Revision 40 cut the `cursor` and `link` strategies, continuation scopes and keys, connection approvals and continuation masking (row 201): no value or URL chosen by the upstream is sent back. They wait for a sub-RFC in the `RFC backlog` (#70); Appendix A keeps the history.
+- Every redirect on a paginated request is refused before the target is dialled (D10); `checkPageURL` runs before each page (HTTP-PAG-07).
+- One byte budget (headers included) and one deadline for the whole query (D1, D2); a per-request page budget on RFC 0011's admission gate and connection bucket (D11, HTTP-PAG-19); field and cell caps before allocation (HTTP-PAG-17).
+- Truncation always fails alert queries (D3); a short page never ends the loop, disagreeing totals and missing collections fail (HTTP-PAG-11); strict selector syntax on paginated queries (D13, HTTP-PAG-21); a collection `items` selector without a trailing wildcard contains no wildcard (row 235).
+- Every URL of a paginated query is its origin only, and errors carry no body snippet (HTTP-PAG-18, rows 227–233).
+- Older replicas fail closed; publishing with `pagination` waits for an admin switch (D8, HTTP-PAG-16); an admin can lower `maxPages` per connection (D7).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gate (§13) is open: record the evidence in epic #111 before phase 1. A failing check returns D3 for an RFC amendment.
+- [ ] RFC 0011 (#99) phase 1 is built first; paginated queries use its gate and bucket, not their own.
+- [ ] When RFC 0009 (#109) lands, its send-site check runs on every page; add a regression test then.
+- [ ] Switch-off across replicas follows the runbook until RFC 0007 gives an atomic, sticky switch (§6.1).
+- [ ] Remaining limits, not findings: authors of APIs that redirect their list endpoint must put the final URL in the manifest; cursor and `Link`-header APIs wait for the sub-RFC; HTTP-NFR-05's benchmark is still to be written (§10).
 
 ## 1. Summary
 
