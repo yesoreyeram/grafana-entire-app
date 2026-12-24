@@ -5,7 +5,7 @@ import { getBackendSrv } from '@grafana/runtime';
 import { Manifest } from '../../shared/manifest';
 import { Connection } from '../../shared/registry';
 import { TestTab } from './TestTab';
-import { formatBody, RequestDetails, RequestSummary } from './RequestDetails';
+import { formatBody, RequestDetails, RequestSummary, RESPONSE_HIDDEN_MESSAGE } from './RequestDetails';
 
 jest.mock('@grafana/runtime', () => ({
   ...jest.requireActual('@grafana/runtime'),
@@ -47,6 +47,7 @@ const runTest = async () => {
       draft={manifest}
       hasSavedDraft={false}
       canTestDrafts
+      canInspect={false}
       dirty={false}
     />
   );
@@ -64,19 +65,6 @@ describe('TestTab request view (UI-FR-06)', () => {
     expect(within(details).getByText(`POST ${request.url}`)).toBeInTheDocument();
     expect(within(details).getByText(/Upstream 42 ms · 2.0 KiB · Total/)).toBeInTheDocument();
     expect(screen.getByText('2 rows')).toBeInTheDocument();
-  });
-
-  it('asks the backend for the response details (OBS-FR-05)', async () => {
-    const fetch = jest.fn(() => of({ data: { results: { A: { frames: [frame(200)] } } } }));
-    (getBackendSrv as jest.Mock).mockReturnValue({ fetch });
-
-    await runTest();
-
-    expect(fetch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ queries: [expect.objectContaining({ inspect: true })] }),
-      })
-    );
   });
 
   it('shows the request that failed next to the error', async () => {
@@ -102,6 +90,7 @@ describe('TestTab request view (UI-FR-06)', () => {
         draft={manifest}
         hasSavedDraft={false}
         canTestDrafts
+        canInspect={false}
         dirty={false}
       />
     );
@@ -129,6 +118,7 @@ describe('TestTab cancellation (REL-FR-05)', () => {
         draft={manifest}
         hasSavedDraft={false}
         canTestDrafts
+        canInspect={false}
         dirty={false}
       />
     );
@@ -150,6 +140,7 @@ describe('TestTab cancellation (REL-FR-05)', () => {
         draft={manifest}
         hasSavedDraft={false}
         canTestDrafts
+        canInspect={false}
         dirty={false}
       />
     );
@@ -168,6 +159,7 @@ describe('TestTab cancellation (REL-FR-05)', () => {
         draft={manifest}
         hasSavedDraft={false}
         canTestDrafts
+        canInspect={false}
         dirty={false}
       />
     );
@@ -244,6 +236,7 @@ describe('TestTab draft runs (SEC-FR-09)', () => {
         draft={manifest}
         hasSavedDraft
         canTestDrafts={canTestDrafts}
+        canInspect={false}
         dirty={false}
       />
     );
@@ -274,5 +267,145 @@ describe('TestTab draft runs (SEC-FR-09)', () => {
 
     fireEvent.mouseEnter(screen.getByRole('radio', { name: 'Saved draft' }));
     expect(await screen.findByText(/only users who can edit manifests can test drafts/i)).toBeInTheDocument();
+  });
+});
+
+describe('TestTab response details (SEC-INSP-07)', () => {
+  const INSPECT_URL = '/api/datasources/uid/c1/resources/inspect';
+  const QUERY_URL = '/api/ds/query';
+  const response = { status: 200, durationMs: 42.4, bytes: 2048 };
+  const details = { headers: [{ name: 'Content-Type', value: 'application/json' }], body: '{"unmapped":"x"}' };
+  const queryAnswer = of({ data: { results: { A: { frames: [frame(200, [[1, 2]])] } } } });
+  const inspectAnswer = (extra: object) =>
+    of({
+      data: { frame: frame(200, [[1, 2]]), status: 200, request, response: { ...response, ...details }, ...extra },
+    });
+
+  /** Answers each URL with its own result and returns the calls, in order. */
+  const mockRoutes = (answers: Record<string, Observable<unknown>>) => {
+    const fetch = jest.fn((options: { url: string; data: unknown }) => answers[options.url]);
+    (getBackendSrv as jest.Mock).mockReturnValue({ fetch });
+    return fetch;
+  };
+  const urls = (fetch: jest.Mock) => fetch.mock.calls.map(([options]) => options.url);
+
+  const runAs = async (canInspect: boolean, tested: Manifest = manifest) => {
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={tested}
+        hasSavedDraft={false}
+        canTestDrafts={canInspect}
+        canInspect={canInspect}
+        dirty={false}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+    return screen.findByTestId('test-request');
+  };
+
+  it('runs inspectors through the inspect route and shows what the upstream returned', async () => {
+    const fetch = mockRoutes({ [INSPECT_URL]: inspectAnswer({}) });
+
+    await runAs(true);
+
+    expect(urls(fetch)).toEqual([INSPECT_URL]);
+    expect(fetch.mock.calls[0][0].data).toEqual({
+      query: {
+        refId: 'A',
+        datasource: { uid: 'c1', type: 'yesoreyeram-entire-datasource' },
+        queryId: 'items',
+        params: {},
+        draft: false,
+      },
+      from: 'now-6h',
+      to: 'now',
+    });
+    expect(screen.getByText('2 rows')).toBeInTheDocument();
+    expect(screen.queryByText(RESPONSE_HIDDEN_MESSAGE)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Response details'));
+    expect(screen.getByLabelText(/response body/i)).toHaveTextContent('unmapped');
+  });
+
+  it('shows a failed query of the route next to its details', async () => {
+    mockRoutes({ [INSPECT_URL]: inspectAnswer({ error: 'api.example.com returned 502', status: 502 }) });
+
+    await runAs(true);
+
+    expect(screen.getByText('api.example.com returned 502')).toBeInTheDocument();
+    expect(screen.getByText('Response details')).toBeInTheDocument();
+  });
+
+  it.each([403, 503])('runs the query without details when the route answers %d', async (status) => {
+    const refusal = throwError(() => ({ status, data: { message: 'no details' } }));
+    const fetch = mockRoutes({ [INSPECT_URL]: refusal, [QUERY_URL]: queryAnswer });
+
+    await runAs(true);
+
+    expect(urls(fetch)).toEqual([INSPECT_URL, QUERY_URL]);
+    expect(screen.getByText('2 rows')).toBeInTheDocument();
+    expect(screen.getByText(RESPONSE_HIDDEN_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText('no details')).not.toBeInTheDocument();
+  });
+
+  it('reports any other failure of the route instead of running the query again', async () => {
+    const fetch = mockRoutes({
+      [INSPECT_URL]: throwError(() => ({ status: 500, data: { message: 'plugin unavailable' } })),
+    });
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={manifest}
+        hasSavedDraft={false}
+        canTestDrafts
+        canInspect
+        dirty={false}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+
+    expect(await screen.findByText('plugin unavailable')).toBeInTheDocument();
+    expect(urls(fetch)).toEqual([INSPECT_URL]);
+    expect(screen.getByRole('button', { name: /run/i })).toBeEnabled();
+  });
+
+  it('runs other users through the query API without asking to inspect, and says who sees the details', async () => {
+    const fetch = mockRoutes({ [QUERY_URL]: queryAnswer });
+
+    await runAs(false);
+
+    expect(urls(fetch)).toEqual([QUERY_URL]);
+    expect(JSON.stringify(fetch.mock.calls[0][0].data)).not.toContain('inspect');
+    expect(screen.getByText('HTTP 200')).toBeInTheDocument();
+    expect(screen.getByText(RESPONSE_HIDDEN_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText('Response details')).not.toBeInTheDocument();
+  });
+
+  it('runs sql queries through the query API: they have nothing to inspect', async () => {
+    const sqlFrame = { schema: { fields: [], meta: { executedQueryString: 'SELECT 1' } }, data: { values: [] } };
+    const fetch = mockRoutes({ [QUERY_URL]: of({ data: { results: { A: { frames: [sqlFrame] } } } }) });
+    render(
+      <TestTab
+        name="demo"
+        connections={[connection]}
+        draft={{ name: 'demo', kind: 'sql', driver: 'postgres', queries: [{ id: 'one', sql: 'SELECT 1' }] }}
+        hasSavedDraft={false}
+        canTestDrafts
+        canInspect
+        dirty={false}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /run/i }));
+
+    expect(await screen.findByText('SELECT 1')).toBeInTheDocument();
+    expect(urls(fetch)).toEqual([QUERY_URL]);
+    expect(screen.queryByText(RESPONSE_HIDDEN_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('has nothing to hide when no response arrived', () => {
+    render(<RequestDetails request={request} response={{ durationMs: 1, bytes: 0 }} detailsHidden />);
+    expect(screen.queryByText(RESPONSE_HIDDEN_MESSAGE)).not.toBeInTheDocument();
   });
 });

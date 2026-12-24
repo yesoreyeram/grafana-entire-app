@@ -1,5 +1,6 @@
 import { test, expect } from '@grafana/plugin-e2e';
 import { definitionEditor, replaceDefinition } from './editor';
+import { expectQueryWithholdsDetails, postInspect } from './inspect';
 import { pick } from './pickers';
 
 const APP = '/a/yesoreyeram-entire-app';
@@ -183,15 +184,16 @@ test.describe('Test tab request view (UI-FR-06)', () => {
     await expect(page.getByRole('main')).not.toContainText('passwd');
   });
 
-  test('shows the upstream response headers and body (OBS-FR-05, UI-FR-13)', async ({ page }) => {
+  // Gate C1 of RFC 0014 is closed (SEC-INSP-11), so nobody gets the upstream's headers and body yet.
+  test('says that the response headers and body are hidden (SEC-INSP-07)', async ({ page }) => {
     await page.goto(`${APP}/manifests/jsonplaceholder`);
     await page.getByRole('tab', { name: /Test/ }).click();
     await page.getByRole('button', { name: 'Run', exact: true }).click();
 
     const request = page.getByTestId('test-request');
-    await request.getByText('Response details').click({ timeout: 30_000 });
-    await expect(request.getByRole('table', { name: 'Response headers' })).toContainText(/content-type/i);
-    await expect(request.getByLabel('Response body')).toContainText('"username"');
+    await expect(request.getByText('HTTP 200')).toBeVisible({ timeout: 30_000 });
+    await expect(request.getByText(/^Response headers and body are hidden/)).toBeVisible();
+    await expect(request.getByText('Response details')).toHaveCount(0);
   });
 });
 
@@ -209,6 +211,19 @@ test.describe('Draft runs (SEC-FR-09)', () => {
 
     const manifest = await page.request.get('/api/datasources/uid/jsonplaceholder/resources/manifest?draft=true');
     expect(manifest.status()).toBe(200);
+  });
+});
+
+test.describe('Inspect access (RFC 0014)', () => {
+  test('org admins get no response details from queries (SEC-INSP-02)', async ({ page }) => {
+    await expectQueryWithholdsDetails(page);
+  });
+
+  test('the inspect route is unavailable until gate C1 has evidence (SEC-INSP-11)', async ({ page }) => {
+    const res = await postInspect(page);
+    expect(res.status()).toBe(503);
+    expect((await res.json()).code).toBe('inspect_unavailable');
+    expect(res.headers()['cache-control']).toContain('no-store');
   });
 });
 

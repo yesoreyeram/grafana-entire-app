@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Subscription } from 'rxjs';
-import { getBackendSrv } from '@grafana/runtime';
 import { Alert, Button, Combobox, EmptyState, Field, Input, RadioButtonGroup, Stack } from '@grafana/ui';
 import { Manifest } from '../../shared/manifest';
-import { Connection, DATASOURCE_TYPE } from '../../shared/registry';
+import { Connection } from '../../shared/registry';
 import { usePageStyles } from '../../components/shared';
-import { RequestDetails, RequestSummary, ResponseSummary } from './RequestDetails';
+import { RequestDetails } from './RequestDetails';
+import { runInspected, runQuery, TestResult } from './runTest';
 
 interface Props {
   name: string;
@@ -14,6 +14,8 @@ interface Props {
   hasSavedDraft: boolean;
   /** Whether the user may run unpublished drafts; the backend refuses other users (SEC-FR-09). */
   canTestDrafts: boolean;
+  /** Whether the user may see the upstream's headers and body; the backend refuses other users (SEC-INSP-01). */
+  canInspect: boolean;
   dirty: boolean;
   /** Absent when the user can't edit manifests. */
   onSaveDraft?: () => void;
@@ -21,23 +23,8 @@ interface Props {
   onNewConnection?: () => void;
 }
 
-interface FrameJSON {
-  schema?: {
-    fields: Array<{ name: string }>;
-    meta?: { executedQueryString?: string; custom?: { request?: RequestSummary; response?: ResponseSummary } };
-  };
-  data?: { values: unknown[][] };
-}
-
-interface QueryResult {
-  frames?: FrameJSON[];
-  error?: string;
-}
-
-interface RunResult {
-  frame?: FrameJSON;
-  error?: string;
-  ms?: number;
+interface RunResult extends Partial<TestResult> {
+  ms: number;
 }
 
 /** Runs a query through a real connection, against the published manifest or the saved draft. */
@@ -46,6 +33,7 @@ export function TestTab({
   draft,
   hasSavedDraft,
   canTestDrafts,
+  canInspect,
   dirty,
   onSaveDraft,
   onNewConnection,
@@ -85,7 +73,7 @@ export function TestTab({
 
   const query = draft?.queries.find((q) => q.id === queryId) ?? draft?.queries[0];
 
-  const runQuery = () => {
+  const startRun = () => {
     if (!query || !uid) {
       return;
     }
@@ -99,42 +87,17 @@ export function TestTab({
         return v ? [[p.key, p.type === 'multiselect' ? v.split(',').map((x) => x.trim()) : v]] : [];
       })
     );
-    inFlight.current = getBackendSrv()
-      .fetch<{ results: Record<string, QueryResult> }>({
-        url: '/api/ds/query',
-        method: 'POST',
-        showErrorAlert: false,
-        data: {
-          from: 'now-6h',
-          to: 'now',
-          queries: [
-            {
-              refId: 'A',
-              datasource: { uid, type: DATASOURCE_TYPE },
-              queryId: query.id,
-              params: values,
-              draft: draftRunnable && target === 'draft',
-              // Ask for the response headers and body start, which dashboards don't get (OBS-FR-05).
-              inspect: true,
-            },
-          ],
-        },
-      })
-      .subscribe({
-        next: (res) => {
-          const a = res.data.results.A;
-          setResult({ frame: a.frames?.[0], error: a.error, ms: elapsed() });
-        },
-        error: (e) => {
-          // Grafana answers a failed query with an HTTP error whose body still holds the
-          // result, including the frame that describes the request that was sent.
-          const err = e as { data?: { results?: Record<string, QueryResult>; message?: string } };
-          const a = err.data?.results?.A;
-          setResult({ frame: a?.frames?.[0], error: a?.error ?? err.data?.message ?? String(e), ms: elapsed() });
-          setRunning(false);
-        },
-        complete: () => setRunning(false),
-      });
+    const run = { uid, queryId: query.id, params: values, draft: draftRunnable && target === 'draft' };
+    // SQL queries have no upstream headers or body to inspect.
+    const inspected = canInspect && draft?.kind !== 'sql';
+    inFlight.current = (inspected ? runInspected(run) : runQuery(run)).subscribe({
+      next: (res) => setResult({ ...res, ms: elapsed() }),
+      error: (err: Error) => {
+        setResult({ error: err.message, ms: elapsed() });
+        setRunning(false);
+      },
+      complete: () => setRunning(false),
+    });
   };
 
   const cancelRun = () => {
@@ -144,11 +107,19 @@ export function TestTab({
   };
 
   const meta = result?.frame?.schema?.meta;
-  const sent = meta?.custom?.request;
-  const received = meta?.custom?.response;
+  const sent = result?.request;
   const fields = result?.frame?.schema?.fields ?? [];
   const cols = result?.frame?.data?.values ?? [];
   const rowCount = cols[0]?.length ?? 0;
+
+  const requestDetails = sent && (
+    <RequestDetails
+      request={sent}
+      response={result.response}
+      detailsHidden={result.detailsHidden}
+      totalMs={result.ms}
+    />
+  );
 
   return (
     <Stack direction="column" gap={2}>
@@ -205,7 +176,7 @@ export function TestTab({
               />
             </Field>
           ))}
-          <Button icon={running ? 'spinner' : 'play'} disabled={running || !query} onClick={runQuery}>
+          <Button icon={running ? 'spinner' : 'play'} disabled={running || !query} onClick={startRun}>
             Run
           </Button>
           {running && (
@@ -229,18 +200,10 @@ export function TestTab({
           {result.error}
         </Alert>
       )}
-      {sent && result?.error && (
-        <div className={s.panel}>
-          <RequestDetails request={sent} response={received} totalMs={result.ms} />
-        </div>
-      )}
+      {requestDetails && result?.error && <div className={s.panel}>{requestDetails}</div>}
       {result && !result.error && (
         <div className={s.panel}>
-          {sent ? (
-            <RequestDetails request={sent} response={received} totalMs={result.ms} />
-          ) : (
-            <span className={s.mono}>{meta?.executedQueryString}</span>
-          )}
+          {requestDetails ?? <span className={s.mono}>{meta?.executedQueryString}</span>}
           <div className={s.muted}>
             {rowCount} row{rowCount === 1 ? '' : 's'}
             {!sent && ` · ${result.ms} ms`}

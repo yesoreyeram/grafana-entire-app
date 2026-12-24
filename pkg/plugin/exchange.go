@@ -37,10 +37,10 @@ type headerSummary struct {
 }
 
 // responseSummary is the upstream's answer: status (0 when no response
-// arrived), time spent waiting for and reading it, and the body size. An
-// inspected query (the Test tab) also gets the response headers and the start
-// of the body, redacted (OBS-FR-05, UI-FR-13); dashboards, alerts and the
-// query inspector don't, so their frames stay small.
+// arrived), time spent waiting for and reading it, and the body size. The
+// headers and the start of the body, redacted, are inspect details: only the
+// POST inspect route fills them in (SEC-INSP-02, OBS-FR-05, UI-FR-13), never a
+// frame's metadata.
 type responseSummary struct {
 	Status     int             `json:"status,omitempty"`
 	DurationMs float64         `json:"durationMs"`

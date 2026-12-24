@@ -21,3 +21,11 @@ func CanEditRegistry(user *backend.User) bool {
 func CanUseDrafts(user *backend.User, fromAlert bool) bool {
 	return !fromAlert && CanEditRegistry(user)
 }
+
+// CanInspect reports whether a request may receive inspect details: what the
+// upstream returned, before the frame mapping (SEC-INSP-01). The rule is that
+// of drafts: both are unreviewed views that only registry editors may see, and
+// only interactively. Every preview of an upstream answer uses this check.
+func CanInspect(user *backend.User, fromAlert bool) bool {
+	return CanUseDrafts(user, fromAlert)
+}

@@ -72,6 +72,7 @@ type queryRecord struct {
 	revision   int
 	kind       string
 	draft      bool
+	inspect    inspectOutcome   // empty when the query didn't ask to inspect
 	upstream   *responseSummary // the HTTP exchange, when a request was sent
 }
 
@@ -112,6 +113,9 @@ func (rec *queryRecord) fields(uid string, res backend.DataResponse, elapsed tim
 	}
 	if res.ErrorSource != "" {
 		fields = append(fields, "errorSource", string(res.ErrorSource))
+	}
+	if rec.inspect != "" {
+		fields = append(fields, "inspect", string(rec.inspect))
 	}
 	if rec.upstream != nil {
 		fields = append(fields,

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { css } from '@emotion/css';
 import { GrafanaTheme2 } from '@grafana/data';
-import { Badge, Collapse, Stack, useStyles2 } from '@grafana/ui';
+import { Badge, Collapse, Stack, Text, useStyles2 } from '@grafana/ui';
 import { usePageStyles } from '../../components/shared';
 
 /** The request a query sent, as the backend reports it in `meta.custom.request`: already redacted. */
@@ -20,7 +20,7 @@ export interface HeaderSummary {
 
 /**
  * The upstream's answer, from `meta.custom.response`. `status` is absent when no response arrived;
- * `headers` and `body` (its start, redacted) only come back for inspected queries (OBS-FR-05).
+ * `headers` and `body` (its start, redacted) only come back from the inspect route (OBS-FR-05).
  */
 export interface ResponseSummary {
   status?: number;
@@ -30,9 +30,15 @@ export interface ResponseSummary {
   body?: string;
 }
 
+/** Shown in place of the response details to users who don't get them. */
+export const RESPONSE_HIDDEN_MESSAGE =
+  'Response headers and body are hidden. Only users who can edit manifests see what the upstream returned.';
+
 interface Props {
   request: RequestSummary;
   response?: ResponseSummary;
+  /** The run came back without the upstream's headers and body, so say who can see them (SEC-INSP-07). */
+  detailsHidden?: boolean;
   /** Round trip seen by the browser, including Grafana and the plugin. */
   totalMs?: number;
 }
@@ -111,7 +117,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
  * The redacted request a Test tab run sent, how long the upstream took (UI-FR-06) and, when the backend
  * returned them, the response headers and the start of the body (OBS-FR-05, UI-FR-13).
  */
-export function RequestDetails({ request, response, totalMs }: Props) {
+export function RequestDetails({ request, response, detailsHidden, totalMs }: Props) {
   const s = usePageStyles();
   const styles = useStyles2(getStyles);
   const [requestOpen, setRequestOpen] = useState(false);
@@ -147,6 +153,11 @@ export function RequestDetails({ request, response, totalMs }: Props) {
             {responseHeaders.length > 0 && <HeadersTable label="Response headers" headers={responseHeaders} />}
             {response?.body && <Body label="Response body" text={formatBody(response.body)} />}
           </Collapse>
+        )}
+        {detailsHidden && Boolean(response?.status) && (
+          <Text element="p" variant="bodySmall" color="secondary">
+            {RESPONSE_HIDDEN_MESSAGE}
+          </Text>
         )}
       </div>
     </div>

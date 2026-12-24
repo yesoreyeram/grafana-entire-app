@@ -306,55 +306,6 @@ func TestResponseSummaryInspect(t *testing.T) {
 	}
 }
 
-func TestQueryInspectReportsTheRedactedResponse(t *testing.T) {
-	tests := []struct {
-		name        string
-		query       string
-		status      int
-		body        string
-		wantDetails bool
-	}{
-		{"dashboard query", `{"queryId":"raw"}`, http.StatusOK, `[{"key":"pw-s3cret"}]`, false},
-		{"inspected success", `{"queryId":"raw","inspect":true}`, http.StatusOK, `[{"key":"pw-s3cret"}]`, true},
-		{"inspected upstream error", `{"queryId":"raw","inspect":true}`, http.StatusBadGateway, `{"error":"pw-s3cret rejected"}`, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Set-Cookie", "sid=cookie-value")
-				w.Header().Set("X-Trace", "pw-s3cret")
-				w.WriteHeader(tt.status)
-				_, _ = w.Write([]byte(tt.body))
-			}))
-			defer srv.Close()
-			ds := newDS(t, srv.URL, map[string]any{"authType": "basic", "username": "bob"}, map[string]string{"password": "pw-s3cret"})
-
-			res := run(t, ds, tt.query)
-			if len(res.Frames) != 1 {
-				t.Fatalf("got %d frames, want 1", len(res.Frames))
-			}
-			_, resp := customMeta(t, res.Frames[0])
-			if got := resp.Body != "" && len(resp.Headers) > 0; got != tt.wantDetails {
-				t.Fatalf("response details = %+v, want details %v", resp, tt.wantDetails)
-			}
-			// The rows are the upstream's data, shown as returned; the
-			// summaries must not echo a secret.
-			raw, err := json.Marshal(res.Frames[0].Meta)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, leak := range []string{"s3cret", "cookie-value"} {
-				if strings.Contains(string(raw), leak) {
-					t.Fatalf("frame meta leaks %q: %s", leak, raw)
-				}
-			}
-			if tt.wantDetails && !strings.Contains(string(raw), `"X-Trace","value":"***"`) {
-				t.Fatalf("frame meta lacks the redacted response header: %s", raw)
-			}
-		})
-	}
-}
-
 // FuzzPreview checks that a preview is valid UTF-8, never longer than the
 // limit plus the ellipsis and never contains a secret, wherever it sits.
 func FuzzPreview(f *testing.F) {
