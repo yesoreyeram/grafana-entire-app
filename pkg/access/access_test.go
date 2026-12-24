@@ -28,7 +28,8 @@ func TestCanEditRegistry(t *testing.T) {
 	}
 }
 
-func TestCanUseDrafts(t *testing.T) {
+// Drafts (SEC-FR-09) and inspect details (SEC-INSP-01) have the same rule.
+func TestCanUseDraftsAndInspect(t *testing.T) {
 	admin := &backend.User{Login: "a", Role: "Admin"}
 	tests := []struct {
 		name      string
@@ -47,6 +48,9 @@ func TestCanUseDrafts(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := CanUseDrafts(tt.user, tt.fromAlert); got != tt.want {
 				t.Errorf("CanUseDrafts(%+v, %v) = %v, want %v", tt.user, tt.fromAlert, got, tt.want)
+			}
+			if got := CanInspect(tt.user, tt.fromAlert); got != tt.want {
+				t.Errorf("CanInspect(%+v, %v) = %v, want %v", tt.user, tt.fromAlert, got, tt.want)
 			}
 		})
 	}

@@ -133,7 +133,7 @@ function ManifestEditor({ routeName, initialMessage, onCreated }: ManifestEditor
   const isNew = routeName === NEW_ROUTE;
   const { registry, registryError, connections, connectionsError, loading, reload, setRegistry } = useRegistry();
   const entry = isNew ? undefined : registry?.manifests[routeName];
-  const { canEditManifests, canCreateConnections } = usePermissions();
+  const { canEditManifests, canInspect, canCreateConnections } = usePermissions();
 
   const [text, setText] = useState<string>();
   // True while the code editor holds typed text it has not yet reported (it reports on blur).
@@ -397,6 +397,7 @@ function ManifestEditor({ routeName, initialMessage, onCreated }: ManifestEditor
               draft={draft}
               hasSavedDraft={!!entry.draft}
               canTestDrafts={canEditManifests}
+              canInspect={canInspect}
               dirty={dirty}
               onSaveDraft={canEditManifests ? onSaveDraft : undefined}
               onNewConnection={newConnection}

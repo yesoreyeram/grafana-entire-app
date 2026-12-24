@@ -103,6 +103,7 @@ describe('TestTab without connections (UI-FR-11)', () => {
     draft: manifest,
     hasSavedDraft: false,
     canTestDrafts: false,
+    canInspect: false,
     dirty: false,
   };
 

@@ -15,14 +15,18 @@ export const ACTIONS = {
 export interface Permissions {
   /** Save drafts, publish, restore, delete and add sample manifests. */
   canEditManifests: boolean;
+  /** See what an upstream returned, in the Test tab: the rule of manifest edits (SEC-INSP-01). */
+  canInspect: boolean;
   /** Create connections from a published manifest. */
   canCreateConnections: boolean;
 }
 
 /** Evaluates the app's permissions with the given action check (injected for tests). */
 export function permissionsFrom(check: (action: string) => boolean): Permissions {
+  const canEditManifests = check(ACTIONS.editRegistry);
   return {
-    canEditManifests: check(ACTIONS.editRegistry),
+    canEditManifests,
+    canInspect: canEditManifests,
     canCreateConnections: check(ACTIONS.createConnection),
   };
 }

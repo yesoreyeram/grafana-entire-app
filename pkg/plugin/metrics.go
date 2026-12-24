@@ -26,11 +26,12 @@ type queryObserver interface {
 	observeQuery(rec *queryRecord, res backend.DataResponse, elapsed time.Duration)
 }
 
-// connectionObserver is what a connection records: its queries and its host
-// policy refusals.
+// connectionObserver is what a connection records: its queries, its host
+// policy refusals and the requests to inspect a response.
 type connectionObserver interface {
 	queryObserver
 	refusalObserver
+	inspectObserver
 }
 
 // cacheObserver records how the registry answered a resolve.
@@ -52,6 +53,7 @@ type runtimeMetrics struct {
 	cacheMisses   prometheus.Counter
 	cacheErrors   prometheus.Counter
 	refusals      *prometheus.CounterVec
+	inspects      *prometheus.CounterVec
 }
 
 // newRuntimeMetrics creates the collectors and registers them on reg.
@@ -94,8 +96,13 @@ func newRuntimeMetrics(reg prometheus.Registerer) *runtimeMetrics {
 			Name:      "host_policy_refusals_total",
 			Help:      "Requests and database dials the host policy refused, by rule and connector (http or sql).",
 		}, []string{"rule", "connector"}),
+		inspects: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metricsNamespace,
+			Name:      "inspect_total",
+			Help:      "HTTP queries that asked for upstream response details, by outcome (shown, refused or unavailable from the inspect route; withheld or alert from queries).",
+		}, []string{"outcome"}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.responseBytes, m.cacheHits, m.cacheMisses, m.cacheErrors, m.refusals)
+	reg.MustRegister(m.requests, m.duration, m.responseBytes, m.cacheHits, m.cacheMisses, m.cacheErrors, m.refusals, m.inspects)
 	return m
 }
 
@@ -120,6 +127,12 @@ func (m *runtimeMetrics) observeQuery(rec *queryRecord, res backend.DataResponse
 // line names the host.
 func (m *runtimeMetrics) hostRefused(rule netguard.Rule, connector string) {
 	m.refusals.WithLabelValues(string(rule), connector).Inc()
+}
+
+// observeInspect counts a request to inspect a response (SEC-INSP-08). Draft
+// runs count too: the outcome is the only label, so they add no series.
+func (m *runtimeMetrics) observeInspect(outcome inspectOutcome) {
+	m.inspects.WithLabelValues(string(outcome)).Inc()
 }
 
 func (m *runtimeMetrics) cacheHit()   { m.cacheHits.Inc() }
@@ -169,6 +182,7 @@ type nopMetrics struct{}
 
 func (nopMetrics) observeQuery(*queryRecord, backend.DataResponse, time.Duration) {}
 func (nopMetrics) hostRefused(netguard.Rule, string)                              {}
+func (nopMetrics) observeInspect(inspectOutcome)                                  {}
 func (nopMetrics) cacheHit()                                                      {}
 func (nopMetrics) cacheMiss()                                                     {}
 func (nopMetrics) cacheError()                                                    {}

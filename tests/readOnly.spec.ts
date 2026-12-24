@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { expectQueryWithholdsDetails, postInspect } from './inspect';
 
 const APP = '/a/yesoreyeram-entire-app';
 const viewer = { user: 'entire-e2e-viewer', password: 'entire-e2e-viewer-pw', role: 'Viewer' as const };
@@ -67,6 +68,14 @@ test.describe('Read-only users (UI-FR-11)', () => {
     const resources = '/api/datasources/uid/jsonplaceholder/resources/manifest';
     expect((await page.request.get(`${resources}?draft=true`)).status()).toBe(403);
     expect((await page.request.get(resources)).status()).toBe(200);
+  });
+
+  test('queries never show them what the upstream returned (SEC-INSP-01, SEC-INSP-02)', async ({ page }) => {
+    await expectQueryWithholdsDetails(page);
+
+    const res = await postInspect(page);
+    expect(res.status()).toBe(403);
+    expect((await res.json()).code).toBe('inspect_refused');
   });
 
   test('connections page has no New connection action', async ({ page }) => {

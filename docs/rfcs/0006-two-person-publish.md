@@ -37,7 +37,7 @@
 ### Revisit during implementation
 
 - [ ] Phase 0 gate: `sub` carries the immutable user and service-account UID and survives a login rename (§12). A failing gate returns the RFC for revision.
-- [ ] RFC 0005 (#71) is still in review: its envelope, `provenanceMax`, `413 provenance_budget` and History prune route are this RFC's bounds. If RFC 0005 changes them before acceptance, amend this RFC.
+- [x] RFC 0005 (#71) was accepted on 2026-12-24 (epic #110) at revision 19 with its envelope, `provenanceMax`, `413 provenance_budget` and History prune route unchanged; they are this RFC's bounds.
 - [ ] §6.8 says RFC 0004 "is on hold": it was accepted on 2026-12-23 (#105). The §6.4 person-reference route joins RFC 0004's pinned route table under RFC 0005's draft-reader rule when built.
 - [ ] Remaining limit (not a finding): settings administrators can rewrite attribution; it is labelled "Recorded by the app" and the audit log is the long-term record.
 - [ ] Enforcement (the two-person rule) is a follow-up RFC after RFC 0007 (#73), starting from Appendix A and its open threads.
