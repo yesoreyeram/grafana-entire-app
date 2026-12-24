@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 27, after Copilot and Codex review)                                                                                                                                                                                         |
+| Status         | Draft (revision 28, after Copilot and Codex review)                                                                                                                                                                                         |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                                  |
 | Area           | registry, scalability, reliability, security                                                                                                                                                                                                |
@@ -541,9 +541,12 @@ holds no entry and no tombstone, and RFC 0005's envelope in `DecryptedSecureJSON
 holds no record (no draft, no `connections` placeholder, no `conflicts`, no RFC 0006 provenance), and a
 complete list (P13) of `RegistryEntry` and `ManifestRevision` in the namespace returns **no object**
 (Copilot re-review of 9c07d5d #1, row 120). A failed or partial list refuses with `503`
-`registry_unavailable`; any registry object found while `RegistryState` is absent is the table's
-fail-closed case, refused with `503` `registry_unavailable`, error log, audit and alert, and is never
-adopted by a new activation. A registry that isn't empty is refused with `409` `registry_not_empty` ("Moving an existing registry
+`registry_unavailable` and `reason: list_failed` (the Grafana API is unavailable: retry later; nothing
+to restore); any registry object found while `RegistryState` is absent is the table's fail-closed
+case, refused with `503` `registry_unavailable` and `reason: objects_without_state`, error log, audit
+and alert, and is never adopted by a new activation (recovery: RST-FR-08; Copilot re-review of
+a6f3955, rows 122–123). The `reason` field is set only by the maintenance endpoints and names no
+object. A registry that isn't empty is refused with `409` `registry_not_empty` ("Moving an existing registry
 isn't available yet. This org keeps its current storage."), with the count, not the names. There is no
 automatic activation (decision 7), so no settings writer can race one.
 
@@ -578,7 +581,10 @@ automatic activation (decision 7), so no settings writer can race one.
    4. a **secure-only** save (P17) that writes `registryStoreActivation` for this run;
    5. re-read the settings and verify **both** discriminators name this run (the marker's `run`, the
       record against its key-check value) and that the registry is still empty, settings and a complete
-      list of both kinds (P13; a failed list stops here, fail closed);
+      list of both kinds (P13). Fail closed: content in the settings stops with `registry_not_empty`; a
+      failed or partial list stops with `registry_unavailable` (`list_failed`); **any object found**
+      stops with `registry_unavailable` (`objects_without_state`), error log, audit and alert, and is
+      not adopted. In each case the state stays `activating` and `active` is not written (row 123);
    6. `RegistryState` from `activating` to `active`, conditionally.
 
 **Crashes and retries.** Each step writes either `RegistryState` conditionally or a settings value
@@ -589,9 +595,11 @@ each discriminator **independently** by an uncached re-read and writes only the 
 the marker is absent, 3.4 if the record is absent or doesn't verify; Codex 5045163387, row 117), then
 3.5 and 3.6. `active` is never written while either discriminator is missing. If 3.5 finds the
 registry no longer empty (possible only if step 2's precondition was broken), it stops with
-`registry_not_empty`, leaves the state at `activating` (writes stay refused, queries keep working) and
-alerts; **Activate** is retried once the extra content is removed by restoring the plugin settings
-backup taken before maintenance (RST-FR-08). Nothing is ever copied, so no content can be lost or
+`registry_not_empty` (settings content) or `registry_unavailable` with `objects_without_state` (an
+object of either kind), leaves the state at `activating` (writes stay refused, queries keep working) and
+alerts; **Activate** is retried once the extra content is removed: settings content by restoring the
+plugin settings backup taken before maintenance, objects by the operator procedure in RST-FR-08. If
+3.5's list fails (`list_failed`), **Activate** is simply retried once the Grafana API is available. Nothing is ever copied, so no content can be lost or
 laundered by the activation.
 
 **Cancel maintenance** is allowed only in `maintenance`, before 3.2: it deletes `RegistryState`
@@ -610,7 +618,9 @@ listing the changes, each with **Review as draft**. A loaded draft has **unknown
 Tests (RST-FR-05, RST-FR-06): Start maintenance and Activate on a registry with one entry, one draft,
 one placeholder or one conflict get `registry_not_empty`; with `RegistryState` deleted while a
 `RegistryEntry` or `ManifestRevision` remains, or with the list failing, Start maintenance and Activate
-are refused with `registry_unavailable` and nothing is created (row 120); a crash after stage 1 or 2 of
+are refused with `registry_unavailable` (`objects_without_state` or `list_failed`) and nothing is
+created (row 120); a `RegistryEntry` created between Activate's entry check and the final verify stops
+at `activating` with `objects_without_state`, adopts nothing and never writes `active` (row 123); a crash after stage 1 or 2 of
 the key ring is resumed by a retried Start maintenance on the same run, two concurrent retries give one
 `conflict`, and Activate with `keyring: pending` gets `keyring_pending` (row 121); two concurrent Activates give one
 `maintenance_busy`; Activate on a server that hasn't restarted since `startedAt` is refused; a crash
@@ -693,8 +703,12 @@ none is needed):
      `aria-live="polite"` region; when it finishes: "Registry storage activated. Start the other Grafana
      servers again."
 - **Activation failure:** an error `Alert` naming the step (`registry_not_empty` says content appeared
-  during maintenance and to restore the settings backup; `registry_unavailable` says registry objects
-  exist without a storage record and to restore the backup), with **Activate** to retry. While the key
+  during maintenance and to restore the settings backup; `registry_unavailable` with `list_failed` says
+  "Grafana couldn't list registry objects. Check that the Grafana server is healthy, then retry." and
+  points to no restore; `registry_unavailable` with `objects_without_state` says "Registry objects exist
+  without a storage record. Activation is stopped; follow the recovery steps in the upgrade notes." and
+  links them (RST-FR-08), with no restore of plugin settings suggested, since a restore removes no
+  object; rows 122–123), with **Activate** to retry. While the key
   ring is still pending (`keyring_pending`, row 121), **Activate** stays disabled and the page offers
   **Resume maintenance** ("Finish preparing encryption keys for this org."), which retries Start
   maintenance on the same run.
@@ -992,6 +1006,8 @@ two-backend test green in CI on the minimum and latest Grafana; fault-injection 
 | 119 | Claude (limits decision)                                                                                               | Convergence on §6.8's move of an existing registry: 1 → 2 → 3 → 5 findings over four rounds (rows 107–117), each round in its copy, Cancel, Retry, lock or drain                                                                                                                                                                                                                                                                                                                                               | Cut (decision 12): this RFC activates empty registries only; moving an existing registry is an `RFC backlog` (#70) sub-RFC item, its revision-25 text in Appendix B. Existing orgs keep the settings store with RFC 0004's full-set rule (stricter: no CAS claimed where none is built)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 120 | Copilot (re-review of 9c07d5d #1, medium, security)                                                                    | Activation's entry condition and final re-check covered the settings and RFC 0005's envelope but not the resource kinds, so with `RegistryState` lost and objects left, a fresh maintenance run could activate and adopt the orphaned objects instead of failing closed                                                                                                                                                                                                                                        | Fixed (revision 27, §6.8, RST-FR-05): the entry condition, step 3.1 and step 3.5 each require a complete list (P13) of `RegistryEntry` and `ManifestRevision` to return no object; a failed list or any object found refuses with `503` `registry_unavailable`, error log, audit and alert, and nothing is adopted. Tests added                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 121 | Copilot (re-review of 9c07d5d #2, low, correctness)                                                                    | RST-FR-07 recovers a pending key ring by a retried Start maintenance, but §6.8 step 1 creates `RegistryState` with create-must-not-exist, so the retry would conflict with the existing state                                                                                                                                                                                                                                                                                                                  | Fixed (revision 27, §6.8 step 1, RST-FR-05): Start maintenance on an existing `maintenance` state with `keyring: pending` resumes §6.5a's stages for the recorded run with conditional writes; every other existing state refuses with `conflict`; Activate requires `keyring: ready` (`409` `keyring_pending`). Convergence: 5 findings on revision 25, 2 on revision 26, both in activation's entry checks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 122 | Copilot (re-review of a6f3955 #1, low, correctness)                                                                    | `registry_unavailable` covered both a failed list and objects without a storage record, but the UI told the admin to restore the plugin settings backup for both, which doesn't fix a list failure and doesn't remove objects                                                                                                                                                                                                                                                                                  | Fixed (revision 28, §6.8, §8, RST-FR-05, RST-FR-08): the maintenance endpoints add `reason: list_failed` or `reason: objects_without_state` (no object names); the UI says to retry for the first and links the operator recovery steps for the second, and suggests a settings restore for neither                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 123 | Copilot (re-review of a6f3955 #2, low, correctness)                                                                    | Step 3.5 specified the outcome of a failed final list but not of a list that finds an object                                                                                                                                                                                                                                                                                                                                                                                                                   | Fixed (revision 28, §6.8 step 3.5, RST-FR-05): any object found at the final verify stops with `registry_unavailable` (`objects_without_state`), error log, audit and alert, adopts nothing, and leaves the state `activating`; test added for an object created between Activate's entry check and the final verify. Convergence: 2 → 2 (rows 120–121, 122–123), both low and confined to the activation error paths                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ## Appendix. Cut in revision 18 (history)
 
