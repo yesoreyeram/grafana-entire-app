@@ -2,15 +2,52 @@
 
 | Field          | Value                                                                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 29, after Copilot and Codex review)                                                                                                                                                                                         |
+| Status         | Accepted (2026-12-24), merged in #73 as `c282fa9` (revision 29)                                                                                                                                                                             |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                                 |
+| Epic           | #112                                                                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                                  |
 | Area           | registry, scalability, reliability, security                                                                                                                                                                                                |
-| Requirements   | [registry-store.md](../requirements/registry-store.md) (`RST-*`, all `Proposed (RFC 0007)`)                                                                                                                                                 |
+| Requirements   | [registry-store.md](../requirements/registry-store.md) (`RST-*`, all `Todo`)                                                                                                                                                                |
 | Related        | REG-FR-07, REG-FR-08, REG-FR-10, REG-FR-11, REG-NFR-01…REG-NFR-05, SEC-FR-09, AUD-FR-04; RFC 0004 (#69) §6.7, T13, phase 4; RFC 0005 (#71) §6.2, phase 2; RFC 0006 (#72) §6.4, §6.8, Appendix A                                             |
 | Backlog item   | `RFC backlog` epic (#70): "App Platform registry store (`DatasourceDefinition` kind, REG-FR-10)"                                                                                                                                            |
 | Cut            | Revision 26 cut moving an existing registry (copy, Cancel and Retry of a populated registry) into a later sub-RFC (`RFC backlog` #70); the text is kept in [Appendix B](#appendix-b-cut-in-revision-26-moving-an-existing-registry-history) |
-| Decision owner | Repository owner                                                                                                                                                                                                                            |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                                           |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                          | On                          | Outcome                                                                                                                         |
+| --------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect       | revision 1 and later rounds | Findings folded in (9 rows); security rows answered by fixes or by the revision-18 and revision-26 cuts                         |
+| Persona: system-design-architect  | revision 1 and later rounds | Findings folded in (10 rows); testing lens included                                                                             |
+| Persona: ux-ui / docs             | revision 1 and later rounds | Findings folded in (3 rows)                                                                                                     |
+| Persona: rfc-consistency-reviewer | before the PR               | Fresh-eyes consistency check; findings fixed                                                                                    |
+| Cross-checks                      | RFC 0004, 0005, 0006        | Contracts aligned with the accepted RFCs (their own rows)                                                                       |
+| Codex                             | `6b5df6d` (revision 29)     | Security first: no major issues; every inline finding answered on its thread                                                    |
+| Copilot                           | `6b5df6d`, 2026-12-24       | Re-review: no actionable findings; every inline thread answered and resolved                                                    |
+| CI                                | `6b5df6d`                   | Green, e2e included                                                                                                             |
+| Owner                             | 2026-12-23                  | Delegated: RFCs are merged by the RFC run once validated; stricter option on security; no residual risk accepted on credentials |
+
+### Key decisions changed in review
+
+- One `RegistryEntry` object per entry, so every write is one write conditional on its `resourceVersion` (decision 10, row 92); the multi-object protocol is cut (Appendix).
+- Only the app's service account reads or writes the kinds, or admission by immutable UID that fails closed; otherwise the phase 0 gate fails (decision 2, RST-SEC-01, RST-SEC-02).
+- Drafts, never-published names and RFC 0006 identities are encrypted under a backend-held key ring; object names are HMACs of the name (decision 1, RST-FR-04, RST-FR-07).
+- Activation is a single-writer maintenance procedure with every other server stopped, never automatic (decisions 7 and 9), and only for **empty** registries (decision 12, revision 26): moving an existing registry is cut into the `RFC backlog` (#70); Appendix B keeps the history.
+- Fail closed whenever a marker, an activation record or any registry object exists without a readable `RegistryState` (decision 8, RST-FR-11); objects found at activation are never adopted and never deleted, and no deletion-based recovery is offered (rows 120–124).
+- Late settings writes after activation are never applied, only loadable as drafts of unknown provenance (decision 3, RST-FR-06).
+- A capacity guard counted from live objects instead of an exact counter (decision 11).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gate (P1–P17, §6.1) is open: record the evidence in the epic before phase 2. A failing P1–P6, P11–P13 or P17 check returns the RFC for revision or dismissal; P4/P5 failing with no immutable-UID admission fails the gate.
+- [ ] Phase 2 needs RFC 0004's SEC-RBAC-06 (#105) and an **accepted RFC for the datasource's published-read route** (row 101), which isn't accepted yet: it is in the `RFC backlog` (#70) and must be accepted before phase 2.
+- [ ] Phase 3 needs RFC 0005 phase 1 (private drafts, #110) in the same build.
+- [ ] `grafanaDependency` is raised only if phase 0 shows P1 needs a newer release (decision 5); revise this RFC with the version.
+- [ ] Deferred to the `RFC backlog` (#70): moving an existing registry (sub-RFC), non-destructive recovery of a lost `RegistryState` (row 124), concurrent activation (decision 9), in-app recovery of unreadable drafts (§6.5a), multi-org (decision 4).
+- [ ] Remaining limits, not findings: "every other Grafana server is stopped" is the operator's confirmation, since a plugin can't enumerate servers (decision 9); an org whose `RegistryState` is lost stays fail closed until the backlog recovery exists; existing registries keep the settings store and its per-process serialization.
 
 ## 1. Summary
 
