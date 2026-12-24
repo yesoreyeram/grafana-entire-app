@@ -12,6 +12,7 @@ auditing like any built-in datasource.
 | ---------------------------- | ------------------------------------------ | -------------------- |
 | Manifest format              | [manifest.md](manifest.md)                 | `area/manifest`      |
 | Registry and storage         | [registry.md](registry.md)                 | `area/registry`      |
+| Registry store (RFC 0007)    | [registry-store.md](registry-store.md)     | `area/registry`      |
 | HTTP connector runtime       | [http-connector.md](http-connector.md)     | `area/http`          |
 | Authentication and secrets   | [auth-and-secrets.md](auth-and-secrets.md) | `area/auth`          |
 | SQL connector                | [sql-connector.md](sql-connector.md)       | `area/sql`           |
