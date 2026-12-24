@@ -8,7 +8,7 @@
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-22                                                                                                                                                                                                                  |
 | Area           | security, observability, http, ui                                                                                                                                                                                           |
-| Requirements   | [security.md](../requirements/security.md) `SEC-INSP-01`…`SEC-INSP-11`, all `Todo` (SEC-INSP-12 cut in revision 30); narrows OBS-FR-05 and UI-FR-13                                                                         |
+| Requirements   | [security.md](../requirements/security.md) `SEC-INSP-01`…`SEC-INSP-11`, status there (SEC-INSP-12 cut in revision 30); narrows OBS-FR-05 and UI-FR-13                                                                       |
 | Related        | OBS-FR-01, OBS-FR-02, OBS-FR-05, UI-FR-06, UI-FR-13, HTTP-FR-05, HTTP-FR-13, SEC-FR-09, SEC-FR-11, SEC-NFR-05, AUTH-NFR-01, AUTH-NFR-06; RFC 0001 (#61) T11, RFC 0004 (#69), RFC 0008 (#74), RFC 0010 (#79), RFC 0013 (#84) |
 | Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                           |
 

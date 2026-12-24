@@ -30,8 +30,10 @@ per API.
 published manifest. There is no version pinning. Editing saves a **draft**, which you can run in
 the **Test** tab without affecting connections; each run shows the table, the request that was sent
 (credentials and secret values as `***`), the upstream status and the time spent upstream and in
-total, also when the request fails. **Response details** show what the upstream returned before the
-frame mapping: its headers (cookies and credentials as `***`) and the start of the body. **Publish** compares the draft with the published
+total, also when the request fails. What the upstream returned before the frame mapping (its headers
+and the start of the body) is only for users who can edit manifests, and is **not shown to anyone
+yet**: see [Inspect access](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md).
+**Publish** compares the draft with the published
 manifest and asks for confirmation when a change would break existing panels or alerts (a removed
 query, column or connection field). Older revisions are kept in **History** and can be restored;
 each revision lists who published it, when, and what it changed, breaking changes first. The
@@ -39,7 +41,7 @@ server records that summary when it publishes, so it is the same whichever clien
 Leaving the editor with unsaved changes asks whether to save a draft, discard the changes or keep
 editing.
 
-A draft hasn't been through that review, so only users who can change manifests (org admins) can
+A draft hasn't been through that review, so only users who can edit manifests (org admins) can
 run it or read it through a connection. The backend refuses a draft query or `manifest?draft=true`
 from anyone else, and from alert and recording rules, with `403`; everyone else's Test tab runs the
 published manifest.
@@ -63,7 +65,8 @@ Every query result carries the manifest name and the published revision it ran
 (`meta.custom.manifest` and `meta.custom.revision`; drafts have no revision), and the backend logs
 one structured line per query through Grafana's plugin logger: `datasourceUid`, `refId`,
 `manifest`, `revision`, `queryId`, `kind`, `draft`, `status`, `durationMs`, the upstream status,
-size and time, and on failure `errorSource`. Successful queries log at `debug`, failures caused by
+size and time, `inspect` (the outcome, when the query asked for response details), and on failure
+`errorSource`. Successful queries log at `debug`, failures caused by
 the upstream, the query or the settings at `warn`, and runtime failures at `error`; connection
 creation and shutdown log at `info`. Lines never include parameter values, URLs, bodies,
 credentials or upstream error text. Set `[log] filters = plugin.yesoreyeram-entire-datasource:debug`
@@ -81,12 +84,14 @@ The backend exports Prometheus metrics through Grafana at
 | `entire_registry_cache_misses_total`           | counter   |                                                     |
 | `entire_registry_cache_errors_total`           | counter   |                                                     |
 | `entire_host_policy_refusals_total`            | counter   | `rule`, `connector`                                 |
+| `entire_inspect_total`                         | counter   | `outcome`                                           |
 
 Labels are bounded by the registry: a query id is used only when the manifest declares it (else
 `unknown`), `status_class` is `2xx` to `5xx`, `error_source` is `none`, `downstream` or `plugin`,
 `rule` and `connector` are the fixed sets of the [host policy](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/host-policy.md#monitoring-refusals-sec-fr-08),
+`outcome` is one of five [inspect outcomes](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md#monitoring),
 and URLs, parameter values and connection ids are never labels. Draft runs from the Test tab are
-not counted.
+counted only in `entire_inspect_total`.
 
 Every failed query, Save & test and resource call names its error source, as Grafana's plugin SLOs
 expect: `plugin` when Entire itself failed (the registry can't be read, the connection was closed
@@ -403,7 +408,8 @@ or port drops the auth headers and every header carrying a secret; a redirect wh
 secret (for example an echoed API key) is refused. A secret connection field is read only from
 `secureJsonData`; if a readable copy sits in `jsonData.config` (the field became `secret` later, or
 the value was written through the API), the connection editor removes it on the next save and asks
-for the value again.
+for the value again. A query's result never carries the upstream's raw headers or body, whoever runs it
+([Inspect access](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md)).
 
 ## Layout
 
@@ -414,7 +420,7 @@ for the value again.
 | `src/shared/manifest.ts`   | Manifest types and helpers, shared by the app and the datasource                                                        |
 | `src/datasource/`          | Nested datasource: connection config (manifest picker, URL mode, generated fields and auth) and generated query builder |
 | `src/samples/`             | `httpbin`, `jsonplaceholder` and `grafana-stack` manifests; a sql sample per driver                                     |
-| `docs/`                    | Requirements, security notes (host policy) and screenshots                                                              |
+| `docs/`                    | Requirements, security notes (host policy, inspect access) and screenshots                                              |
 | `pkg/`                     | Go backend: `plugin` (datasource runtime), `app` + `registry` (registry writes), `router`, `manifest`, `netguard`       |
 | `tests/mockapi/`           | Local mock API for e2e tests and development (`pkg/mockapi`)                                                            |
 | `scripts/provisioning.mjs` | Generates dev provisioning from the samples                                                                             |

@@ -5,6 +5,7 @@
 | Status         | Accepted (2026-12-23), merged in #74 as `5516b96` (revision 32)                                                                                                                                                             |
 | Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                 |
 | Epic           | #103                                                                                                                                                                                                                        |
+| Amended by     | [RFC 0009](0009-credential-destination-binding.md) §6.9 (#78, accepted 2026-12-24, epic #109)                                                                                                                               |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
@@ -43,6 +44,7 @@
 - [ ] `golang.org/x/oauth2` and `@noble/hashes` are new dependencies: they pass `govulncheck`, `pnpm audit` and the dependency review before phase 2 merges.
 - [ ] Phase 1 lands before any later composite-manifest work relies on declared positions (RFC 0001 was dismissed; the cross-reference in phase 3 is now to its backlog item).
 - [ ] RFC 0013's eligibility allow-list gains `oauth2` only when phase 2 lands.
+- [ ] Amended by RFC 0009 §6.9 (epic #109), built with this RFC's requirements, not after them: host and path changes breaking for every credential; the strict parser and JCS envelope; `proxy` and `templatesDigest` bound for OAuth2 besides `requestDigest`; `oauth2_client_cert` counts `jsonData.tlsAuth`, a stored `tlsClientCert`, a raw `tlsClientKey` or a `bound.tlsClientKey`; `configDigest` over each field's stored representation, effective type and default; **every** API redirect of an `oauth2` connection carrying a token refused (`credential_redirect`), replacing AUTH-SEC-07 and AUTH-SEC-08's hop rules; §7 R1 and §14 Q5 answered by RFC 0009.
 
 ## 1. Summary
 

@@ -22,6 +22,7 @@ type deps struct {
 	resolver netguard.Resolver
 	logger   runtimeLogger
 	metrics  connectionObserver // nil means no metrics
+	inspect  inspectGate
 	tracker  *connectionSet
 	now      func() time.Time
 }
@@ -35,6 +36,7 @@ func processDeps() deps {
 		resolver: net.DefaultResolver,
 		logger:   backend.Logger,
 		metrics:  Metrics,
+		inspect:  processInspectGate(),
 		tracker:  connections,
 		now:      time.Now,
 	}
@@ -62,6 +64,7 @@ func newDatasourceFactory(d deps) func(context.Context, backend.DataSourceInstan
 			client:   &http.Client{},
 			logger:   d.logger,
 			metrics:  d.metrics,
+			inspect:  d.inspect,
 			tracker:  d.tracker,
 			now:      d.now,
 		}

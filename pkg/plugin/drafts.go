@@ -18,25 +18,32 @@ import (
 // draftRefusedMessage tells the caller why their draft request was refused.
 const draftRefusedMessage = "Only users who can change manifests can run or read unpublished drafts. Run the published manifest instead."
 
-// draftAccess is whether one request may use unpublished drafts.
-type draftAccess struct {
-	allowed bool
+// requestAccess is who sent a request and whether an alert or recording rule
+// did: what every access decision about the request is made from.
+type requestAccess struct {
+	user      *backend.User
+	fromAlert bool
 }
 
-// queryDraftAccess decides draft access for a query request.
-func queryDraftAccess(req *backend.QueryDataRequest) draftAccess {
-	return draftAccess{allowed: access.CanUseDrafts(req.PluginContext.User, hasHeader(req.Headers, backend.FromAlertHeaderName))}
+// queryAccess reads the caller of a query request.
+func queryAccess(req *backend.QueryDataRequest) requestAccess {
+	return requestAccess{user: req.PluginContext.User, fromAlert: hasHeader(req.Headers, backend.FromAlertHeaderName)}
 }
 
-// resourceDraftAccess decides draft access for a resource request.
-func resourceDraftAccess(req *backend.CallResourceRequest) draftAccess {
+// resourceAccess reads the caller of a resource request.
+func resourceAccess(req *backend.CallResourceRequest) requestAccess {
 	fromAlert := false
 	for name, values := range req.Headers {
 		if strings.EqualFold(name, backend.FromAlertHeaderName) && len(values) > 0 && values[0] != "" {
 			fromAlert = true
 		}
 	}
-	return draftAccess{allowed: access.CanUseDrafts(req.PluginContext.User, fromAlert)}
+	return requestAccess{user: req.PluginContext.User, fromAlert: fromAlert}
+}
+
+// drafts reports whether the request may use unpublished drafts.
+func (a requestAccess) drafts() bool {
+	return access.CanUseDrafts(a.user, a.fromAlert)
 }
 
 // hasHeader reports whether headers has a non-empty value for name, whatever

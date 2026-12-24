@@ -46,6 +46,7 @@ type Datasource struct {
 	uid           string
 	logger        runtimeLogger
 	metrics       connectionObserver // nil means no metrics
+	inspect       inspectGate        // who may see upstream response details (SEC-INSP-01)
 	now           func() time.Time   // the clock queries are timed with; nil means time.Now
 	settings      *models.PluginSettings
 	source        ManifestSource
@@ -164,9 +165,9 @@ type queryModel struct {
 	// Draft runs the manifest's unpublished draft (used by the manifest editor's
 	// Test tab). Only registry editors may set it (SEC-FR-09).
 	Draft bool `json:"draft"`
-	// Inspect asks for the upstream's response headers and the start of its
-	// body (the Test tab's response details, OBS-FR-05). Every query a user
-	// can run may set it; it only keeps other frames small.
+	// Inspect asks for the upstream's response headers and body. Any user can
+	// set it, so it never shows them: it only earns the notice that says where
+	// they are shown (SEC-INSP-03).
 	Inspect bool `json:"inspect"`
 	// VariableParams lists the params whose value came from a dashboard
 	// variable (set by the frontend when it resolves them). They skip only the
@@ -179,9 +180,9 @@ type queryModel struct {
 // arrive here, so they all go through the same backend path.
 func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataRequest) (*backend.QueryDataResponse, error) {
 	response := backend.NewQueryDataResponse()
-	drafts := queryDraftAccess(req)
+	run := queryRun{access: queryAccess(req)}
 	for _, q := range req.Queries {
-		response.Responses[q.RefID] = d.safeQuery(ctx, q, drafts)
+		response.Responses[q.RefID] = d.safeQuery(ctx, q, run)
 	}
 	return response, nil
 }
@@ -189,7 +190,7 @@ func (d *Datasource) QueryData(ctx context.Context, req *backend.QueryDataReques
 // safeQuery runs one query, turns a panic into an error for that query only,
 // so the other queries of the request keep their results (REL-NFR-01), and
 // logs (OBS-FR-01) and counts (OBS-FR-02) the outcome.
-func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery, drafts draftAccess) (res backend.DataResponse) {
+func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery, run queryRun) (res backend.DataResponse) {
 	rec := &queryRecord{refID: q.RefID}
 	started := d.clock()
 	defer func() {
@@ -200,19 +201,26 @@ func (d *Datasource) safeQuery(ctx context.Context, q backend.DataQuery, drafts 
 		elapsed := d.clock().Sub(started)
 		d.logQuery(ctx, rec, res, elapsed)
 		d.observer().observeQuery(rec, res, elapsed)
+		if rec.inspect != "" {
+			d.observer().observeInspect(rec.inspect)
+		}
 	}()
-	return d.runCancellable(ctx, q, rec, drafts)
+	res = d.runCancellable(ctx, q, rec, run)
+	if rec.inspect == inspectWithheld {
+		noteInspectWithheld(res.Frames)
+	}
+	return res
 }
 
 // query runs one query, noting in rec what the log line reports as it
-// learns it. A draft runs only if drafts allows it (SEC-FR-09).
-func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord, drafts draftAccess) backend.DataResponse {
+// learns it. A draft runs only if the caller may use drafts (SEC-FR-09).
+func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryRecord, run queryRun) backend.DataResponse {
 	var qm queryModel
 	if err := json.Unmarshal(q.JSON, &qm); err != nil {
 		return userError(backend.StatusBadRequest, "query JSON: "+err.Error())
 	}
 	rec.queryID, rec.draft = qm.QueryID, qm.Draft
-	if qm.Draft && !drafts.allowed {
+	if qm.Draft && !run.access.drafts() {
 		return draftRefused()
 	}
 	r, err := d.runnable(ctx, qm.Draft)
@@ -221,6 +229,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	}
 	m := r.Manifest
 	rec.manifest, rec.revision, rec.kind = m.Name, r.Revision, m.Kind
+	if m.Kind == manifest.KindHTTP {
+		rec.inspect = run.inspectOutcome(qm.Inspect)
+	}
 	d.noteIgnoredSecrets(ctx, m)
 	qt, ok := m.Query(qm.QueryID)
 	if !ok {
@@ -251,9 +262,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	started := d.clock()
 	res, err := doJSON(d.client, req, d.responseLimit, d.redact)
 	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(d.clock().Sub(started))}
-	if qm.Inspect {
-		ex.response.inspect(res, creds, d.redact)
-	}
+	run.inspection.record(ex, res, creds, d.redact)
 	rec.upstream = &ex.response
 	meta := ex.meta(origin{manifest: m.Name, revision: r.Revision, draft: qm.Draft})
 	if netguard.IsBlocked(err) {
@@ -362,16 +371,25 @@ func (d *Datasource) CallResource(ctx context.Context, req *backend.CallResource
 	return d.callResource(ctx, req, sender)
 }
 
-// callResource serves GET /manifest: the resolved manifest for the query
+// callResource routes a resource call.
+func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
+	switch req.Path {
+	case "manifest":
+		return d.manifestResource(ctx, req, sender)
+	case "inspect":
+		return d.inspectResource(ctx, req, sender)
+	default:
+		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound, ErrorSource: backend.ErrorSourceDownstream})
+	}
+}
+
+// manifestResource serves GET /manifest: the resolved manifest for the query
 // editor, so the browser reads the same version the backend runs. With
 // ?draft=true it serves the unpublished draft, to registry editors only
 // (SEC-FR-09).
-func (d *Datasource) callResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
-	if req.Path != "manifest" {
-		return sender.Send(&backend.CallResourceResponse{Status: http.StatusNotFound, ErrorSource: backend.ErrorSourceDownstream})
-	}
+func (d *Datasource) manifestResource(ctx context.Context, req *backend.CallResourceRequest, sender backend.CallResourceResponseSender) error {
 	draft := wantsDraft(req.URL)
-	if draft && !resourceDraftAccess(req).allowed {
+	if draft && !resourceAccess(req).drafts() {
 		return sender.Send(draftRefusedResource())
 	}
 	r, err := d.manifest(ctx, draft)
