@@ -2,14 +2,45 @@
 
 | Field          | Value                                                                                                                                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 24): attribution only; enforcement deferred to a follow-up RFC after RFC 0007                                                                                               |
+| Status         | Accepted (2026-12-24), merged in #72 as `9458f4b` (revision 24): attribution only; enforcement deferred to a follow-up RFC after RFC 0007                                                   |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                 |
+| Epic           | #107                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                  |
 | Area           | security, registry, audit, ui                                                                                                                                                               |
-| Requirements   | [approvals.md](../requirements/approvals.md) `APR-FR-02`, `APR-FR-03`, `APR-FR-06`, `APR-FR-07`, `APR-SEC-01`, `APR-SEC-03`, `APR-UI-01`, `APR-NFR-01`, all `Proposed (RFC 0006)`           |
+| Requirements   | [approvals.md](../requirements/approvals.md) `APR-FR-02`, `APR-FR-03`, `APR-FR-06`, `APR-FR-07`, `APR-SEC-01`, `APR-SEC-03`, `APR-UI-01`, `APR-NFR-01`, all `Todo`                          |
 | Related        | REG-FR-02, REG-FR-04, REG-FR-05, REG-FR-07, REG-FR-10, REG-FR-11, AUD-FR-01, AUD-FR-04, AUD-NFR-01, SEC-FR-09; RFC 0004 (#69) §6.2, §6.3, §6.7, decision 9; RFC 0005 (#71) §6.1, §6.4, §6.7 |
 | Backlog item   | `RFC backlog` epic (#70): "Two-person publish rule (approver ≠ author)"                                                                                                                     |
-| Decision owner | Repository owner                                                                                                                                                                            |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                           |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                              | On                                             | Outcome                                                                                                                                                                                               |
+| ----------------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Personas: security-architect, system-design-architect | revision 1 and later rounds (rows 1–23 and on) | Findings folded in; revisions 18–19 cut enforcement to Appendix A so no control is claimed that the settings store can't make good; no security finding open, deferred or accepted as a residual risk |
+| Persona: rfc-consistency-reviewer                     | before the PR                                  | Findings fixed                                                                                                                                                                                        |
+| Codex                                                 | `93c31e5` (revision 24)                        | No major issues. Its inline findings 5039804525 and 5039876234 were fixed in `740de53` (row 147) and `93c31e5` (row 149) and answered on their threads                                                |
+| Copilot                                               | `93c31e5`, 2026-12-24                          | Re-review: no high-confidence security findings; the `provenanceMax` refusal and History prune flow consistent with APR-FR-06 and APR-NFR-01                                                          |
+| CI                                                    | `93c31e5`                                      | Green                                                                                                                                                                                                 |
+| Owner                                                 | 2026-12-23                                     | Delegated: RFCs are merged by the RFC run once validated; no residual risk accepted on credential paths                                                                                               |
+
+### Key decisions changed in review
+
+- Scope narrowed to **attribution only** (revisions 18–19, decided in revision 20): enforcing a two-person rule on the plugin-settings store had a growing list of bypasses, so it waits for RFC 0007's compare-and-swap store in a follow-up RFC (`RFC backlog` #70). Appendix A is non-normative input for that RFC.
+- Identities are actor hashes of the verified token's immutable UID; logins are display only; no keyed login or email hashes and no identity key in phase 1 (row 139).
+- Unknown writers are explicit and sticky, with a reason; a direct publish credits no one (row 134).
+- Provenance is confidential (RFC 0005's encrypted envelope); person references go to RFC 0005 draft readers only, verified users, no service accounts (row 142).
+- Attribution shedding was cut: attribution is bounded, counted and fails closed; a write that doesn't fit is refused before any change (`413 provenance_budget`), and provenance leaves only with History or RFC 0005's History prune (rows 145–149).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gate: `sub` carries the immutable user and service-account UID and survives a login rename (§12). A failing gate returns the RFC for revision.
+- [ ] RFC 0005 (#71) is still in review: its envelope, `provenanceMax`, `413 provenance_budget` and History prune route are this RFC's bounds. If RFC 0005 changes them before acceptance, amend this RFC.
+- [ ] §6.8 says RFC 0004 "is on hold": it was accepted on 2026-12-23 (#105). The §6.4 person-reference route joins RFC 0004's pinned route table under RFC 0005's draft-reader rule when built.
+- [ ] Remaining limit (not a finding): settings administrators can rewrite attribution; it is labelled "Recorded by the app" and the audit log is the long-term record.
+- [ ] Enforcement (the two-person rule) is a follow-up RFC after RFC 0007 (#73), starting from Appendix A and its open threads.
 
 ## 1. Summary
 
