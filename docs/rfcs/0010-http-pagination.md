@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                                                                                  |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 45)                                                                                                                                                                                                                                                                    |
+| Status         | Draft (revision 46)                                                                                                                                                                                                                                                                    |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                                                      |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                                             |
 | Area           | manifest, http, security, observability, ui                                                                                                                                                                                                                                            |
@@ -175,6 +175,10 @@ Validation rules (both validators, same messages, fixtures in `pkg/manifest/test
   non-terminal wildcard (`$.orders[*].lines`). Otherwise the default would count lines instead of
   orders, skipping orders or ending early on a page of orders without lines. Validation and runtime
   fixtures cover each of the three shapes (HTTP-PAG-02).
+- **Collection selectors name one array** (revision 46, row 235). An `items` selector without a trailing
+  wildcard (a collection) may contain **no wildcard at all**, so it matches at most one array:
+  `items: "$.groups[*].items"` is a validation error with a shared message telling the author to write
+  `$.groups[*].items[*]` (count the nested items) or `$.groups[*]` (count the groups). `frame.rows` keeps its own presence rule below; when it isn't a flat path it already needs an explicit `items`. Shared Go/TypeScript fixtures cover the refusal.
 - **Strict selector syntax** (HTTP-PAG-21). Today both parsers treat any unrecognised bracket content
   as a property name (`parseBracketSegment` in `pkg/manifest/jsonpath.go`, `checkBracketSegment` in
   `src/shared/manifest.ts`), so `$.items[?(@.active)]` validates and selects nothing; as `items` or
@@ -320,8 +324,10 @@ release admission                          // also on every error and cancellati
   selector, whose last **parsed** segment is a wildcard (`[*]`, `.*`; classified from
   `pkg/manifest/jsonpath.go`'s parser in both validators and the runtime, never by spelling), counts its
   matches, so an item that is itself an array counts as one; a **collection** selector, without a
-  trailing wildcard (`$.items`, `$`), must match exactly one array and counts its elements, and anything
-  else is an error. **Missing is not empty**: the selector's parent must exist and, for a collection, be
+  trailing wildcard (`$.items`, `$`), contains no wildcard (validated at publish for `items`, §6.1; the default `items` is a flat path), must match
+  exactly one array and counts its elements, and anything else is an error. So a selector with a
+  wildcard ancestor is always enumerating and the per-branch rule below decides; the case "an empty
+  wildcard ancestor under a collection" can't be written. **Missing is not empty**: the selector's parent must exist and, for a collection, be
   an array; a 200 response without it (`{"error":"rate limited"}`) fails the query instead of ending it,
   and only an existing empty array (or zero wildcard matches over an existing array) counts as zero
   items. `frame.rows` gets the same **presence** check on every page: its selector's parent must exist
@@ -335,7 +341,9 @@ release admission                          // also on every error and cancellati
   with `items: "$.orders[*]"` ends cleanly on `{"orders": []}`; a branch that exists without its next
   segment (`{"orders": [{"id": 1}]}`, no `lines`) and a missing root collection (`{"error": "rate
 limited"}`) still fail. The same walk applies to `items` (fixtures: nested mapping reaching an empty
-  final page, and an order without `lines`).
+  final page, and an order without `lines`; revision 46: `items: "$.groups[*].items[*]"` on
+  `{"groups": []}` ends cleanly, on `{"groups": [{"id": 1}]}` fails as missing, and
+  `items: "$.groups[*].items"` is refused at publish).
 - **Page width.** For `page`, a page with **more** raw items than `size` fails the query (502, "page 3
   returned more items than `size`"): numbered pages advance by `size`, so a larger page overlaps the
   next one; fixture. A non-empty page shorter than `size` is accepted **only** as the last page of a
@@ -1052,6 +1060,7 @@ fetched during drafting; the platform facts this RFC relies on (`backend.FromAle
 | 232 | Copilot (MEDIUM 1, comment on 5407430)                                                                                      | §6.3 still required HTTP-FR-05's error with its `: …` body snippet (`errorSnippet` quotes the body), contradicting §6.5's snippet-free error; HTTP-PAG-18's test still named an error snippet                                                         | Confirmed. Fixed in revision 44: §6.3 errors use the fixed `page <n> of <host>: status_<code>` message with no snippet; HTTP-PAG-18's test checks that page-2 and page-3 errors carry no snippet                                                                                                                                                                                                                            |
 | 233 | Copilot (MEDIUM 2, same comment)                                                                                            | §6.5 and HTTP-PAG-18 kept today's request-header redaction, which doesn't know rendered path or query values; a path parameter reused in a header would reach `custom.request`, while §6.7 called it header-free                                      | Confirmed (`redact.go` on `mvp` knows connection secrets only). Fourth round on output exposure, so the area is narrowed again rather than patched: paginated summaries carry no request headers at all (§6.5, §6.7, HTTP-PAG-13, HTTP-PAG-18); test with `X-Object-ID: ${path.id}` and `X-Filter: ${query.q}`. Findings on outputs: 2 → 2 → 2 → 2 (MEDIUM), each round narrower; what remains is method, origin and counts |
 | 234 | Codex (P2, [thread](https://github.com/yesoreyeram/grafana-entire-app/pull/79#discussion_r5039896294))                      | Nested `frame.rows` presence fails on a valid empty final page: with `$.orders[*].lines[*]`, `{"orders": []}` has no `$.orders[*].lines` parent                                                                                                       | Fixed (revision 45): presence is checked per branch; a wildcard over an existing empty array ends that branch with zero matches; a branch that exists without its next segment, and a missing root collection, still fail; same walk for `items`; HTTP-PAG-11 fixtures added                                                                                                                                                |
+| 235 | Copilot (P2 correctness, [comment](https://github.com/yesoreyeram/grafana-entire-app/pull/79) on 733abdb)                   | §6.3 requires a collection `items` to match exactly one array, while HTTP-PAG-11 makes an empty wildcard ancestor zero items: `items: "$.groups[*].items"` on `{"groups": []}` matches no array, so one rule errors and the other ends normally       | Fixed (revision 46), stricter option: a collection `items` may contain no wildcard, refused at publish (§6.1, HTTP-PAG-02); any selector with a wildcard ancestor is enumerating and follows the per-branch rule. Fixtures: the refusal, `$.groups[*].items[*]` on `{"groups": []}` (ends) and on a group without `items` (fails). Convergence: 1 finding on revision 45, none from its fix.                                |
 
 ## Appendix A. Cut in revision 40: cursor and link strategies (history)
 
