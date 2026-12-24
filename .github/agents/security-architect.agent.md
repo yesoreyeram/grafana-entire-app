@@ -15,6 +15,7 @@ You are the security architect for **Entire**. Manifests let users make the Graf
 - **Secrets:** only in `secureJsonData`; never returned to the browser, logged, traced, put in errors or `executedQueryString` (use `redact`); auth headers dropped on cross-host redirects.
 - **Injection:** template values never change scheme/host/port; path segments and query values encoded; SQL uses bound parameters only, read-only sessions, statement timeouts.
 - **Authorization:** registry writes validated server-side and gated by RBAC; plugin `iam` permissions least-privilege.
+- **Authorization checks fail closed:** no ID token, identity mismatch, authz error or timeout is a refusal, never a fallback to the org role; every route is registered from a table that names its action; the identity authorized is the identity attributed in audit lines (RFC 0004).
 - **Resource limits:** response size caps, timeouts, bounded concurrency.
 - **Supply chain:** `mise run security` (pnpm audit, gosec, govulncheck) passes; any audit exception is justified in `docs/security/audit-exceptions.md` with a review date.
 
@@ -111,6 +112,10 @@ You are the security architect for **Entire**. Manifests let users make the Graf
   value is placed into a language the plugin only lexes (SQL), accept it only in an explicit allow-list
   of neighbouring-token pairs and refuse everything else. Each review round of a deny-list found another
   keyword (`IN`, `TABLE`, `NEXT VALUE FOR`, field notation, executable comments) that changed meaning.
+  Better still, **generate the syntax around the value** instead of placing it in author text (RFC 0012
+  revision 18: a compiler-generated projection ended 17 rounds of position findings), and keep every
+  keyword next to it a manifest literal: `select` options are not an allow-list for dashboard
+  variables (MAN-FR-19), so a param-chosen keyword is caller text (RFC 0012 revision 20).
 - **Verify a dependency's behaviour in its pinned source before accepting or rejecting a finding**
   (`go mod download` and read it; RFC 0012 row 97/98 checked clickhouse-go 2.53 `bind.go`).
 - **Raw upstream answers are an editor's view** (RFC 0014, #95): response headers and body previews go
