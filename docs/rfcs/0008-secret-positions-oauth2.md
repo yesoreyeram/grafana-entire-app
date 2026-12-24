@@ -2,13 +2,47 @@
 
 | Field          | Value                                                                                                                                                                                                                       |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 32)                                                                                                                                                                                                         |
+| Status         | Accepted (2026-12-23), merged in #74 as `5516b96` (revision 32)                                                                                                                                                             |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                 |
+| Epic           | #103                                                                                                                                                                                                                        |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                           |
 | Created        | 2026-12-21                                                                                                                                                                                                                  |
 | Area           | security, auth, manifest, http, ui                                                                                                                                                                                          |
-| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-FR-10`…`AUTH-FR-16`, `AUTH-SEC-01`…`AUTH-SEC-08`, `AUTH-OBS-01`, `AUTH-UI-01`, `AUTH-UI-02`, all `Proposed (RFC 0008)`                                     |
+| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-FR-10`…`AUTH-FR-16`, `AUTH-SEC-01`…`AUTH-SEC-08`, `AUTH-OBS-01`, `AUTH-UI-01`, `AUTH-UI-02`, all `Todo`                                                    |
 | Related        | AUTH-FR-05, AUTH-FR-06, AUTH-NFR-01, AUTH-NFR-02, AUTH-NFR-03, AUTH-NFR-06, AUTH-NFR-07, SEC-FR-01, SEC-FR-02, SEC-FR-03, SEC-FR-07, SEC-FR-10, MAN-FR-12, MAN-NFR-02, REL-FR-01, OBS-NFR-01; RFC 0001 (#61) T7 and phase 1 |
-| Decision owner | Repository owner                                                                                                                                                                                                            |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                           |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                           | On                      | Outcome                                                                                                                                          |
+| -------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Persona: security-architect                        | revision 1              | Approve with changes; 12 findings folded in (rows 1–12)                                                                                          |
+| Personas: system-design-architect, ux-ui-architect | revision 1              | Findings folded in                                                                                                                               |
+| Persona: rfc-consistency-reviewer                  | before the PR           | Findings fixed                                                                                                                                   |
+| Codex                                              | `8adcf15` (revision 32) | No major issues                                                                                                                                  |
+| Copilot                                            | `8adcf15`, 2026-12-23   | Security-first re-review: no actionable findings                                                                                                 |
+| CI                                                 | `8adcf15`               | Green                                                                                                                                            |
+| Owner                                              | 2026-12-23              | R5 decided "no compromise in security" (bind it); merging delegated to the RFC run once validated; no residual risk accepted on credential paths |
+
+### Key decisions changed in review
+
+- R5 closed: the envelope binds `requestDigest` over every request template, param default, field type and `healthQuery`; any change refuses with `requests_changed` until a connection admin re-enters the secret (revision 28, §14 Q15).
+- Every draft run on an `oauth2` connection is refused (`draft_unreviewed_change`), not only drafts Compare flags (revision 32, §14 Q13).
+- The envelope binds the full token URL, API base path, client ID and auth digest, not only origins (§6.3).
+- `oauth2` manifests have no `health` request: Save & test runs a declared `healthQuery` through the query path (§14 Q10).
+- Client certificates with `oauth2` are refused; redirects that change the query, method or body are refused; short-secret connections refuse every redirect (§14 Q11, Q12, Q14).
+- Numeric echoes of secrets are redacted for every connection, not only `oauth2` (AUTH-NFR-08, §14 Q16).
+- One x/oauth2 call site with its own `HTTPClient`, deadline and 64 KiB response limit; `TokenSource`, `Client` and `ReuseTokenSource` are forbidden (AUTH-SEC-06).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gates **a–d** are open (§12): record the evidence in the epic before the code that relies on them. A failing gate returns the RFC for revision.
+- [ ] Remaining limits, not findings (§7): R1 (secrets of the other auth types still follow the base URL, unchanged from today) is being designed by RFC 0009 (#78), which also amends this RFC; R2 (the legitimate recipient sees the secret), R3 (declared `query` placements put secrets in URLs, flagged in the publish review) and R4 (a secret typed into a non-secret field) are documented, not fixed.
+- [ ] `golang.org/x/oauth2` and `@noble/hashes` are new dependencies: they pass `govulncheck`, `pnpm audit` and the dependency review before phase 2 merges.
+- [ ] Phase 1 lands before any later composite-manifest work relies on declared positions (RFC 0001 was dismissed; the cross-reference in phase 3 is now to its backlog item).
+- [ ] RFC 0013's eligibility allow-list gains `oauth2` only when phase 2 lands.
 
 ## 1. Summary
 

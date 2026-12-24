@@ -2,13 +2,45 @@
 
 | Field          | Value                                                                                                                                                                                                                                                     |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 18)                                                                                                                                                                                                                                       |
+| Status         | Accepted (2026-12-23), merged in #84 as `6057c4c` (revision 18)                                                                                                                                                                                           |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                                               |
+| Epic           | #104                                                                                                                                                                                                                                                      |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                         |
 | Created        | 2026-12-21                                                                                                                                                                                                                                                |
 | Area           | scalability, reliability, security, manifest, ui, observability                                                                                                                                                                                           |
-| Requirements   | [scalability.md](../requirements/scalability.md) `SCL-CACHE-01`…`SCL-CACHE-15`, all `Proposed (RFC 0013)`; refines SCL-FR-04                                                                                                                              |
+| Requirements   | [scalability.md](../requirements/scalability.md) `SCL-CACHE-01`…`SCL-CACHE-15`, all `Todo`; refines SCL-FR-04                                                                                                                                             |
 | Related        | SCL-FR-01, SCL-FR-02, REL-NFR-03, SEC-FR-01, SEC-FR-09, SEC-FR-11, AUTH-FR-07, AUTH-NFR-01, AUTH-NFR-07, OBS-FR-01, OBS-FR-02, OBS-NFR-01; RFC 0001 (#61), RFC 0003 (#66), RFC 0008 (#74), RFC 0009 (#78), RFC 0010 (#79), RFC 0011 (#80), RFC 0012 (#82) |
-| Decision owner | Repository owner                                                                                                                                                                                                                                          |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                                                         |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                                                                       | On                      | Outcome                                                                                                 |
+| ---------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| Persona: security-architect                                                                    | revision 1              | Approve with changes; 11 findings folded in (rows 1–11)                                                 |
+| Personas: system-design-architect, testing-architect, observability-architect, ux-ui-architect | revision 1              | Findings folded in                                                                                      |
+| Persona: rfc-consistency-reviewer                                                              | before the PR           | Findings fixed                                                                                          |
+| Codex                                                                                          | `7b0a2d6` (revision 18) | No major issues                                                                                         |
+| Copilot                                                                                        | `7b0a2d6`, 2026-12-23   | Re-review: no new findings                                                                              |
+| CI                                                                                             | `7b0a2d6`               | Green                                                                                                   |
+| Owner                                                                                          | 2026-12-23              | Delegated: RFCs are merged by the RFC run once validated; no residual risk accepted on credential paths |
+
+### Key decisions changed in review
+
+- Off unless the admin, the publisher and the connection all allow it; only auth types on an allow-list are eligible, user-scoped credentials never (SCL-CACHE-04, D1).
+- The key is an HMAC over the rendered request plus a floor (whole settings digest, manifest revision, plugin build), not a list of template inputs (rows 1, 3).
+- Alerts, drafts and every registry editor's run bypass the cache, decided server-side (`registry_editor`, revision 18, D8); `inspect` is never a bypass (revision 15, D4), and RFC 0014 (merged) took inspect details out of `QueryData`, which settles row 60.
+- Followers share the leader's result, including errors; only the leader's own cancellation promotes a follower (D7).
+- Nested per-org and per-connection budgets with fair-share eviction (row 5); `Cache-Control` can only restrict (D5).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gates **G1–G3** are open (§13): record the evidence before phase 1. If G2 (`FromAlert` set on every alert path and stripped from browser requests, shared with RFC 0011 GATE-1) fails, caching can't be enabled in that build.
+- [ ] Remaining limits, not findings: replicas don't share a cache and may serve different revisions within the registry's 30 s TTL; upstream-side revocation keeps serving within the TTL (T16, documented).
+- [ ] `oauth2` (RFC 0008, epic #103) joins the allow-list when its phase 2 lands; AUTH-FR-07 must ship marked user-scoped.
+- [ ] RFC 0011's governor: when both are built, check §6.4 item 3 and §6.6 against its buckets and breaker.
+- [ ] Default budget and TTL cap are confirmed by the SCL-NFR-03 load test (SCL-CACHE-14).
 
 ## 1. Summary
 
