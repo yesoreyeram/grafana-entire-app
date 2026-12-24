@@ -2,7 +2,7 @@
 
 | Field          | Value                                                                                                                                                                                                                  |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 33)                                                                                                                                                                                                    |
+| Status         | Draft (revision 34)                                                                                                                                                                                                    |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                      |
 | Created        | 2026-12-21                                                                                                                                                                                                             |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                          |
@@ -486,17 +486,20 @@ and pass both the send-site check and the redirect refusal. Therefore:
   - `attachAccessToken`: source `oauth2`, with the token marker (`oauth2Client`, `authorization`);
   - the API key, when `auth.apiKey.name` is `Authorization` (case-insensitive; `CheckHeader` allows it):
     source `apiKey`, with the key's `Use` entry at `header:authorization`;
-  - a manifest header template named `Authorization`: source `template`. If the rendered value read a
-    `secret` field, that field's `Use` entry at `header:authorization` is in the set; if it read none
-    (a literal or a caller parameter, as in RFC 0013 T18 with `authType: none`), the renderer records
-    the **no-credential marker** (`-`, `header:authorization`), which no `BoundSecret` can produce.
+  - a manifest header template named `Authorization`: source `template`. Such a template never carries
+    a stored secret: AUTH-FR-10 (RFC 0008 §6.1) already refuses a `secret` field placement naming
+    `Authorization`, and revision 34 keeps that rule (row 115). Its value is a literal or a caller
+    parameter (RFC 0013 T18 with `authType: none`), and the renderer records the **no-credential
+    marker** (`-`, `header:authorization`), which no `BoundSecret` can produce. A rendering of that
+    header that calls `Use` at all is refused (`credential_unbound`), so no stored secret reaches it
+    even through a placement check that regressed.
 
   `doJSON` refuses, with `credential_unbound` before `client.Do`, a request that carries an
   `Authorization` header unless its source is recorded **and** the used set holds the entry that source
   requires: `auth` and `oauth2` need an entry at `authorization` (on an `oauth2` connection only the
   token marker counts, so the OAuth2 check is unchanged), `apiKey` needs the API key's entry at
-  `header:authorization`, and `template` needs either a `secret` field's entry at
-  `header:authorization` or the no-credential marker. A header written with no source is refused. The
+  `header:authorization`, and `template` needs the no-credential marker and no `Use` entry at
+  `header:authorization`. A header written with no source is refused. The
   no-credential marker is recorded only by the template renderer and only when the rendering called no
   `Use`, and a lint test fails CI if any other code records it. Two writers never share the header:
   publish refuses (`authorization_conflict`) a manifest that declares an `Authorization` header
@@ -939,8 +942,10 @@ All controls are `@grafana/ui`, in the existing config editor; copy is sentence 
   a `secret` field fails publish (`oauth2_secret_field`); stored-client-certificate re-entry is required
   in the editor (RTL).
 - Revision 33 (Authorization writers): an `apiKey` connection with `auth.apiKey.name: "Authorization"`
-  and a bound key sends the request; a `secret` field rendered into an
-  `Authorization` template is sent with its `header:authorization` entry; an `authType: none` manifest
+  and a bound key sends the request; a manifest whose `secret` field declares an `Authorization`
+  header placement fails validation (AUTH-FR-10) in Go and TypeScript, and a test-only renderer that
+  calls `Use` while rendering an `Authorization` template is refused (`credential_unbound`) (revision
+  34); an `authType: none` manifest
   with `Authorization: Bearer ${token}` from a caller parameter (RFC 0013 T18) is sent with the
   no-credential marker, and a same-origin redirect of it is refused (`credential_redirect`); a test-only
   path that sets `Authorization` with no recorded source, or records the no-credential marker outside
@@ -1224,3 +1229,4 @@ Decided in this draft (stricter option on security, under the owner's decision o
 | 112 | Copilot (HIGH, security, PR comment [8013010164](https://github.com/yesoreyeram/grafana-entire-app/pull/78#issuecomment-8013010164) on 2f44165)                                                                                                                                                                  | The redirect refusal keyed on the used set, which only `BoundSecret.Use` fills; a cached or single-flight-shared OAuth2 access token is attached without reading the client secret, so the set stays empty and the same-origin tenant-path redirect is followed | Confirmed (the fetch's `Use` lands, if anywhere, in the starter's set via `WithoutCancel`). Fixed: `attachAccessToken`, the only setter of an `oauth2` request's `Authorization`, records the token marker (`oauth2Client`, `authorization`) for every token source; the fetch keeps its own used set; independent guard: `doJSON` refuses `Authorization` with no `authorization` entry (`credential_unbound`) and the redirect policy also refuses when `via[0]` carried `Authorization`; fresh, cached and single-flight tests (§6.4, §6.9, T8, T10, AUTH-BIND-02, AUTH-BIND-12) — revision 32 |
 | 113 | Codex (P2, [5040763703](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5040763703))                                                                                                                                                                                                       | The independent guard refuses a correctly bound API key named `Authorization` (`CheckHeader` allows it; its position is `header:authorization`, not `authorization`)                                                                                            | Confirmed (`auth_rules.go`, `setAuth` in `runtime.go`). Fixed: every `Authorization` writer records a header source; `doJSON` requires the entry that source needs (`authorization` for Basic, Bearer and the OAuth2 token marker, which alone counts on `oauth2` connections; `header:authorization` for the API key); regression test (§6.4, T8, AUTH-BIND-12) — revision 33                                                                                                                                                                                                                    |
 | 114 | Copilot (MEDIUM, PR comment [8016175375](https://github.com/yesoreyeram/grafana-entire-app/pull/78#issuecomment-8016175375) on a62aa60)                                                                                                                                                                          | Same API-key case; the guard also refuses a manifest-rendered `Authorization` header with `authType: none`, which RFC 0013 T18 relies on                                                                                                                        | Confirmed. Decision (stricter option that keeps T18): a template-written header passes only with a `secret` field's `header:authorization` entry or the renderer-only no-credential marker (lint-enforced); a template that competes with `basic`/`bearer`/`oauth2` or an `Authorization` API key is refused at publish and at runtime (`authorization_conflict`); same-origin redirects of any `Authorization` request stay refused, a deliberate tightening for `authType: none`; tests (§6.4, §9, AUTH-BIND-12) — revision 33                                                                  |
+| 115 | Codex (P2, [5041975728](https://github.com/yesoreyeram/grafana-entire-app/pull/78#discussion_r5041975728)); Copilot (MEDIUM, PR comment on 9b302ab)                                                                                                                                                              | Revision 33 allowed and tested a `secret` field rendered into an `Authorization` template, which AUTH-FR-10 (RFC 0008 §6.1) forbids: no valid placement can produce `header:authorization`.                                                                     | Fixed, stricter option (revision 34): AUTH-FR-10 stands. An `Authorization` template carries only literals or caller parameters and records the no-credential marker; a rendering of it that calls `Use` is refused (`credential_unbound`). The §9 case now tests the validation refusal and the runtime refusal; the literal and caller-parameter cases are unchanged.                                                                                                                                                                                                                           |
