@@ -2,14 +2,46 @@
 
 | Field          | Value                                                                                                                                                                                                                  |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 34)                                                                                                                                                                                                    |
+| Status         | Accepted (2026-12-24), merged in #78 as `6f7e078` (revision 34)                                                                                                                                                        |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                            |
+| Epic           | #109                                                                                                                                                                                                                   |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                      |
 | Created        | 2026-12-21                                                                                                                                                                                                             |
 | Area           | security, auth, http, sql, ui                                                                                                                                                                                          |
-| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-BIND-01`…`AUTH-BIND-12`, all `Proposed (RFC 0009)`                                                                                                    |
+| Requirements   | [auth-and-secrets.md](../requirements/auth-and-secrets.md) `AUTH-BIND-01`…`AUTH-BIND-12`, all `Todo`                                                                                                                   |
 | Related        | AUTH-FR-03, AUTH-FR-04, AUTH-NFR-01, AUTH-NFR-02, AUTH-NFR-07, SEC-FR-01, SEC-FR-02, SEC-FR-07, SEC-FR-09, REG-FR-04, SQL-FR-02; RFC 0001 (#61) §5.2, RFC 0002 (#62) §4.6, RFC 0004 (#69) §6.8, RFC 0008 (#74, merged) |
 | Backlog        | `RFC backlog` epic (#70), item "Credential destination binding for every secret", deferred by RFC 0008 (#74, merged) §7 R1 and §14 Q5                                                                                  |
-| Decision owner | Repository owner                                                                                                                                                                                                       |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                      |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                          | On                          | Outcome                                                                                                                              |
+| --------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Persona: security-architect       | revision 1 and later rounds | 3 high, 5 medium and 5 low findings folded in (rows 1–13); later security rows answered by fixes or cuts                             |
+| Persona: system-design-architect  | revision 1                  | Findings folded in (rows 6–13 and on)                                                                                                |
+| Persona: rfc-consistency-reviewer | before the PR               | Findings fixed                                                                                                                       |
+| Codex                             | `4fd5acf` (revision 34)     | No major issues; its inline findings answered on their threads (rows 113, 115)                                                       |
+| Copilot                           | `4fd5acf`, 2026-12-24       | Re-review: no new security or design findings; AUTH-FR-10 stands, `Authorization` templates carry literals or caller parameters only |
+| CI                                | `4fd5acf`                   | Green                                                                                                                                |
+| Owner                             | 2026-12-23                  | Delegated: RFCs are merged by the RFC run once validated; stricter option on security; no residual risk accepted on credential paths |
+
+### Key decisions changed in review
+
+- Path prefix bound, not only the origin; any template string, used default, field type or credential-bearing request change needs re-entry (`configDigest`, `templatesDigest`, §14 Q1, Q10, Q12).
+- **Every** redirect of a credential-bearing request is refused (`credential_redirect`, revision 30), OAuth2 included (revision 31); following in-prefix redirects safely is in the `RFC backlog` (#70).
+- Client certificate and key are bound (`clientCertDigest`, `bound.tlsClientKey`); client certificates with `oauth2` are refused, the composition cut to the backlog (row 102).
+- Effective `authType` bound (`auth_type_changed`, row 95); access tokens, cached or shared, recorded in the used set (row 112); `Authorization` writers recorded, AUTH-FR-10 kept (rows 113–115).
+- Fail closed for unbound and old raw keys; keys renamed to `bound.*`; no grace period or admin switch (§14 Q3, Q5).
+- This RFC amends RFC 0008 (§6.9): its amendments are built with RFC 0008's requirements (epic #103).
+
+### Revisit during implementation
+
+- [ ] Phase 0 gates a–e are open (§12): record the evidence in epic #109 before the code that relies on them. A failing gate returns the RFC for revision.
+- [ ] RFC 0008 amendments (§6.9) land with RFC 0008's phase 1 and 2 work, not after it.
+- [ ] SEC-FR-11 (#81) stays a hard prerequisite: §9 keeps two regressions that fail if it is reverted.
+- [ ] Remaining limits, not findings (§7): R1 (a secret replacer sends their own secret), R2 (the bound host learns the public client certificate), R3 (requests that use no credential stay the publisher's), R4 (shared renderer with RFC 0008), R5 (observed positions until RFC 0008's placements, phase 3), R6 (a rollback without the purge behaves as the previous build; the purge is a documented prerequisite), R7 (query users choose parameter values within the bound templates).
 
 ## 1. Summary
 

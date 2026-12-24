@@ -2,14 +2,44 @@
 
 | Field          | Value                                                                                                                                                                                                                                                           |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status         | Draft (revision 19)                                                                                                                                                                                                                                             |
+| Status         | Accepted (2026-12-24), merged in #71 as `30056b5` (revision 19)                                                                                                                                                                                                 |
+| Approvals      | See [Acceptance record](#acceptance-record)                                                                                                                                                                                                                     |
+| Epic           | #110                                                                                                                                                                                                                                                            |
 | Author         | Entire maintainers (drafted by Claude for Sriram)                                                                                                                                                                                                               |
 | Created        | 2026-12-20                                                                                                                                                                                                                                                      |
 | Area           | security, registry, ui                                                                                                                                                                                                                                          |
-| Requirements   | [registry.md](../requirements/registry.md) `REG-FR-12`…`REG-FR-16`, `REG-NFR-07`…`REG-NFR-09`, all `Proposed (RFC 0005)`                                                                                                                                        |
+| Requirements   | [registry.md](../requirements/registry.md) `REG-FR-12`…`REG-FR-16`, `REG-NFR-07`…`REG-NFR-09`, all `Todo`                                                                                                                                                       |
 | Related        | SEC-FR-09, REG-FR-02, REG-FR-03, REG-FR-07, REG-FR-08, REG-FR-10, REG-FR-11, REG-NFR-01, REG-NFR-04, AUD-FR-02, AUD-FR-04, OBS-NFR-01; RFC 0004 (#69) §1, §6.2, §6.3, §6.4, §6.5, §6.6, §6.7, §6.8, decision 6; RFC 0006 (#72) §6.2; RFC 0007 (#73) §6.2, §6.5a |
 | Backlog item   | `RFC backlog` epic (#70): "Drafts out of `jsonData`"                                                                                                                                                                                                            |
-| Decision owner | Repository owner                                                                                                                                                                                                                                                |
+| Decision owner | Repository owner; merging delegated on 2026-12-23                                                                                                                                                                                                               |
+
+## Acceptance record
+
+### Approvals
+
+| Reviewer                                                         | On                          | Outcome                                                                                                          |
+| ---------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Personas: security-architect, system-design-architect and others | revision 1 and later rounds | Findings folded in (rows 1 and on)                                                                               |
+| Persona: rfc-consistency-reviewer                                | before the PR               | Findings fixed                                                                                                   |
+| Codex                                                            | `bbdc049` (revision 19)     | No major issues; its inline findings answered on their threads (row 124 and earlier)                             |
+| Copilot                                                          | `bbdc049`, 2026-12-24       | Re-review: no new security or design findings; provenance capacity (row 125) addressed; RFC 0006 contracts match |
+| CI                                                               | `bbdc049`                   | Green                                                                                                            |
+| Owner                                                            | 2026-12-23                  | Delegated: RFCs are merged by the RFC run once validated; stricter option on security                            |
+
+### Key decisions changed in review
+
+- Never-published names are private too (G1), with R3 recorded; draft activity has its own `draftEtag` (row 6).
+- Migration is a mandatory barrier run only inside a full-set writer's own write request, never by a non-writer (rows 36, 111).
+- Phase 1 is gated on RFC 0004 phase 2 replacing the datasource's `plugins:write` (SEC-RBAC-06); no fallback route (row 120).
+- Provenance capacity is reserved (`provenanceMax`); a non-destructive, audited History prune frees it (row 125).
+- No feature flag: a flag back to inline drafts would reopen the leak.
+
+### Revisit during implementation
+
+- [ ] Phase 0 spike (§12) is open: results (a), (d), (e), (g) and (h) are phase 1 dependencies; record them in epic #110.
+- [ ] Gate: if RFC 0004's phase 0 finds no read-only settings permission, phase 1 doesn't start (§13).
+- [ ] RFC 0007 (#73) is still in review: phase 2 maps drafts into its `RegistryEntry` sealed part; amend this RFC if RFC 0007 changes that contract before acceptance.
+- [ ] Remaining limits, not findings (§7): R1 (settings admins can overwrite the envelope; server admins can decrypt it), R2 (draft activity visible, not which manifest), R3 (a connection names its never-published manifest), R4 (route paths in Grafana's own request logs), R5 (pre-upgrade inline drafts stay readable until the first full-set write; health, gauge and alert show it), R6 (older replicas during the upgrade; cutover is a checked state).
 
 ## 1. Summary
 

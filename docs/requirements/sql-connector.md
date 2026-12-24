@@ -73,7 +73,7 @@ A query's SQL is a template compiled per dialect by `pkg/sqltemplate` (SQL-FR-03
 
 A sql connection (SQL-FR-02) stores `host`, `port`, `database`, `username` and `tlsMode` in
 `jsonData`, and `password`, `tlsCACert`, `tlsClientCert` and `tlsClientKey` in `secureJsonData`.
-RFC 0009 (proposed, AUTH-BIND-01) moves the password and the client key into `bound.password` and
+RFC 0009 (accepted, epic #109, AUTH-BIND-01) moves the password and the client key into `bound.password` and
 `bound.tlsClientKey` envelopes bound to the connection's destination; until it lands the keys above
 apply.
 `pkg/sqlconn` validates them for the manifest's driver and returns an `Endpoint` that drivers build
