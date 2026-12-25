@@ -120,7 +120,7 @@ func TestConnectionResponseLimit(t *testing.T) {
 		wantErr  string
 	}{
 		{"default 20 MiB accepts it", map[string]any{}, ""},
-		{"1 MiB limit refuses it", map[string]any{"responseLimitMiB": 1}, "response is too large: the limit is 1 MiB"},
+		{"1 MiB limit refuses it", map[string]any{"responseLimitMiB": 1}, "upstream request failed: response too large (the limit is 1 MiB)"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

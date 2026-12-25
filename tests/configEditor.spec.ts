@@ -64,7 +64,9 @@ test('Save & test refuses a loopback URL under the default host policy (SEC-FR-0
   await page.getByRole('textbox', { name: 'URL' }).fill('https://localhost:3000');
 
   await expect(configPage.saveAndTest()).not.toBeOK();
-  await expect(page.getByText(/blocked by the Entire host policy: loopback address/)).toBeVisible();
+  await expect(
+    page.getByText(/upstream request failed: host policy \(plain http and internal addresses are refused by default/)
+  ).toBeVisible();
 });
 
 test('Save & test refuses plain http unless the server admin allows it (SEC-FR-02)', async ({
@@ -77,7 +79,9 @@ test('Save & test refuses plain http unless the server admin allows it (SEC-FR-0
   await page.getByRole('textbox', { name: 'URL' }).fill('http://jsonplaceholder.typicode.com');
 
   await expect(configPage.saveAndTest()).not.toBeOK();
-  await expect(page.getByText(/plain http is not allowed, use https/)).toBeVisible();
+  await expect(
+    page.getByText(/upstream request failed: host policy \(plain http and internal addresses are refused by default/)
+  ).toBeVisible();
 });
 
 test('a readable value under a secret field is removed on save (AUTH-FR-17)', async ({

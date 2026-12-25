@@ -39,10 +39,29 @@ is set to `true`.
 
 ## What still reaches viewers
 
-- **Error messages** of a failed query or Save & test quote the first 200 characters of the upstream's
-  answer, with the connection's own secrets redacted. SEC-INSP-06 and SEC-INSP-10 remove this.
 - **Unmapped queries:** without `frame.fields`, every key of the first row becomes a column. List the
   fields explicitly for any API that returns credentials or personal data.
+
+## Error messages
+
+The error of a failed query or **Save & test** quotes no upstream text, for any user (SEC-INSP-10).
+Redaction only knows the secrets Entire sent; a token the upstream issued would pass it.
+
+| What happened                | Message                                                                                               |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| An answer outside 2xx        | `upstream returned HTTP 400 (application/json, 812 bytes) invalid_grant, status 400 (message hidden)` |
+| The same, nothing recognised | `upstream returned HTTP 502 (text/html, 1520 bytes, details hidden)`                                  |
+| A 2xx answer that isn't JSON | `upstream returned HTTP 200 with text/html that isn't valid JSON (details hidden)`                    |
+| No answer                    | `upstream request failed: <class>`                                                                    |
+
+- Content types, charsets and error codes come from fixed lists in `pkg/plugin/upstreamerror.go`; any
+  other value is left out or shown as `other`. A numeric `status` field is shown from 100 to 599.
+- `(message hidden)` means the body has a `message`, `detail`, `title` or `error_description`.
+- The class is `timeout`, `connection refused`, `dns`, `tls`, `redirect refused`, `too many redirects`,
+  `host policy`, `response too large` or `transport error`. For `host policy`, a fixed hint
+  names the default rules, and the plugin's log names the host and the rule ([host policy](host-policy.md#monitoring-refusals-sec-fr-08)).
+- The inspect route keeps the redacted detail for users who can edit manifests; it is off until gate C1
+  opens. Until then, call the API directly to read its error text.
 
 ## Monitoring
 

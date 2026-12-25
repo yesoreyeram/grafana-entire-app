@@ -104,6 +104,10 @@ func TestSameOriginRedirectKeepsCredentials(t *testing.T) {
 	}
 }
 
+// redirectRefusal is what every user is told about a redirect refused to
+// protect a credential: never its URL (SEC-INSP-10).
+const redirectRefusal = "upstream request failed: redirect refused"
+
 func TestRedirectLimit(t *testing.T) {
 	cases := map[string]struct {
 		hops    int
@@ -135,7 +139,7 @@ func TestRedirectLimit(t *testing.T) {
 			if c.wantErr != (res.Error != nil) {
 				t.Fatalf("error = %v, want error: %v", res.Error, c.wantErr)
 			}
-			if c.wantErr && !strings.Contains(res.Error.Error(), "stopped after 3 redirects") {
+			if c.wantErr && !strings.Contains(res.Error.Error(), "too many redirects") {
 				t.Fatalf("unexpected error: %v", res.Error)
 			}
 		})
@@ -153,7 +157,7 @@ func TestRedirectCarryingSecretToAnotherHostIsRefused(t *testing.T) {
 		"queries":[{"id":"q","request":{"path":"/stats"}}]}`)}
 
 	res := run(t, ds, `{"queryId":"q"}`)
-	if res.Error == nil || !strings.Contains(res.Error.Error(), "contains a credential") {
+	if res.Error == nil || res.Error.Error() != redirectRefusal {
 		t.Fatalf("expected the redirect to be refused, got %v", res.Error)
 	}
 	if strings.Contains(res.Error.Error(), "query-secret") {
@@ -212,11 +216,11 @@ func TestRedirectCarryingAnEncodedSecretIsRefused(t *testing.T) {
 			ds.source = staticSource{mustManifest(t, echoManifest)}
 
 			res := run(t, ds, `{"queryId":"echo"}`)
-			if res.Error == nil || !strings.Contains(res.Error.Error(), errSecretInRedirect.Error()) {
+			if res.Error == nil || res.Error.Error() != redirectRefusal {
 				t.Fatalf("error = %v, want the redirect refused", res.Error)
 			}
-			if strings.Contains(res.Error.Error(), echoed) {
-				t.Fatalf("error leaks the encoded key: %v", res.Error)
+			if detail := inspectedError(t, ds, `{"queryId":"echo"}`); detail != errSecretInRedirect.Error() {
+				t.Fatalf("detail = %q, want the cause without the URL", detail)
 			}
 			if other.hits.Load() != 0 {
 				t.Fatal("the other host received the key")
@@ -248,8 +252,11 @@ func TestCrossOriginRedirectOfABody(t *testing.T) {
 					}
 					return
 				}
-				if res.Error == nil || !strings.Contains(res.Error.Error(), errSecretInReplayedBody.Error()) {
+				if res.Error == nil || res.Error.Error() != redirectRefusal {
 					t.Fatalf("error = %v, want the redirect refused", res.Error)
+				}
+				if detail := inspectedError(t, ds, `{"queryId":"q"}`); detail != errSecretInReplayedBody.Error() {
+					t.Fatalf("detail = %q, want the cause without the URL", detail)
 				}
 				if other.hits.Load() != 0 {
 					t.Fatal("the other host received the body")

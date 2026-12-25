@@ -88,6 +88,18 @@ func runAs(t *testing.T, ds *Datasource, user *backend.User, headers map[string]
 	return resp.Responses["A"]
 }
 
+// inspectedError runs one query as the inspect route does for a registry
+// editor and returns its error, which quotes the upstream (SEC-INSP-10).
+func inspectedError(t *testing.T, ds *Datasource, queryJSON string) string {
+	t.Helper()
+	q := backend.DataQuery{RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()}}
+	res := ds.safeQuery(context.Background(), q, queryRun{access: requestAccess{user: registryEditor}, inspection: &inspection{}})
+	if res.Error == nil {
+		t.Fatal("the inspected query succeeded, want an error")
+	}
+	return res.Error.Error()
+}
+
 func TestQueryWithBasicAuthAndMapping(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if u, p, ok := r.BasicAuth(); !ok || u != "bob" || p != "pw" {
@@ -279,9 +291,11 @@ func TestQueryErrorsAreRedacted(t *testing.T) {
 	ds.source = staticSource{mustManifest(t, `{"name":"demo","auth":{"types":["apiKey"],"apiKey":{"in":"query","name":"key"}},
 		"queries":[{"id":"q","request":{"path":"/"}}]}`)}
 
-	res := run(t, ds, `{"queryId":"q"}`)
-	if res.Error == nil || strings.Contains(res.Error.Error(), "query-secret") || !strings.Contains(res.Error.Error(), "***") {
-		t.Fatalf("expected a redacted error, got %v", res.Error)
+	if res := run(t, ds, `{"queryId":"q"}`); res.Error == nil || strings.Contains(res.Error.Error(), "query-secret") {
+		t.Fatalf("error = %v, want one without the key", res.Error)
+	}
+	if detail := inspectedError(t, ds, `{"queryId":"q"}`); strings.Contains(detail, "query-secret") || !strings.Contains(detail, "bad key ***") {
+		t.Fatalf("detail = %q, want it redacted", detail)
 	}
 }
 

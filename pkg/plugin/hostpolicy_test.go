@@ -14,6 +14,11 @@ import (
 
 // SEC-FR-01: the host policy applies to queries, health checks and redirects.
 
+// hostPolicyRefusal is what every user is told: the refused host can come from
+// the upstream's redirect, so only the log and the inspect route name it
+// (SEC-INSP-10).
+const hostPolicyRefusal = "upstream request failed: host policy" + hostPolicyHint
+
 func TestDefaultHostPolicyRefusesLoopbackUpstream(t *testing.T) {
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -24,8 +29,11 @@ func TestDefaultHostPolicyRefusesLoopbackUpstream(t *testing.T) {
 	ds := newDSWith(t, testDeps(t).withPolicy(t, netguard.Config{}), srv.URL, map[string]any{}, nil)
 
 	res := run(t, ds, `{"queryId":"raw"}`)
-	if res.Error == nil || !strings.Contains(res.Error.Error(), "loopback") || res.Status != backend.StatusForbidden {
-		t.Fatalf("query = %v (status %d), want a 403 loopback refusal", res.Error, res.Status)
+	if res.Error == nil || !strings.Contains(res.Error.Error(), "host policy") || res.Status != backend.StatusForbidden {
+		t.Fatalf("query = %v (status %d), want a 403 host policy refusal", res.Error, res.Status)
+	}
+	if detail := inspectedError(t, ds, `{"queryId":"raw"}`); !strings.Contains(detail, "loopback") {
+		t.Errorf("detail = %q, want the loopback rule", detail)
 	}
 	m, err := manifest.Parse(`{"name":"demo","health":{"path":"/health"},"queries":[{"id":"raw","request":{"path":"/stats"}}]}`)
 	if err != nil {
@@ -63,8 +71,11 @@ func TestHostPolicyIsCheckedOnEveryRedirect(t *testing.T) {
 			}
 			ds := newDSWith(t, testDeps(t).withPolicy(t, tt.policy), from, map[string]any{}, nil)
 			res := run(t, ds, `{"queryId":"raw"}`)
-			if res.Error == nil || !strings.Contains(res.Error.Error(), tt.want) {
-				t.Fatalf("query error = %v, want %q", res.Error, tt.want)
+			if res.Error == nil || res.Error.Error() != hostPolicyRefusal {
+				t.Fatalf("query error = %v, want %q", res.Error, hostPolicyRefusal)
+			}
+			if detail := inspectedError(t, ds, `{"queryId":"raw"}`); !strings.Contains(detail, tt.want) {
+				t.Fatalf("detail = %q, want %q", detail, tt.want)
 			}
 		})
 	}
@@ -112,15 +123,19 @@ func TestHTTPSRequiredUnlessAdminAllowsHTTP(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			before := target.hits.Load()
-			res := run(t, newDSWith(t, testDeps(t).withPolicy(t, tt.policy), tt.url, tt.jsonData, nil), `{"queryId":"raw"}`)
+			ds := newDSWith(t, testDeps(t).withPolicy(t, tt.policy), tt.url, tt.jsonData, nil)
+			res := run(t, ds, `{"queryId":"raw"}`)
 			if tt.want == "" {
 				if res.Error != nil {
 					t.Fatalf("query failed: %v", res.Error)
 				}
 				return
 			}
-			if res.Error == nil || !strings.Contains(res.Error.Error(), tt.want) || res.Status != backend.StatusForbidden {
-				t.Fatalf("query = %v (status %d), want a 403 containing %q", res.Error, res.Status, tt.want)
+			if res.Error == nil || res.Error.Error() != hostPolicyRefusal || res.Status != backend.StatusForbidden {
+				t.Fatalf("query = %v (status %d), want a 403 %q", res.Error, res.Status, hostPolicyRefusal)
+			}
+			if detail := inspectedError(t, ds, `{"queryId":"raw"}`); !strings.Contains(detail, tt.want) {
+				t.Errorf("detail = %q, want %q", detail, tt.want)
 			}
 			if target.hits.Load() != before {
 				t.Error("the http upstream was called")
@@ -138,7 +153,7 @@ func TestHealthCheckRequiresHTTPS(t *testing.T) {
 	}
 	ds.source = staticSource{m}
 	health, _ := ds.CheckHealth(context.Background(), &backend.CheckHealthRequest{})
-	if health.Status != backend.HealthStatusError || !strings.Contains(health.Message, "use https") {
+	if health.Status != backend.HealthStatusError || health.Message != hostPolicyRefusal {
 		t.Errorf("health = %+v, want an http refusal", health)
 	}
 	if target.hits.Load() != 0 {

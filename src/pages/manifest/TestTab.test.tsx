@@ -70,13 +70,17 @@ describe('TestTab request view (UI-FR-06)', () => {
   it('shows the request that failed next to the error', async () => {
     mockFetch(
       throwError(() => ({
-        data: { results: { A: { error: 'api.example.com returned 401: bad key', frames: [frame(401)] } } },
+        data: {
+          results: {
+            A: { error: 'upstream returned HTTP 401 (text/plain, 7 bytes, details hidden)', frames: [frame(401)] },
+          },
+        },
       }))
     );
 
     const details = await runTest();
 
-    expect(screen.getByText('api.example.com returned 401: bad key')).toBeInTheDocument();
+    expect(screen.getByText('upstream returned HTTP 401 (text/plain, 7 bytes, details hidden)')).toBeInTheDocument();
     expect(within(details).getByText('HTTP 401')).toBeInTheDocument();
   });
 
@@ -329,11 +333,11 @@ describe('TestTab response details (SEC-INSP-07)', () => {
   });
 
   it('shows a failed query of the route next to its details', async () => {
-    mockRoutes({ [INSPECT_URL]: inspectAnswer({ error: 'api.example.com returned 502', status: 502 }) });
+    mockRoutes({ [INSPECT_URL]: inspectAnswer({ error: 'upstream returned HTTP 502 (empty body)', status: 502 }) });
 
     await runAs(true);
 
-    expect(screen.getByText('api.example.com returned 502')).toBeInTheDocument();
+    expect(screen.getByText('upstream returned HTTP 502 (empty body)')).toBeInTheDocument();
     expect(screen.getByText('Response details')).toBeInTheDocument();
   });
 

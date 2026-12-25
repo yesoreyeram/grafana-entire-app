@@ -68,7 +68,7 @@ test('the backend refuses param values that do not fit their type', async ({ pag
   const fromVariable = (await (await runTodos({ completed: 'maybe' }, { variableParams: ['completed'] })).json())
     .results.A;
   // The value passes the options check and reaches the API, which answers for itself.
-  expect(fromVariable.error).toContain('returned 400');
+  expect(fromVariable.error).toContain('upstream returned HTTP 400');
   expect(fromVariable.error).not.toContain('must be one of the options');
 
   const valid = (await (await runTodos({ completed: 'true' })).json()).results.A;

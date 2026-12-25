@@ -89,11 +89,12 @@ func TestQueryErrorHidesOverlappingSecrets(t *testing.T) {
 	ds.source = staticSource{mustManifest(t, echoManifest)}
 
 	res := run(t, ds, `{"queryId":"echo"}`)
-	if res.Error == nil || !strings.Contains(res.Error.Error(), "bad credential Bearer "+masked) {
-		t.Fatalf("error = %v, want the upstream error with the token masked", res.Error)
+	if res.Error == nil || strings.Contains(res.Error.Error(), "private-token") {
+		t.Fatalf("error = %v, want one without the token", res.Error)
 	}
-	if strings.Contains(res.Error.Error(), "private-token") {
-		t.Fatalf("error leaks the end of the token: %v", res.Error)
+	detail := inspectedError(t, ds, `{"queryId":"echo"}`)
+	if !strings.Contains(detail, "bad credential Bearer "+masked) || strings.Contains(detail, "private-token") {
+		t.Fatalf("detail = %q, want the upstream error with the token masked", detail)
 	}
 }
 
@@ -160,7 +161,7 @@ func TestRedirectCarryingBasicCredentialIsRefused(t *testing.T) {
 			ds.source = staticSource{mustManifest(t, echoManifest)}
 
 			res := run(t, ds, `{"queryId":"echo"}`)
-			if res.Error == nil || !strings.Contains(res.Error.Error(), "contains a credential") {
+			if res.Error == nil || res.Error.Error() != redirectRefusal {
 				t.Fatalf("error = %v, want the redirect refused", res.Error)
 			}
 			if strings.Contains(res.Error.Error(), strings.TrimRight(basic, "=")) {

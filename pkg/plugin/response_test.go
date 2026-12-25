@@ -116,13 +116,14 @@ func TestQueryResponseErrors(t *testing.T) {
 		status      int
 		contentType string
 		body        string
-		wantErr     string
+		wantErr     string // for everyone
+		wantDetail  string // on the inspect route
 	}{
-		"login page instead of JSON": {http.StatusOK, "text/html", "<html>login</html>", `returned 200: expected a JSON response but got content type "text/html": <html>login</html>`},
-		"invalid JSON":               {http.StatusOK, "application/json", `{"a":`, "returned 200: the application/json response is not valid JSON"},
-		"upstream error":             {http.StatusServiceUnavailable, "text/plain", "down for maintenance", "returned 503: down for maintenance"},
-		"upstream error, no body":    {http.StatusInternalServerError, "", "", "returned 500: (empty body)"},
-		"secret echoed in the body":  {http.StatusOK, "text/plain", "key k1-secret rejected", "key *** rejected"},
+		"login page instead of JSON": {http.StatusOK, "text/html", "<html>login</html>", "upstream returned HTTP 200 with text/html that isn't valid JSON (details hidden)", `returned 200: expected a JSON response but got content type "text/html": <html>login</html>`},
+		"invalid JSON":               {http.StatusOK, "application/json", `{"a":`, "upstream returned HTTP 200 with application/json that isn't valid JSON (details hidden)", "returned 200: the application/json response is not valid JSON"},
+		"upstream error":             {http.StatusServiceUnavailable, "text/plain", "down for maintenance", "upstream returned HTTP 503 (text/plain, 20 bytes, details hidden)", "returned 503: down for maintenance"},
+		"upstream error, no body":    {http.StatusInternalServerError, "", "", "upstream returned HTTP 500 (empty body)", "returned 500: (empty body)"},
+		"secret echoed in the body":  {http.StatusOK, "text/plain", "key k1-secret rejected", "upstream returned HTTP 200 with text/plain that isn't valid JSON (details hidden)", "key *** rejected"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -137,11 +138,11 @@ func TestQueryResponseErrors(t *testing.T) {
 			ds := newDS(t, srv.URL, map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": "k1-secret"})
 
 			res := run(t, ds, `{"queryId":"raw"}`)
-			if res.Error == nil || !strings.Contains(res.Error.Error(), c.wantErr) {
-				t.Fatalf("error = %v, want containing %q", res.Error, c.wantErr)
+			if res.Error == nil || res.Error.Error() != c.wantErr {
+				t.Fatalf("error = %v, want %q", res.Error, c.wantErr)
 			}
-			if strings.Contains(res.Error.Error(), "k1-secret") {
-				t.Fatalf("error leaks the secret: %v", res.Error)
+			if detail := inspectedError(t, ds, `{"queryId":"raw"}`); !strings.Contains(detail, c.wantDetail) || strings.Contains(detail, "k1-secret") {
+				t.Fatalf("detail = %q, want containing %q and no secret", detail, c.wantDetail)
 			}
 			if res.ErrorSource != backend.ErrorSourceDownstream {
 				t.Fatalf("error source = %q, want downstream", res.ErrorSource)
@@ -166,7 +167,7 @@ func TestQueryFailsCleanlyOnOversizedResponse(t *testing.T) {
 	ds := newDS(t, srv.URL, map[string]any{}, nil)
 
 	res := run(t, ds, `{"queryId":"raw"}`)
-	if res.Error == nil || !strings.Contains(res.Error.Error(), "response is too large: the limit is 20 MiB") {
+	if res.Error == nil || !strings.Contains(res.Error.Error(), "response too large (the limit is 20 MiB)") {
 		t.Fatalf("error = %v, want a size-limit error", res.Error)
 	}
 }

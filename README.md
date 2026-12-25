@@ -369,9 +369,16 @@ against one row. Both are checked when the manifest is validated, so a path that
 `query "users": frame.rows: path "data.users" must start with $`.
 
 **Responses:** bodies are parsed as JSON whatever their content type, since many APIs label JSON as
-`text/plain`. A body that isn't JSON fails the query with the host, status and content type, for
-example `api.example.com returned 200: expected a JSON response but got content type "text/html"`.
-Responses over 20 MiB fail with a size-limit error.
+`text/plain`. A body that isn't JSON fails the query with the status and content type, for example
+`upstream returned HTTP 200 with text/html that isn't valid JSON (details hidden)`. Responses over
+20 MiB fail with a size-limit error.
+
+**Upstream errors:** error messages never quote what the upstream sent, because an answer can hold
+credentials that Entire can't recognise. They give the status, content type and size, a well-known
+error code when there is one, and say when a message was hidden, for example
+`upstream returned HTTP 400 (application/json, 812 bytes) invalid_grant (message hidden)`. A request
+that got no answer names only the kind of failure, for example `upstream request failed: timeout`. See
+[inspect access](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md#error-messages).
 
 **Connection limits:** each connection has a request timeout (default 30 s, up to 120 s) and a
 response size limit (default and maximum 20 MiB), set under **Limits** in its settings. Out-of-range

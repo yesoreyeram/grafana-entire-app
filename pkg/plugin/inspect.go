@@ -122,6 +122,16 @@ func (r queryRun) inspectOutcome(asked bool) inspectOutcome {
 	}
 }
 
+// upstreamMessage words a failed upstream request: with what the upstream sent
+// on the inspect route only, without any of its text for every other query
+// (SEC-INSP-10).
+func (r queryRun) upstreamMessage(err error) string {
+	if r.inspection != nil {
+		return upstreamDetail(err)
+	}
+	return err.Error()
+}
+
 // inspection receives the details of one HTTP exchange. They stay out of the
 // frame, so no code path that returns or stores a frame can leak them.
 type inspection struct {

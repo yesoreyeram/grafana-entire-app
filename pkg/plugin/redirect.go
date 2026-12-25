@@ -18,13 +18,20 @@ const maxRedirects = 3
 // again.
 const maxURLDecodes = 3
 
+// errTooManyRedirects stops a request at maxRedirects.
+var errTooManyRedirects = fmt.Errorf("stopped after %d redirects", maxRedirects)
+
+// errRedirectRefused is wrapped by every redirect refused to protect the
+// connection's credentials.
+var errRedirectRefused = errors.New("redirect to another host refused")
+
 // errSecretInRedirect stops a redirect to another origin whose URL carries a
 // credential, e.g. an API key the upstream echoed into the Location header.
-var errSecretInRedirect = errors.New("redirect to another host refused: its URL contains a credential of this connection")
+var errSecretInRedirect = fmt.Errorf("%w: its URL contains a credential of this connection", errRedirectRefused)
 
 // errSecretInReplayedBody stops a 307 or 308 redirect to another origin that
 // would send the request body there again with a credential in it.
-var errSecretInReplayedBody = errors.New("redirect to another host refused: the request body it repeats contains a credential of this connection")
+var errSecretInReplayedBody = fmt.Errorf("%w: the request body it repeats contains a credential of this connection", errRedirectRefused)
 
 // credentialHeaders always carry credentials and are dropped when a redirect
 // leaves the connection's origin, whatever their value.
@@ -41,7 +48,7 @@ var credentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie
 func redirectPolicy(credentials func() []string) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) > maxRedirects {
-			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+			return errTooManyRedirects
 		}
 		if sameOrigin(req.URL, via[0].URL) {
 			return nil
@@ -66,12 +73,12 @@ func checkReplayedBody(req *http.Request, forms []string) error {
 	}
 	body, err := req.GetBody()
 	if err != nil {
-		return fmt.Errorf("could not check the request body before a redirect: %w", err)
+		return fmt.Errorf("%w: could not check the request body it repeats: %w", errRedirectRefused, err)
 	}
 	defer func() { _ = body.Close() }()
 	b, err := io.ReadAll(body)
 	if err != nil {
-		return fmt.Errorf("could not check the request body before a redirect: %w", err)
+		return fmt.Errorf("%w: could not check the request body it repeats: %w", errRedirectRefused, err)
 	}
 	if containsForm(string(b), forms) {
 		return errSecretInReplayedBody

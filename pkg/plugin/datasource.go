@@ -266,10 +266,10 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	rec.upstream = &ex.response
 	meta := ex.meta(origin{manifest: m.Name, revision: r.Revision, draft: qm.Draft})
 	if netguard.IsBlocked(err) {
-		return withMeta(userError(backend.StatusForbidden, d.redact(err.Error())), q.RefID, meta)
+		return withMeta(userError(backend.StatusForbidden, d.redact(run.upstreamMessage(err))), q.RefID, meta)
 	}
 	if err != nil {
-		return withMeta(d.upstreamFailure(err), q.RefID, meta)
+		return withMeta(d.upstreamFailure(err, run), q.RefID, meta)
 	}
 	frame, err := toFrame(qt.ID, qt.Frame, res.body)
 	if err != nil {
@@ -350,7 +350,8 @@ func (d *Datasource) checkManifestHealth(ctx context.Context, m *manifest.Manife
 
 // unhealthy reports a failed health check with its source (REL-FR-01).
 // Grafana expects health failures in the result, not as an error; the message
-// is redacted because it can echo upstream responses.
+// quotes no upstream text (SEC-INSP-10) and is redacted because it can quote
+// the connection's settings.
 func (d *Datasource) unhealthy(err error) (*backend.CheckHealthResult, error) {
 	return &backend.CheckHealthResult{
 		Status:      backend.HealthStatusError,
@@ -409,15 +410,15 @@ func (d *Datasource) manifestResource(ctx context.Context, req *backend.CallReso
 	})
 }
 
-// upstreamFailure words a failed upstream request. A timeout says so and gets
-// a gateway-timeout status, whichever timer fired first: the HTTP client's or
-// the request context's (HTTP-NFR-01).
-func (d *Datasource) upstreamFailure(err error) backend.DataResponse {
-	msg := d.redact(err.Error())
+// upstreamFailure answers a query whose upstream request failed. A timeout
+// gets a gateway-timeout status, whichever timer fired first: the HTTP
+// client's or the request context's (HTTP-NFR-01).
+func (d *Datasource) upstreamFailure(err error, run queryRun) backend.DataResponse {
+	status := backend.StatusBadGateway
 	if isTimeout(err) {
-		return backend.ErrDataResponseWithSource(backend.StatusTimeout, backend.ErrorSourceDownstream, "upstream request timeout: "+msg)
+		status = backend.StatusTimeout
 	}
-	return backend.ErrDataResponseWithSource(backend.StatusBadGateway, backend.ErrorSourceDownstream, msg)
+	return backend.ErrDataResponseWithSource(status, backend.ErrorSourceDownstream, d.redact(run.upstreamMessage(err)))
 }
 
 func isTimeout(err error) bool {

@@ -17,7 +17,8 @@ import (
 // use their own, possibly lower, limit (HTTP-NFR-02).
 const maxResponseBytes int64 = models.MaxResponseLimitMiB << 20
 
-// maxErrorBodyChars is how much of a failed response's body an error message quotes (HTTP-FR-05).
+// maxErrorBodyChars is how much of a failed response's body the detail of an
+// error quotes (HTTP-FR-05).
 const maxErrorBodyChars = 200
 
 // errResponseTooLarge marks a response that exceeds maxResponseBytes.
@@ -37,25 +38,26 @@ type upstreamResponse struct {
 
 // doJSON sends the request and decodes a JSON response of at most limit bytes.
 // An empty body decodes to nil. The status and size are set whenever a
-// response arrived, also when it is an error. Error messages quote the body
-// with redact applied before the quote is cut (AUTH-NFR-01).
+// response arrived, also when it is an error. Errors are upstreamErrors: their
+// message quotes no upstream text (SEC-INSP-10), and their detail quotes the
+// body with redact applied before the quote is cut (AUTH-NFR-01).
 func doJSON(client *http.Client, req *http.Request, limit int64, redact redactFunc) (upstreamResponse, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return upstreamResponse{}, withoutRedirectURL(err)
+		return upstreamResponse{}, transportFailure(withoutRedirectURL(err), limit)
 	}
 	defer resp.Body.Close()
 	out := upstreamResponse{status: resp.StatusCode, header: resp.Header}
 	b, err := readBody(resp.Body, limit)
 	if err != nil {
-		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
+		return out, transportFailure(fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err), limit)
 	}
 	out.bytes, out.raw = len(b), b
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b, redact))
+		return out, statusFailure(out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b, redact)))
 	}
 	if out.body, err = decodeJSON(b, resp.Header.Get("Content-Type"), redact); err != nil {
-		return out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err)
+		return out, notJSONFailure(out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err))
 	}
 	return out, nil
 }
@@ -137,7 +139,7 @@ func describeMediaType(mt string) string {
 	return fmt.Sprintf("%q", mt)
 }
 
-// errorSnippet quotes the start of a response body for an error message. The
+// errorSnippet quotes the start of a response body for an error's detail. The
 // body is redacted before the quote is cut, so a secret the upstream echoes
 // across the cut can't leave its first characters behind (AUTH-NFR-01);
 // callers still redact the final message, which also names the host.

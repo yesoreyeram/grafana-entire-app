@@ -52,8 +52,9 @@ self-hosted APIs live there; deny them with `denied_hosts` if connections must s
 - **When dialing**, the plugin resolves the name itself and connects only to addresses the policy
   allows. The checked address is the address connected to, so a DNS answer that changes between
   check and connect (DNS rebinding) can't get through.
-- A refused request fails with HTTP 403 and a message naming the host and the rule, not the
-  resolved address.
+- A refused request fails with HTTP 403 and `upstream request failed: host policy`. The host can come
+  from an upstream's redirect, so only the plugin's log names it, with the rule
+  ([inspect access](inspect-access.md#error-messages)). SQL connections still name the host and the rule.
 - An invalid policy fails closed: every connection reports the config error and sends nothing.
 
 ## Monitoring refusals (SEC-FR-08)

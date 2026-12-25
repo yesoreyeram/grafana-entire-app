@@ -128,9 +128,12 @@ func TestQueryErrorsHideEchoedCredentials(t *testing.T) {
 	if res.Error == nil {
 		t.Fatal("want an upstream error")
 	}
-	msg := res.Error.Error()
-	if strings.Contains(msg, basicCredential("reader", "long-password")) || !strings.Contains(msg, "Basic ***") {
-		t.Fatalf("error = %q, want the echoed Basic credential redacted", msg)
+	basic := basicCredential("reader", "long-password")
+	if msg := res.Error.Error(); strings.Contains(msg, basic) {
+		t.Fatalf("error = %q, leaks the Basic credential", msg)
+	}
+	if detail := inspectedError(t, ds, `{"queryId":"q"}`); strings.Contains(detail, basic) || !strings.Contains(detail, "Basic ***") {
+		t.Fatalf("detail = %q, want the echoed Basic credential redacted", detail)
 	}
 }
 
@@ -334,10 +337,11 @@ func TestErrorsHideASecretThatCrossesTheSnippetCut(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for where, msg := range map[string]string{"query": res.Error.Error(), "health": health.Message} {
-				if !strings.Contains(msg, strings.Repeat("e", 190)+"**") {
-					t.Errorf("%s error = %q, want the quote cut inside the mask", where, msg)
-				}
+			detail := inspectedError(t, ds, `{"queryId":"q"}`)
+			if !strings.Contains(detail, strings.Repeat("e", 190)+"**") {
+				t.Errorf("detail = %q, want the quote cut inside the mask", detail)
+			}
+			for where, msg := range map[string]string{"query": res.Error.Error(), "health": health.Message, "detail": detail} {
 				if strings.Contains(msg, tt.echoed[:3]) {
 					t.Errorf("%s error = %q, leaks the start of the secret", where, msg)
 				}
