@@ -87,6 +87,16 @@ func (d *Datasource) redact(s string) string {
 	return maskForms(s, secretForms(d.credentials()))
 }
 
+// bulkRedactor returns redact for text that is redacted in many pieces, such
+// as every string of a body: it lists the secrets' forms once.
+func (d *Datasource) bulkRedactor() redactFunc {
+	if d.hasShortSecret() {
+		return d.redact
+	}
+	forms := secretForms(d.credentials())
+	return func(s string) string { return maskForms(s, forms) }
+}
+
 // secretMarginBytes bounds the longest secret form redaction must find whole
 // when a body is redacted in a window rather than in full: room for any
 // credential up to a large PEM key.

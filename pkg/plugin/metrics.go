@@ -27,11 +27,13 @@ type queryObserver interface {
 }
 
 // connectionObserver is what a connection records: its queries, its host
-// policy refusals and the requests to inspect a response.
+// policy refusals, the requests to inspect a response and the previews that
+// hide part of one.
 type connectionObserver interface {
 	queryObserver
 	refusalObserver
 	inspectObserver
+	previewObserver
 }
 
 // cacheObserver records how the registry answered a resolve.
@@ -54,6 +56,7 @@ type runtimeMetrics struct {
 	cacheErrors   prometheus.Counter
 	refusals      *prometheus.CounterVec
 	inspects      *prometheus.CounterVec
+	previews      *prometheus.CounterVec
 }
 
 // newRuntimeMetrics creates the collectors and registers them on reg.
@@ -101,8 +104,13 @@ func newRuntimeMetrics(reg prometheus.Registerer) *runtimeMetrics {
 			Name:      "inspect_total",
 			Help:      "HTTP queries that asked for upstream response details, by outcome (shown, refused or unavailable from the inspect route; withheld or alert from queries).",
 		}, []string{"outcome"}),
+		previews: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: metricsNamespace,
+			Name:      "preview_masked_total",
+			Help:      "Body previews of the inspect route that hide part of an upstream body, by site (inspect or error) and kind (key: credential-like names; invalid_json or limit: the preview stops early).",
+		}, []string{"site", "kind"}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.responseBytes, m.cacheHits, m.cacheMisses, m.cacheErrors, m.refusals, m.inspects)
+	reg.MustRegister(m.requests, m.duration, m.responseBytes, m.cacheHits, m.cacheMisses, m.cacheErrors, m.refusals, m.inspects, m.previews)
 	return m
 }
 
@@ -133,6 +141,12 @@ func (m *runtimeMetrics) hostRefused(rule netguard.Rule, connector string) {
 // runs count too: the outcome is the only label, so they add no series.
 func (m *runtimeMetrics) observeInspect(outcome inspectOutcome) {
 	m.inspects.WithLabelValues(string(outcome)).Inc()
+}
+
+// observePreviewMasked counts a body preview that hides part of the body
+// (SEC-INSP-08); both labels are fixed sets.
+func (m *runtimeMetrics) observePreviewMasked(site previewSite, change previewChange) {
+	m.previews.WithLabelValues(string(site), string(change)).Inc()
 }
 
 func (m *runtimeMetrics) cacheHit()   { m.cacheHits.Inc() }
@@ -183,6 +197,7 @@ type nopMetrics struct{}
 func (nopMetrics) observeQuery(*queryRecord, backend.DataResponse, time.Duration) {}
 func (nopMetrics) hostRefused(netguard.Rule, string)                              {}
 func (nopMetrics) observeInspect(inspectOutcome)                                  {}
+func (nopMetrics) observePreviewMasked(previewSite, previewChange)                {}
 func (nopMetrics) cacheHit()                                                      {}
 func (nopMetrics) cacheMiss()                                                     {}
 func (nopMetrics) cacheError()                                                    {}

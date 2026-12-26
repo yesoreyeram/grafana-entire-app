@@ -40,6 +40,11 @@
 - [ ] R6 lives in #70 ("Pre-upgrade Grafana query-cache entries"); the CHANGELOG of the release carries the admin cleanup note until that item ships.
 - [ ] Phase 3 waits for RFC 0004 (#69, on hold); until then `CanInspect` uses `CanUseDrafts`.
 - [ ] RFC 0013 (#84): once both are built, check that its `registry_editor` bypass and this route agree, and that its text no longer treats `inspect` as a cache bypass on `QueryData`.
+- [x] Phase 2 as built (#114), stricter or simpler than §6.4 and §9 where they left room: the body is read
+      up to 1 MiB in one pass, not in a doubling window, because a sibling after the window can decide what is
+      masked; in an object that breaks off, `code` and a plain `value`/`val`/`data` without a label are masked;
+      counter names (`max_tokens`) come from the fixed vocabulary too; neutral keys go through the string rules;
+      no preview is computed outside the inspect route, so `entire_preview_masked_total` has no `health` site.
 - [ ] Inferred columns stay as today until the #70 item "Inferred columns: no upstream credential reaches viewers through unmapped frames" is designed.
 
 ## 1. Summary

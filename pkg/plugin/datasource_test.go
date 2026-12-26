@@ -93,7 +93,7 @@ func runAs(t *testing.T, ds *Datasource, user *backend.User, headers map[string]
 func inspectedError(t *testing.T, ds *Datasource, queryJSON string) string {
 	t.Helper()
 	q := backend.DataQuery{RefID: "A", JSON: []byte(queryJSON), TimeRange: backend.TimeRange{From: time.Now().Add(-time.Hour), To: time.Now()}}
-	res := ds.safeQuery(context.Background(), q, queryRun{access: requestAccess{user: registryEditor}, inspection: &inspection{}})
+	res := ds.safeQuery(context.Background(), q, queryRun{access: requestAccess{user: registryEditor}, inspection: &inspection{bodies: ds.bodyPreviewer()}})
 	if res.Error == nil {
 		t.Fatal("the inspected query succeeded, want an error")
 	}

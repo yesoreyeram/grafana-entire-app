@@ -260,9 +260,9 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	creds := credentialsOf(m)
 	ex := exchange{request: summarizeRequest(req, creds, d.redact)}
 	started := d.clock()
-	res, err := doJSON(d.client, req, d.responseLimit, d.redact)
+	res, err := doJSON(d.client, req, d.responseLimit, run.quoteBody())
 	ex.response = responseSummary{Status: res.status, Bytes: res.bytes, DurationMs: durationMs(d.clock().Sub(started))}
-	run.inspection.record(ex, res, creds, d.redact)
+	run.inspection.record(ex, res, creds)
 	rec.upstream = &ex.response
 	meta := ex.meta(origin{manifest: m.Name, revision: r.Revision, draft: qm.Draft})
 	if netguard.IsBlocked(err) {
@@ -342,7 +342,7 @@ func (d *Datasource) checkManifestHealth(ctx context.Context, m *manifest.Manife
 	if err != nil {
 		return d.unhealthy(err)
 	}
-	if _, err := doJSON(d.client, req, d.responseLimit, d.redact); err != nil {
+	if _, err := doJSON(d.client, req, d.responseLimit, hideBody); err != nil {
 		return d.unhealthy(err)
 	}
 	return &backend.CheckHealthResult{Status: backend.HealthStatusOk, Message: fmt.Sprintf("Connected to %s using manifest %s", req.URL.Host, m.Name)}, nil

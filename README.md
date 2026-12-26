@@ -85,13 +85,15 @@ The backend exports Prometheus metrics through Grafana at
 | `entire_registry_cache_errors_total`           | counter   |                                                     |
 | `entire_host_policy_refusals_total`            | counter   | `rule`, `connector`                                 |
 | `entire_inspect_total`                         | counter   | `outcome`                                           |
+| `entire_preview_masked_total`                  | counter   | `site`, `kind`                                      |
 
 Labels are bounded by the registry: a query id is used only when the manifest declares it (else
 `unknown`), `status_class` is `2xx` to `5xx`, `error_source` is `none`, `downstream` or `plugin`,
 `rule` and `connector` are the fixed sets of the [host policy](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/host-policy.md#monitoring-refusals-sec-fr-08),
 `outcome` is one of five [inspect outcomes](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md#monitoring),
+`site` and `kind` say where a body preview hid something and why (same page),
 and URLs, parameter values and connection ids are never labels. Draft runs from the Test tab are
-counted only in `entire_inspect_total`.
+counted only in `entire_inspect_total` and `entire_preview_masked_total`.
 
 Every failed query, Save & test and resource call names its error source, as Grafana's plugin SLOs
 expect: `plugin` when Entire itself failed (the registry can't be read, the connection was closed
@@ -415,8 +417,10 @@ or port drops the auth headers and every header carrying a secret; a redirect wh
 secret (for example an echoed API key) is refused. A secret connection field is read only from
 `secureJsonData`; if a readable copy sits in `jsonData.config` (the field became `secret` later, or
 the value was written through the API), the connection editor removes it on the next save and asks
-for the value again. A query's result never carries the upstream's raw headers or body, whoever runs it
-([Inspect access](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md)).
+for the value again. A query's result never carries the upstream's raw headers or body, whoever runs it.
+Where they are shown to users who can edit manifests, credentials the upstream issued are masked too:
+only a few headers show a value, and values under names like `access_token` or `password` read `***`
+([Inspect access](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md#what-editors-see)).
 
 ## Layout
 

@@ -18,7 +18,7 @@ import (
 // decodeBody decodes a response body the way doJSON does.
 func decodeBody(t *testing.T, body string) any {
 	t.Helper()
-	v, err := decodeJSON([]byte(body), "application/json", redactWords("s3cret"))
+	v, err := decodeJSON([]byte(body), "application/json", hideBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestStringAndTimeFieldsReadJSONNumbers(t *testing.T) {
 }
 
 func TestDecodeJSONKeepsNumbersAndRejectsTrailingData(t *testing.T) {
-	got, err := decodeJSON([]byte(`{"id": 9007199254740993, "f": 0.1}`), "application/json", redactWords("s3cret"))
+	got, err := decodeJSON([]byte(`{"id": 9007199254740993, "f": 0.1}`), "application/json", hideBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,12 +180,12 @@ func TestDecodeJSONKeepsNumbersAndRejectsTrailingData(t *testing.T) {
 		t.Fatalf("decodeJSON = %#v, want %#v", got, want)
 	}
 	for _, body := range []string{`{"a":1} {"b":2}`, `[1]]`, `1 x`} {
-		if _, err := decodeJSON([]byte(body), "application/json", redactWords("s3cret")); err == nil ||
+		if _, err := decodeJSON([]byte(body), "application/json", hideBody); err == nil ||
 			!strings.Contains(err.Error(), "invalid data after the top-level value") {
 			t.Errorf("decodeJSON(%q) error = %v, want trailing data refused", body, err)
 		}
 	}
-	if v, err := decodeJSON([]byte("{\"a\":1}\n  \n"), "application/json", nil); err != nil || v == nil {
+	if v, err := decodeJSON([]byte("{\"a\":1}\n  \n"), "application/json", hideBody); err != nil || v == nil {
 		t.Errorf("trailing whitespace: %v %v", v, err)
 	}
 }

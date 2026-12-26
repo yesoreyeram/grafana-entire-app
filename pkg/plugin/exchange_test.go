@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -90,11 +91,11 @@ func TestSummaryHeaders(t *testing.T) {
 
 	got := summaryHeaders(h, creds, redactWords("s3cret"))
 	want := []headerSummary{
-		{"Accept", "application/json"},
-		{"Authorization", masked},
-		{"X-Api-Key", masked},
-		{"X-Multi", "a, b"},
-		{"X-Tenant", "tenant-***"},
+		{Name: "Accept", Value: "application/json"},
+		{Name: "Authorization", Value: masked},
+		{Name: "X-Api-Key", Value: masked},
+		{Name: "X-Multi", Value: "a, b"},
+		{Name: "X-Tenant", Value: "tenant-***"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("summaryHeaders() = %v, want %v", got, want)
@@ -240,7 +241,7 @@ func TestQueryWithoutResponseHasNoStatus(t *testing.T) {
 	}
 }
 
-func TestPreview(t *testing.T) {
+func TestQuoteBody(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -255,9 +256,9 @@ func TestPreview(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := preview([]byte(tt.body), redactWords("s3cret"))
+			got := quoteBody([]byte(tt.body), false, redactWords("s3cret"))
 			if got != tt.want || !utf8.ValidString(got) {
-				t.Fatalf("preview() = %.60q…, want %.60q…", got, tt.want)
+				t.Fatalf("quoteBody() = %.60q…, want %.60q…", got, tt.want)
 			}
 			if strings.Contains(got, "s3c") {
 				t.Fatalf("preview leaks the start of a secret: %q", got)
@@ -272,41 +273,32 @@ func TestResponseSummaryInspect(t *testing.T) {
 		status: http.StatusOK,
 		header: http.Header{
 			"Content-Type": {"application/json"},
-			"Set-Cookie":   {"session=abc", "csrf=def"},
 			"X-Api-Key":    {"echoed"},
-			"X-Request-Id": {"req-s3cret-1"},
+			"X-Request-Id": {"req-1"},
 		},
-		raw: []byte(`{"token":"s3cret","n":1}`),
+		raw: []byte(`{"echo":"s3cret","access_token":"abc123","n":1}`),
 	}
+	bodies := bodyPreviewer{redact: redactWords("s3cret"), metrics: nopMetrics{}}
 	var got responseSummary
-	got.inspect(res, creds, redactWords("s3cret"))
+	got.inspect(res, creds, bodies)
 
-	want := []headerSummary{
-		{"Content-Type", "application/json"},
-		{"Set-Cookie", masked},
-		{"X-Api-Key", masked},
-		{"X-Request-Id", "req-***-1"},
+	want := responseSummary{
+		Headers:      []headerSummary{{Name: "Content-Type", Value: "application/json"}, {Name: "X-Api-Key", Value: masked, Hidden: hiddenCredential}},
+		OtherHeaders: 1,
+		Body:         `{"echo":"***","access_token":"***","n":1}`,
 	}
-	if len(got.Headers) != len(want) {
-		t.Fatalf("headers = %v, want %v", got.Headers, want)
-	}
-	for i := range want {
-		if got.Headers[i] != want[i] {
-			t.Errorf("header %d = %v, want %v", i, got.Headers[i], want[i])
-		}
-	}
-	if got.Body != `{"token":"***","n":1}` {
-		t.Errorf("body = %q", got.Body)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("summary = %+v, want %+v", got, want)
 	}
 
 	var none responseSummary
-	none.inspect(upstreamResponse{}, creds, redactWords("s3cret"))
+	none.inspect(upstreamResponse{}, creds, bodies)
 	if none.Headers != nil || none.Body != "" {
 		t.Errorf("no response: summary = %+v, want no headers or body", none)
 	}
 }
 
-// FuzzPreview checks that a preview is valid UTF-8, never longer than the
+// FuzzPreview checks that the quote of a request body is valid UTF-8, never longer than the
 // limit plus the ellipsis and never contains a secret, wherever it sits.
 func FuzzPreview(f *testing.F) {
 	f.Add([]byte(`{"token":"s3cret"}`), "s3cret")
@@ -316,7 +308,7 @@ func FuzzPreview(f *testing.F) {
 		if len(secret) < 3 || len(secret) > 1<<10 || strings.Contains(secret, "*") || !utf8.ValidString(secret) {
 			t.Skip()
 		}
-		got := preview(body, redactWords(secret))
+		got := quoteBody(body, false, redactWords(secret))
 		if !utf8.ValidString(got) {
 			t.Fatalf("preview is not valid UTF-8: %q", got)
 		}

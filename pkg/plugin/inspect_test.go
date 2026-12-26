@@ -164,8 +164,8 @@ func TestInspectRouteReportsTheRedactedExchange(t *testing.T) {
 					t.Errorf("the answer leaks %q: %s", leak, res.Body)
 				}
 			}
-			if !strings.Contains(string(res.Body), `{"name":"X-Trace","value":"***"}`) {
-				t.Errorf("the answer lacks the redacted response header: %s", res.Body)
+			if strings.Contains(string(res.Body), "X-Trace") || out.Response.OtherHeaders != 1 {
+				t.Errorf("X-Trace is not only counted: %s", res.Body)
 			}
 			var frame data.Frame
 			if err := json.Unmarshal(out.Frame, &frame); err != nil {

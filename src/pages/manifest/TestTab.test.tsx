@@ -208,6 +208,32 @@ describe('RequestDetails (UI-FR-06)', () => {
     expect(body.textContent).toContain('\n  "items"');
   });
 
+  it.each([
+    [1, '1 other header hidden'],
+    [3, '3 other headers hidden'],
+  ])('counts %d response header(s) it does not name (SEC-INSP-04)', (otherHeaders, text) => {
+    render(<RequestDetails request={request} response={{ status: 204, durationMs: 1, bytes: 0, otherHeaders }} />);
+    fireEvent.click(screen.getByText('Response details'));
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.getByText(/other headers are only counted/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['invalid_json' as const, /rest of the body isn't valid JSON/],
+    ['limit' as const, /too large to scan/],
+    [undefined, undefined],
+  ])('says why the body preview stops: %s (SEC-INSP-07)', (bodyCut, text) => {
+    render(
+      <RequestDetails request={request} response={{ status: 200, durationMs: 1, bytes: 9, body: '{"a":1…', bodyCut }} />
+    );
+    fireEvent.click(screen.getByText('Response details'));
+    if (text) {
+      expect(screen.getByText(text)).toBeInTheDocument();
+    } else {
+      expect(screen.queryByText(/The preview stops here/)).not.toBeInTheDocument();
+    }
+  });
+
   it('has no response details when the backend sent none', () => {
     render(<RequestDetails request={request} response={{ status: 200, durationMs: 1, bytes: 0 }} />);
     expect(screen.queryByText('Response details')).not.toBeInTheDocument();

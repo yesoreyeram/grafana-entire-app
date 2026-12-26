@@ -31,6 +31,9 @@ import (
 type upstreamError struct {
 	summary string
 	detail  error // what happened, quoting the upstream; callers redact it
+	// unmasked says the detail is Go's own error text, which can hold a URL
+	// the upstream chose; a quoted body is masked already.
+	unmasked bool
 }
 
 func (e *upstreamError) Error() string { return e.summary }
@@ -39,12 +42,30 @@ func (e *upstreamError) Error() string { return e.summary }
 func (e *upstreamError) Unwrap() error { return e.detail }
 
 // upstreamDetail words err for a registry editor on the inspect route.
-func upstreamDetail(err error) string {
+func upstreamDetail(err error, redact redactFunc) string {
 	var failed *upstreamError
-	if errors.As(err, &failed) {
+	switch {
+	case !errors.As(err, &failed):
+		return err.Error()
+	case failed.unmasked:
+		return maskErrorText(failed.detail.Error(), redact)
+	default:
 		return failed.detail.Error()
 	}
-	return err.Error()
+}
+
+// maskErrorText masks the credentials of the URLs in an error message, word by
+// word: Go quotes a URL it failed on, such as a redirect's, in its error text.
+func maskErrorText(message string, redact redactFunc) string {
+	m := newBodyMasker(redact)
+	words := strings.Split(message, " ")
+	for i, word := range words {
+		if core := strings.Trim(word, `"':,()`); core != "" {
+			before, after, _ := strings.Cut(word, core)
+			words[i] = before + m.text(core, 0) + after
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // failureClass says why no usable answer arrived. It is picked from the
@@ -129,7 +150,7 @@ func transportFailure(err error, limit int64) error {
 	case errors.Is(err, errResponseTooLarge):
 		summary += " (the limit is " + formatBytes(limit) + ")"
 	}
-	return &upstreamError{summary: summary, detail: err}
+	return &upstreamError{summary: summary, detail: err, unmasked: true}
 }
 
 // statusFailure describes an answer outside 2xx.

@@ -37,6 +37,37 @@ is set to `true`.
 - **The Test tab falls back.** On `403` or `503` it runs the query without the details and says they are
   hidden.
 
+## What editors see
+
+Redaction by value only knows the secrets Entire sent. A credential the upstream issued is recognised
+by where it sits, so the response details show less than the upstream sent (SEC-INSP-04, SEC-INSP-05).
+
+**Headers.** Every name and value shown comes from a fixed list in `pkg/plugin/responseheaders.go`:
+
+| Header                                                                               | Shown                                             |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| `Content-Type`, `Content-Encoding`, `Accept-Ranges`                                  | Known values only                                 |
+| `Cache-Control`                                                                      | Directive names, without their arguments          |
+| `Content-Length`, `Date`, `Retry-After`, `Vary`, the `RateLimit` headers and similar | The name; the value reads `***` (`not_allowed`)   |
+| `Set-Cookie`, `WWW-Authenticate`, the connection's own credential headers            | The name; the value reads `***` (`credential`)    |
+| Any other, such as `X-Request-Id`, `Location` or `X-Subject-Token`                   | Only counted: an issued token can sit in the name |
+
+**Body.** The first 2,048 characters, after these rules (`pkg/plugin/bodymask.go`):
+
+- Text and numbers under a credential-like name read `***`, for example `access_token`, `X-Api-Key`,
+  `sessionId` or `otp`. An object or list there is replaced whole.
+- The name itself is shown only when it is a well-known one; `access_token_<token>` reads `***`.
+- Counters stay readable: `max_tokens: 4096`.
+- `{"name":"Authorization","value":"…"}` hides the value, and `code` is hidden next to `state` or
+  `redirect_uri`.
+- The same rules apply inside JSON strings, URLs (user info, query, fragment) and form bodies. Text
+  that looks like one of them but can't be read completely is replaced whole, so some harmless text
+  with a `%`, `?` or `=` in it also reads `***`.
+- A body that stops being valid JSON, or is over 1 MiB or 64 levels deep, is shown up to that point.
+
+A credential under a neutral name, such as `data`, is **not** recognised, and HTML, XML and plain text are only
+redacted by value. That is why only users who can edit manifests get these previews.
+
 ## What still reaches viewers
 
 - **Unmapped queries:** without `frame.fields`, every key of the first row becomes a column. List the
@@ -60,8 +91,8 @@ Redaction only knows the secrets Entire sent; a token the upstream issued would 
 - The class is `timeout`, `connection refused`, `dns`, `tls`, `redirect refused`, `too many redirects`,
   `host policy`, `response too large` or `transport error`. For `host policy`, a fixed hint
   names the default rules, and the plugin's log names the host and the rule ([host policy](host-policy.md#monitoring-refusals-sec-fr-08)).
-- The inspect route keeps the redacted detail for users who can edit manifests; it is off until gate C1
-  opens. Until then, call the API directly to read its error text.
+- The inspect route's own errors quote the body, masked like the preview above, and the URL of a failed
+  request without its credentials. The route is off until gate C1 opens. Until then, call the API directly to read its error text.
 
 ## Monitoring
 
@@ -75,6 +106,10 @@ has the same value in `inspect`. Neither names the user.
 | `unavailable` | Gate C1 is closed, or access couldn't be checked   |
 | `withheld`    | A query set `inspect`; it ran without the details  |
 | `alert`       | An alert or recording rule's query set `inspect`   |
+
+`entire_preview_masked_total{site,kind}` counts the body previews that hide something. `site` is
+`inspect` (the response details) or `error` (the route's error); `kind` is `key` (a credential-like
+name or value), or `invalid_json` or `limit` when the preview stops early.
 
 `refused` or `withheld` from a client other than the Test tab usually means a saved query still
 carries the flag, or that someone is trying to read raw answers.

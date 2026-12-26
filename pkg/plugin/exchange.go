@@ -34,11 +34,14 @@ type requestSummary struct {
 type headerSummary struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
+	// Hidden says why a response header's value is masked: hiddenCredential or
+	// hiddenNotAllowed.
+	Hidden string `json:"hidden,omitempty"`
 }
 
 // responseSummary is the upstream's answer: status (0 when no response
 // arrived), time spent waiting for and reading it, and the body size. The
-// headers and the start of the body, redacted, are inspect details: only the
+// headers and the start of the body, masked, are inspect details: only the
 // POST inspect route fills them in (SEC-INSP-02, OBS-FR-05, UI-FR-13), never a
 // frame's metadata.
 type responseSummary struct {
@@ -46,7 +49,12 @@ type responseSummary struct {
 	DurationMs float64         `json:"durationMs"`
 	Bytes      int             `json:"bytes"`
 	Headers    []headerSummary `json:"headers,omitempty"`
-	Body       string          `json:"body,omitempty"`
+	// OtherHeaders counts the headers that are not even named (SEC-INSP-04).
+	OtherHeaders int    `json:"otherHeaders,omitempty"`
+	Body         string `json:"body,omitempty"`
+	// BodyCut says why Body ends before the upstream's body does, when that is
+	// not its length: previewInvalidJSON or previewLimit.
+	BodyCut previewChange `json:"bodyCut,omitempty"`
 }
 
 // exchange is one request sent upstream and what came back.
@@ -142,12 +150,7 @@ func summaryBody(req *http.Request, redact redactFunc) string {
 	return quoteBody(b, more, redact)
 }
 
-// preview quotes the start of a whole body, such as a response's.
-func preview(b []byte, redact redactFunc) string {
-	return quoteBody(b, false, redact)
-}
-
-// quoteBody quotes the start of a body for a summary, redacted before it is
+// quoteBody quotes the start of a request body for a summary, redacted before it is
 // cut (redactThenCut); more says b is only the start of the body. A cut quote
 // ends with an ellipsis.
 func quoteBody(b []byte, more bool, redact redactFunc) string {
@@ -158,26 +161,14 @@ func quoteBody(b []byte, more bool, redact redactFunc) string {
 	return text
 }
 
-// responseCredentials are response headers that hand out credentials, masked
-// whole like the request's credential headers.
-var responseCredentials = map[string]bool{"Set-Cookie": true, "Set-Cookie2": true}
-
-// inspect adds the response headers and the start of the body to a summary.
-// Cookies the upstream sets and any credential header it echoes are masked
-// whole; every other value is redacted.
-func (s *responseSummary) inspect(res upstreamResponse, creds credentials, redact redactFunc) {
+// inspect adds the response headers and the start of the body to a summary,
+// without the credentials the upstream was sent or issued itself.
+func (s *responseSummary) inspect(res upstreamResponse, creds credentials, bodies bodyPreviewer) {
 	if res.header == nil {
 		return
 	}
-	hidden := make(map[string]bool, len(creds.headers)+len(responseCredentials))
-	for name := range creds.headers {
-		hidden[name] = true
-	}
-	for name := range responseCredentials {
-		hidden[name] = true
-	}
-	s.Headers = summaryHeaders(res.header, hidden, redact)
-	s.Body = preview(res.raw, redact)
+	s.Headers, s.OtherHeaders = summarizeResponseHeaders(res.header, creds.headers, bodies.redact)
+	s.Body, s.BodyCut = bodies.quote(res.raw, res.header.Get("Content-Type"), maxSummaryBodyChars, previewInspect)
 }
 
 // durationMs is a duration in milliseconds with microsecond precision.

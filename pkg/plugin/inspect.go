@@ -127,21 +127,31 @@ func (r queryRun) inspectOutcome(asked bool) inspectOutcome {
 // (SEC-INSP-10).
 func (r queryRun) upstreamMessage(err error) string {
 	if r.inspection != nil {
-		return upstreamDetail(err)
+		return upstreamDetail(err, r.inspection.bodies.redact)
 	}
 	return err.Error()
+}
+
+// quoteBody is how the error of a failed upstream request quotes the body: on
+// the inspect route only (SEC-INSP-06).
+func (r queryRun) quoteBody() bodyQuoter {
+	if r.inspection != nil {
+		return r.inspection.bodies.errorSnippet
+	}
+	return hideBody
 }
 
 // inspection receives the details of one HTTP exchange. They stay out of the
 // frame, so no code path that returns or stores a frame can leak them.
 type inspection struct {
+	bodies   bodyPreviewer
 	request  *requestSummary
 	response *responseSummary
 }
 
 // record keeps the exchange with its response details. It does nothing for a
 // nil inspection, which is what every query outside the inspect route has.
-func (i *inspection) record(ex exchange, res upstreamResponse, creds credentials, redact redactFunc) {
+func (i *inspection) record(ex exchange, res upstreamResponse, creds credentials) {
 	if i == nil {
 		return
 	}
@@ -149,7 +159,7 @@ func (i *inspection) record(ex exchange, res upstreamResponse, creds credentials
 	if res.status == 0 {
 		return
 	}
-	ex.response.inspect(res, creds, redact)
+	ex.response.inspect(res, creds, i.bodies)
 	i.response = &ex.response
 }
 
@@ -213,7 +223,7 @@ func (d *Datasource) inspectResource(ctx context.Context, req *backend.CallResou
 	if err != nil {
 		return sendInspectError(sender, http.StatusBadRequest, backend.ErrorSourceDownstream, "bad_request", err.Error())
 	}
-	details := &inspection{}
+	details := &inspection{bodies: d.bodyPreviewer()}
 	res := d.safeQuery(ctx, q, queryRun{access: caller, inspection: details})
 	return sendInspect(sender, http.StatusOK, "", newInspectResponse(res, details))
 }

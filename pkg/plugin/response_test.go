@@ -27,18 +27,18 @@ func TestDecodeJSON(t *testing.T) {
 		"byte order mark":              {body: "\uFEFF{\"a\":1}", contentType: "application/json", want: map[string]any{"a": json.Number("1")}},
 		"empty body":                   {body: "", contentType: "application/json", want: nil},
 		"whitespace body":              {body: " \n", contentType: "text/html", want: nil},
-		"HTML page":                    {body: "<html><body>Sign in</body></html>", contentType: "text/html; charset=utf-8", wantErr: `expected a JSON response but got content type "text/html": <html><body>Sign in</body></html>`},
-		"CSV":                          {body: "a,b\n1,2", contentType: "text/csv", wantErr: `content type "text/csv"`},
-		"text without a content type":  {body: "OK", wantErr: "expected a JSON response but got content type (none): OK"},
-		"malformed content type":       {body: "OK", contentType: "Text/Plain;;", wantErr: `content type "text/plain"`},
+		"HTML page":                    {body: "<html><body>Sign in</body></html>", contentType: "text/html; charset=utf-8", wantErr: `expected a JSON response but got text/html; charset=utf-8: <html><body>Sign in</body></html>`},
+		"CSV":                          {body: "a,b\n1,2", contentType: "text/csv", wantErr: `got text/csv: a,b`},
+		"text without a content type":  {body: "OK", wantErr: "expected a JSON response but got no content type: OK"},
+		"malformed content type":       {body: "OK", contentType: "Text/Plain;;", wantErr: `got text/plain: OK`},
 		"broken JSON":                  {body: `{"a":`, contentType: "application/json", wantErr: "the application/json response is not valid JSON: unexpected end of JSON input"},
 		"broken problem+json":          {body: `{"a"}`, contentType: "application/problem+json", wantErr: "the application/problem+json response is not valid JSON"},
-		"broken text/json":             {body: `nope`, contentType: "text/json", wantErr: "the text/json response is not valid JSON"},
+		"broken text/json":             {body: `nope`, contentType: "text/json", wantErr: "the other response is not valid JSON"},
 		"long non-JSON body truncated": {body: strings.Repeat("é", 500), contentType: "text/plain", wantErr: strings.Repeat("é", maxErrorBodyChars) + "…"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, err := decodeJSON([]byte(c.body), c.contentType, redactWords("s3cret"))
+			got, err := decodeJSON([]byte(c.body), c.contentType, bodyPreviewer{redact: redactWords("s3cret"), metrics: nopMetrics{}}.errorSnippet)
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
 					t.Fatalf("error = %v, want containing %q", err, c.wantErr)
@@ -119,7 +119,7 @@ func TestQueryResponseErrors(t *testing.T) {
 		wantErr     string // for everyone
 		wantDetail  string // on the inspect route
 	}{
-		"login page instead of JSON": {http.StatusOK, "text/html", "<html>login</html>", "upstream returned HTTP 200 with text/html that isn't valid JSON (details hidden)", `returned 200: expected a JSON response but got content type "text/html": <html>login</html>`},
+		"login page instead of JSON": {http.StatusOK, "text/html", "<html>login</html>", "upstream returned HTTP 200 with text/html that isn't valid JSON (details hidden)", `returned 200: expected a JSON response but got text/html: <html>login</html>`},
 		"invalid JSON":               {http.StatusOK, "application/json", `{"a":`, "upstream returned HTTP 200 with application/json that isn't valid JSON (details hidden)", "returned 200: the application/json response is not valid JSON"},
 		"upstream error":             {http.StatusServiceUnavailable, "text/plain", "down for maintenance", "upstream returned HTTP 503 (text/plain, 20 bytes, details hidden)", "returned 503: down for maintenance"},
 		"upstream error, no body":    {http.StatusInternalServerError, "", "", "upstream returned HTTP 500 (empty body)", "returned 500: (empty body)"},

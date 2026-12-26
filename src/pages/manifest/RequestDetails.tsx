@@ -16,19 +16,30 @@ export interface RequestSummary {
 export interface HeaderSummary {
   name: string;
   value: string;
+  /** Why a response header's value is `***`: it carries credentials, or it is not one the backend shows. */
+  hidden?: 'credential' | 'not_allowed';
 }
 
 /**
  * The upstream's answer, from `meta.custom.response`. `status` is absent when no response arrived;
- * `headers` and `body` (its start, redacted) only come back from the inspect route (OBS-FR-05).
+ * `headers` and `body` (its start, masked) only come back from the inspect route (OBS-FR-05).
  */
 export interface ResponseSummary {
   status?: number;
   durationMs: number;
   bytes: number;
   headers?: HeaderSummary[];
+  /** How many more headers there were; the backend doesn't name them (SEC-INSP-04). */
+  otherHeaders?: number;
   body?: string;
+  /** Why `body` ends early, when that is not its length (SEC-INSP-05). */
+  bodyCut?: 'invalid_json' | 'limit';
 }
+
+const BODY_CUT_MESSAGES = {
+  invalid_json: "The preview stops here because the rest of the body isn't valid JSON.",
+  limit: 'The preview stops here because the body is too large to scan.',
+};
 
 /** Shown in place of the response details to users who don't get them. */
 export const RESPONSE_HIDDEN_MESSAGE =
@@ -124,7 +135,8 @@ export function RequestDetails({ request, response, detailsHidden, totalMs }: Pr
   const [responseOpen, setResponseOpen] = useState(false);
   const headers = request.headers ?? [];
   const responseHeaders = response?.headers ?? [];
-  const hasResponseDetails = responseHeaders.length > 0 || Boolean(response?.body);
+  const otherHeaders = response?.otherHeaders ?? 0;
+  const hasResponseDetails = responseHeaders.length > 0 || otherHeaders > 0 || Boolean(response?.body);
   return (
     <div data-testid="test-request">
       <Stack gap={1} alignItems="center" wrap="wrap">
@@ -147,11 +159,22 @@ export function RequestDetails({ request, response, detailsHidden, totalMs }: Pr
         {hasResponseDetails && (
           <Collapse label="Response details" isOpen={responseOpen} onToggle={() => setResponseOpen(!responseOpen)}>
             <p className={s.muted}>
-              What the upstream returned, before the frame mapping. Cookies, credentials and secret connection values
-              are shown as ***; long bodies are cut.
+              What the upstream returned, before the frame mapping. Only the content type, encoding and caching headers
+              show values; cookies and credential headers are shown as ***, and other headers are only counted. Values
+              under keys like token or password are shown as ***. Long bodies are cut.
             </p>
             {responseHeaders.length > 0 && <HeadersTable label="Response headers" headers={responseHeaders} />}
+            {otherHeaders > 0 && (
+              <Text element="p" variant="bodySmall" color="secondary">
+                {otherHeaders === 1 ? '1 other header hidden' : `${otherHeaders} other headers hidden`}
+              </Text>
+            )}
             {response?.body && <Body label="Response body" text={formatBody(response.body)} />}
+            {response?.bodyCut && (
+              <Text element="p" variant="bodySmall" color="secondary">
+                {BODY_CUT_MESSAGES[response.bodyCut]}
+              </Text>
+            )}
           </Collapse>
         )}
         {detailsHidden && Boolean(response?.status) && (

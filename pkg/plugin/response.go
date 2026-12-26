@@ -40,8 +40,8 @@ type upstreamResponse struct {
 // An empty body decodes to nil. The status and size are set whenever a
 // response arrived, also when it is an error. Errors are upstreamErrors: their
 // message quotes no upstream text (SEC-INSP-10), and their detail quotes the
-// body with redact applied before the quote is cut (AUTH-NFR-01).
-func doJSON(client *http.Client, req *http.Request, limit int64, redact redactFunc) (upstreamResponse, error) {
+// body as quote allows.
+func doJSON(client *http.Client, req *http.Request, limit int64, quote bodyQuoter) (upstreamResponse, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return upstreamResponse{}, transportFailure(withoutRedirectURL(err), limit)
@@ -53,10 +53,11 @@ func doJSON(client *http.Client, req *http.Request, limit int64, redact redactFu
 		return out, transportFailure(fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err), limit)
 	}
 	out.bytes, out.raw = len(b), b
+	contentType := resp.Header.Get("Content-Type")
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return out, statusFailure(out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, errorSnippet(b, redact)))
+		return out, statusFailure(out, fmt.Errorf("%s returned %d: %s", req.URL.Host, resp.StatusCode, quote(b, contentType)))
 	}
-	if out.body, err = decodeJSON(b, resp.Header.Get("Content-Type"), redact); err != nil {
+	if out.body, err = decodeJSON(b, contentType, quote); err != nil {
 		return out, notJSONFailure(out, fmt.Errorf("%s returned %d: %w", req.URL.Host, resp.StatusCode, err))
 	}
 	return out, nil
@@ -77,9 +78,9 @@ func readBody(r io.Reader, limit int64) ([]byte, error) {
 
 // decodeJSON parses a response body (HTTP-FR-04). Bodies are parsed whatever
 // their declared content type, since many APIs label JSON as text/plain; only
-// when parsing fails does the error say what the upstream sent instead, quoted
-// with redact applied.
-func decodeJSON(b []byte, contentType string, redact redactFunc) (any, error) {
+// when parsing fails does the error say what the upstream sent instead, as
+// quote allows.
+func decodeJSON(b []byte, contentType string, quote bodyQuoter) (any, error) {
 	b = bytes.TrimPrefix(b, []byte("\uFEFF"))
 	if len(bytes.TrimSpace(b)) == 0 {
 		return nil, nil
@@ -88,11 +89,10 @@ func decodeJSON(b []byte, contentType string, redact redactFunc) (any, error) {
 	if err == nil {
 		return out, nil
 	}
-	mediaType := mediaTypeOf(contentType)
-	if !isJSONMediaType(mediaType) {
-		return nil, fmt.Errorf("expected a JSON response but got content type %s: %s", describeMediaType(mediaType), errorSnippet(b, redact))
+	if !isJSONMediaType(mediaTypeOf(contentType)) {
+		return nil, fmt.Errorf("expected a JSON response but got %s: %s", safeMediaType(contentType), quote(b, contentType))
 	}
-	return nil, fmt.Errorf("the %s response is not valid JSON: %w", mediaType, err)
+	return nil, fmt.Errorf("the %s response is not valid JSON: %w", safeMediaType(contentType), err)
 }
 
 // errTrailingData marks a body with more after its first JSON value.
@@ -132,26 +132,20 @@ func isJSONMediaType(mt string) bool {
 	return mt == "application/json" || mt == "text/json" || strings.HasSuffix(mt, "+json")
 }
 
-func describeMediaType(mt string) string {
-	if mt == "" {
-		return "(none)"
-	}
-	return fmt.Sprintf("%q", mt)
-}
+// bodyQuoter quotes the start of a response body for an error's detail.
+type bodyQuoter func(b []byte, contentType string) string
 
-// errorSnippet quotes the start of a response body for an error's detail. The
-// body is redacted before the quote is cut, so a secret the upstream echoes
-// across the cut can't leave its first characters behind (AUTH-NFR-01);
-// callers still redact the final message, which also names the host.
-func errorSnippet(b []byte, redact redactFunc) string {
-	msg, cut := redactThenCut(bytes.TrimSpace(b), false, maxErrorBodyChars, redact)
-	if msg == "" {
+// hideBody quotes nothing: only the inspect route may show what an upstream
+// sent.
+func hideBody([]byte, string) string { return "(body hidden)" }
+
+// errorSnippet is the bodyQuoter of the inspect route.
+func (p bodyPreviewer) errorSnippet(b []byte, contentType string) string {
+	text, _ := p.quote(bytes.TrimSpace(b), contentType, maxErrorBodyChars, previewError)
+	if text == "" {
 		return "(empty body)"
 	}
-	if cut {
-		msg += "…"
-	}
-	return msg
+	return text
 }
 
 func formatBytes(n int64) string {
