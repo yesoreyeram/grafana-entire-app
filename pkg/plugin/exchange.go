@@ -1,0 +1,209 @@
+package plugin
+
+import (
+	"io"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/grafana/grafana-plugin-sdk-go/data"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+)
+
+// maxSummaryBodyChars is how much of a request or response body a summary quotes.
+const maxSummaryBodyChars = 2048
+
+// maxQuotedRequestBytes is how much of a request body is read for its summary.
+const maxQuotedRequestBytes = 1 << 20
+
+// masked replaces a credential in summaries, logs and error messages.
+const masked = "***"
+
+// requestSummary is the request a query sent, as the manifest editor's Test tab
+// and the query inspector show it (UI-FR-06). Every value is redacted.
+type requestSummary struct {
+	Method  string          `json:"method"`
+	URL     string          `json:"url"`
+	Headers []headerSummary `json:"headers"`
+	Body    string          `json:"body,omitempty"`
+}
+
+type headerSummary struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+	// Hidden says why a response header's value is masked: hiddenCredential or
+	// hiddenNotAllowed.
+	Hidden string `json:"hidden,omitempty"`
+}
+
+// responseSummary is the upstream's answer: status (0 when no response
+// arrived), time spent waiting for and reading it, and the body size. The
+// headers and the start of the body, masked, are inspect details: only the
+// POST inspect route fills them in (SEC-INSP-02, OBS-FR-05, UI-FR-13), never a
+// frame's metadata.
+type responseSummary struct {
+	Status     int             `json:"status,omitempty"`
+	DurationMs float64         `json:"durationMs"`
+	Bytes      int             `json:"bytes"`
+	Headers    []headerSummary `json:"headers,omitempty"`
+	// OtherHeaders counts the headers that are not even named (SEC-INSP-04).
+	OtherHeaders int    `json:"otherHeaders,omitempty"`
+	Body         string `json:"body,omitempty"`
+	// BodyCut says why Body ends before the upstream's body does, when that is
+	// not its length: previewInvalidJSON or previewLimit.
+	BodyCut previewChange `json:"bodyCut,omitempty"`
+}
+
+// exchange is one request sent upstream and what came back.
+type exchange struct {
+	request  requestSummary
+	response responseSummary
+}
+
+// credentials says which parts of a request carry the connection's credentials,
+// so summaries mask them by name and not only by value: a basic auth header is
+// base64 and a short key slips past value redaction.
+type credentials struct {
+	headers    map[string]bool
+	queryParam string
+}
+
+// credentialsOf lists where a manifest's auth puts credentials. The API key
+// header is masked whatever the connection's auth type, since a manifest
+// header can also be named like it.
+func credentialsOf(m *manifest.Manifest) credentials {
+	c := credentials{headers: map[string]bool{"Authorization": true, "Proxy-Authorization": true}}
+	if m.Auth.APIKeyInQuery() {
+		c.queryParam = apiKeyName(m)
+	} else {
+		c.headers[textproto.CanonicalMIMEHeaderKey(apiKeyName(m))] = true
+	}
+	return c
+}
+
+// summarizeRequest describes a built request without its secrets.
+func summarizeRequest(req *http.Request, creds credentials, redact redactFunc) requestSummary {
+	return requestSummary{
+		Method:  req.Method,
+		URL:     summaryURL(req.URL, creds.queryParam, redact),
+		Headers: summaryHeaders(req.Header, creds.headers, redact),
+		Body:    summaryBody(req, redact),
+	}
+}
+
+// summaryURL is the request URL without user info, with the API key parameter
+// masked and every other secret value redacted.
+func summaryURL(u *url.URL, keyParam string, redact redactFunc) string {
+	clean := *u
+	clean.User = nil
+	if keyParam != "" {
+		q := clean.Query()
+		if q.Has(keyParam) {
+			q.Set(keyParam, masked)
+			clean.RawQuery = q.Encode()
+		}
+	}
+	return redact(clean.String())
+}
+
+// summaryHeaders lists headers sorted by name; credential headers are masked
+// whole, the rest redacted by value.
+func summaryHeaders(h http.Header, credential map[string]bool, redact redactFunc) []headerSummary {
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]headerSummary, 0, len(names))
+	for _, name := range names {
+		value := masked
+		if !credential[textproto.CanonicalMIMEHeaderKey(name)] {
+			value = redact(strings.Join(h.Values(name), ", "))
+		}
+		out = append(out, headerSummary{Name: name, Value: value})
+	}
+	return out
+}
+
+// summaryBody quotes the start of the request body, redacted. It reads a copy
+// through GetBody, so the body that is sent is untouched.
+func summaryBody(req *http.Request, redact redactFunc) string {
+	if req.GetBody == nil {
+		return ""
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return ""
+	}
+	defer body.Close()
+	b, err := io.ReadAll(io.LimitReader(body, maxQuotedRequestBytes+1))
+	if err != nil {
+		return ""
+	}
+	more := len(b) > maxQuotedRequestBytes
+	if more {
+		b = b[:maxQuotedRequestBytes]
+	}
+	return quoteBody(b, more, redact)
+}
+
+// quoteBody quotes the start of a request body for a summary, redacted before it is
+// cut (redactThenCut); more says b is only the start of the body. A cut quote
+// ends with an ellipsis.
+func quoteBody(b []byte, more bool, redact redactFunc) string {
+	text, cut := redactThenCut(b, more, maxSummaryBodyChars, redact)
+	if cut {
+		text += "…"
+	}
+	return text
+}
+
+// inspect adds the response headers and the start of the body to a summary,
+// without the credentials the upstream was sent or issued itself.
+func (s *responseSummary) inspect(res upstreamResponse, creds credentials, bodies bodyPreviewer) {
+	if res.header == nil {
+		return
+	}
+	s.Headers, s.OtherHeaders = summarizeResponseHeaders(res.header, creds.headers, bodies.redact)
+	s.Body, s.BodyCut = bodies.quote(res.raw, res.header.Get("Content-Type"), maxSummaryBodyChars, previewInspect)
+}
+
+// durationMs is a duration in milliseconds with microsecond precision.
+func durationMs(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000
+}
+
+// origin is the definition a query ran: the manifest name, its published
+// revision (0 for a draft) and whether the draft ran.
+type origin struct {
+	manifest string
+	revision int
+	draft    bool
+}
+
+// custom is the frame's custom metadata that traces a result back to the
+// definition that produced it (AUD-FR-06). The revision is left out for a
+// draft, which has none.
+func (o origin) custom() map[string]any {
+	c := map[string]any{"manifest": o.manifest, "draft": o.draft}
+	if !o.draft && o.revision > 0 {
+		c["revision"] = o.revision
+	}
+	return c
+}
+
+// meta is the frame metadata of a query: the redacted request for the query
+// inspector and, under custom, its origin and the request and response
+// summaries for the Test tab.
+func (e exchange) meta(o origin) *data.FrameMeta {
+	custom := o.custom()
+	custom["request"] = e.request
+	custom["response"] = e.response
+	return &data.FrameMeta{
+		ExecutedQueryString: e.request.Method + " " + e.request.URL,
+		Custom:              custom,
+	}
+}
