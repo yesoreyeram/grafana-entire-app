@@ -13,7 +13,7 @@ import (
 func checkRequiredFields(m *manifest.Manifest, v vars) error {
 	for i := range m.Connection.Fields {
 		f := &m.Connection.Fields[i]
-		if !f.Required || v.lookup("config."+f.Key) != "" {
+		if !f.Required || v.hasField(f) {
 			continue
 		}
 		if f.Type == manifest.InputSecret && stringify(v.settings.Config[f.Key]) != "" {

@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,50 +28,67 @@ type vars struct {
 	from, to time.Time
 }
 
-func (v vars) lookup(name string) string {
+// lookup returns a reference's value as text, for the given position of the
+// request.
+func (v vars) lookup(name string, pos manifest.Position) (string, error) {
 	switch name {
 	case "__from":
-		return v.from.UTC().Format(time.RFC3339)
+		return v.from.UTC().Format(time.RFC3339), nil
 	case "__to":
-		return v.to.UTC().Format(time.RFC3339)
+		return v.to.UTC().Format(time.RFC3339), nil
 	case "__from:ms":
-		return strconv.FormatInt(v.from.UnixMilli(), 10)
+		return strconv.FormatInt(v.from.UnixMilli(), 10), nil
 	case "__to:ms":
-		return strconv.FormatInt(v.to.UnixMilli(), 10)
+		return strconv.FormatInt(v.to.UnixMilli(), 10), nil
 	}
 	if key, ok := strings.CutPrefix(name, "config."); ok {
-		return stringify(v.configValue(key))
+		x, err := v.configValue(key, pos)
+		return stringify(x), err
 	}
-	return stringify(v.params[name])
+	return stringify(v.params[name]), nil
 }
 
-func (v vars) render(tmpl string, escape func(string) string) string {
-	return manifest.Placeholder.ReplaceAllStringFunc(tmpl, func(m string) string {
-		s := v.lookup(m[2 : len(m)-1])
+// render fills in a template that lands at pos. It fails on the first
+// reference that may not be used there (AUTH-FR-11).
+func (v vars) render(tmpl string, pos manifest.Position, escape func(string) string) (string, error) {
+	var failed error
+	out := manifest.Placeholder.ReplaceAllStringFunc(tmpl, func(m string) string {
+		s, err := v.lookup(m[2:len(m)-1], pos)
+		if err != nil && failed == nil {
+			failed = err
+		}
 		if escape != nil {
 			return escape(s)
 		}
 		return s
 	})
+	if failed != nil {
+		return "", failed
+	}
+	return out, nil
 }
 
 // value returns a reference's value for a whole JSON value in a request body
 // (SEC-FR-10): epoch milliseconds are numbers, number inputs given as numeric
 // text are numbers, everything else keeps its type. A reference with no value
 // is null.
-func (v vars) value(name string) any {
+func (v vars) value(name string, pos manifest.Position) (any, error) {
 	switch name {
 	case "__from:ms":
-		return v.from.UnixMilli()
+		return v.from.UnixMilli(), nil
 	case "__to:ms":
-		return v.to.UnixMilli()
+		return v.to.UnixMilli(), nil
 	case "__from", "__to":
-		return v.lookup(name)
+		return v.lookup(name, pos)
 	}
 	if key, ok := strings.CutPrefix(name, "config."); ok {
-		return typed(inputType(v.connectionFields(), key), v.configValue(key))
+		x, err := v.configValue(key, pos)
+		if err != nil {
+			return nil, err
+		}
+		return typed(inputType(v.connectionFields(), key), x), nil
 	}
-	return typed(inputType(v.queryParams(), name), v.params[name])
+	return typed(inputType(v.queryParams(), name), v.params[name]), nil
 }
 
 func (v vars) connectionFields() []manifest.Input {
@@ -110,12 +128,14 @@ func typed(kind string, x any) any {
 }
 
 // renderBody renders a JSON body template by position (SEC-FR-10).
-func (v vars) renderBody(tmpl string) (string, error) {
-	body, err := manifest.RenderJSONBody(tmpl, v.value, stringify)
-	if err != nil {
+func (v vars) renderBody(r *manifest.Request) (string, error) {
+	pos := r.BodyPosition()
+	value := func(ref string) (any, error) { return v.value(ref, pos) }
+	body, err := manifest.RenderJSONBody(r.Body, value, stringify)
+	if errors.Is(err, manifest.ErrBodyTemplate) {
 		return "", fmt.Errorf("request %w", err)
 	}
-	return body, nil
+	return body, err
 }
 
 // stringify turns a param value into text; multi-value params become a comma list.
@@ -163,7 +183,7 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 	}
 	var body io.Reader
 	if r.Body != "" {
-		rendered, err := v.renderBody(r.Body)
+		rendered, err := v.renderBody(r)
 		if err != nil {
 			return nil, err
 		}
@@ -181,7 +201,11 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 		if err := manifest.CheckHeader(k); err != nil {
 			return nil, err
 		}
-		req.Header.Set(k, v.render(tmpl, nil))
+		value, err := v.render(tmpl, manifest.Position{Kind: manifest.PositionHeader, Name: k}, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set(k, value)
 	}
 	setAuth(req, m, v.settings)
 	return req, nil
@@ -203,10 +227,12 @@ func requestURL(m *manifest.Manifest, r *manifest.Request, v vars) (*url.URL, er
 	}
 	q := u.Query()
 	for k, tmpl := range r.Query {
-		addQueryValue(q, k, tmpl, v)
+		if err := addQueryValue(q, k, tmpl, v); err != nil {
+			return nil, err
+		}
 	}
 	if v.settings.AuthType == manifest.AuthAPIKey && m.Auth.APIKeyInQuery() {
-		q.Set(apiKeyName(m), v.settings.APIKey)
+		q.Set(m.Auth.APIKeyName(), v.settings.APIKey)
 	}
 	u.RawQuery = q.Encode()
 	return u, nil
@@ -215,7 +241,7 @@ func requestURL(m *manifest.Manifest, r *manifest.Request, v vars) (*url.URL, er
 // addQueryValue renders one query parameter. A value that is exactly one
 // multi-value param is sent as a repeated parameter: ?id=1&id=2. Anything else
 // is rendered as text; empty values are left out.
-func addQueryValue(q url.Values, key, tmpl string, v vars) {
+func addQueryValue(q url.Values, key, tmpl string, v vars) error {
 	if m := manifest.Placeholder.FindStringSubmatch(tmpl); m != nil && m[0] == tmpl {
 		if list, ok := v.params[m[1]].([]any); ok {
 			for _, x := range list {
@@ -223,12 +249,14 @@ func addQueryValue(q url.Values, key, tmpl string, v vars) {
 					q.Add(key, s)
 				}
 			}
-			return
+			return nil
 		}
 	}
-	if s := v.render(tmpl, nil); s != "" {
+	s, err := v.render(tmpl, manifest.Position{Kind: manifest.PositionQuery, Name: key}, nil)
+	if s != "" {
 		q.Set(key, s)
 	}
+	return err
 }
 
 // checkAuthType refuses an auth type the manifest doesn't offer (AUTH-FR-02):
@@ -252,19 +280,9 @@ func setAuth(req *http.Request, m *manifest.Manifest, s *models.PluginSettings) 
 		req.Header.Set("Authorization", "Bearer "+s.Token)
 	case manifest.AuthAPIKey:
 		if !m.Auth.APIKeyInQuery() {
-			req.Header.Set(apiKeyName(m), s.APIKey)
+			req.Header.Set(m.Auth.APIKeyName(), s.APIKey)
 		}
 	}
-}
-
-func apiKeyName(m *manifest.Manifest) string {
-	if m.Auth.APIKey.Name != "" {
-		return m.Auth.APIKey.Name
-	}
-	if m.Auth.APIKeyInQuery() {
-		return "api_key"
-	}
-	return "X-API-Key"
 }
 
 // toFrame maps a JSON response to a frame using the query type's frame mapping.

@@ -81,8 +81,8 @@ const datasources = [
     name: 'httpbin (basic auth)',
     uid: 'httpbin-basic',
     manifest: samples.httpbin,
-    jsonData: { authType: 'basic', username: 'user', config: { basicUser: 'user' } },
-    secure: { password: 'passwd', 'config.basicPassword': 'passwd' },
+    jsonData: { authType: 'basic', username: 'user' },
+    secure: { password: 'passwd' },
   }),
   connection({
     name: 'httpbin (bearer token)',
@@ -96,7 +96,7 @@ const datasources = [
     uid: 'httpbin-apikey',
     manifest: samples.httpbin,
     jsonData: { authType: 'apiKey' },
-    secure: { apiKey: 'demo-api-key' },
+    secure: { apiKey: 'demo-api-key', 'config.demoSecret': 'demo-secret-value' },
   }),
   // Follows the jsonplaceholder sample but calls the local mock API (TST-FR-05), so e2e data checks
   // don't depend on a public API. Grafana expands $ENTIRE_MOCK_API_URL when it reads this file:

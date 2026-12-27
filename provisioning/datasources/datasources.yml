@@ -13,10 +13,8 @@ datasources:
       manifest: "httpbin"
       authType: "basic"
       username: "user"
-      config: {"basicUser":"user"}
     secureJsonData:
       "password": "passwd"
-      "config.basicPassword": "passwd"
   - name: 'httpbin (bearer token)'
     uid: httpbin-bearer
     type: 'yesoreyeram-entire-datasource'
@@ -39,6 +37,7 @@ datasources:
       authType: "apiKey"
     secureJsonData:
       "apiKey": "demo-api-key"
+      "config.demoSecret": "demo-secret-value"
   - name: 'JSONPlaceholder'
     uid: jsonplaceholder
     type: 'yesoreyeram-entire-datasource'

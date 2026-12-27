@@ -48,6 +48,19 @@ func (a *Auth) APIKeyInQuery() bool {
 	return strings.EqualFold(a.APIKey.In, "query")
 }
 
+// APIKeyName is the header or query parameter that carries the API key: the
+// declared name or the default for its place.
+func (a *Auth) APIKeyName() string {
+	switch {
+	case a.APIKey.Name != "":
+		return a.APIKey.Name
+	case a.APIKeyInQuery():
+		return "api_key"
+	default:
+		return "X-API-Key"
+	}
+}
+
 // validateAuth checks auth.types and auth.apiKey. An API key header follows the
 // same deny-list as request headers (SEC-FR-04).
 func (m *Manifest) validateAuth() error {

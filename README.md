@@ -214,6 +214,9 @@ editor shows exactly what publishing would report:
   // or a select field's value isn't one of its options (a manifest can drop an option in use).
   "connection": {
     "fields": [{ "key": "tenant", "label": "Tenant", "type": "string", "required": true }],
+    // A secret must list where it may be sent; it can't be used anywhere else, and never in the URL
+    // or path: { "key": "signingKey", "type": "secret", "placement": { "headers": ["X-Signing-Key"] } }
+    // placement: headers and query (names), body (POST requests), sql (sql manifests, always bound).
   },
 
   // Auth types a connection may choose ("none" is always offered).
@@ -414,7 +417,9 @@ can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base UR
 query inspector and in error messages. A connection can only use an auth type its manifest lists; the
 backend refuses any other. Requests follow at most 3 redirects, and a redirect to another scheme, host
 or port drops the auth headers and every header carrying a secret; a redirect whose URL contains a
-secret (for example an echoed API key) is refused. A secret connection field is read only from
+secret (for example an echoed API key) is refused. A secret connection field is sent only in the
+positions its `placement` lists; a query of an older revision that puts it anywhere else fails with
+`secret_position_refused` and sends nothing (republish the manifest with a `placement` to fix it). It is read only from
 `secureJsonData`; if a readable copy sits in `jsonData.config` (the field became `secret` later, or
 the value was written through the API), the connection editor removes it on the next save and asks
 for the value again. A query's result never carries the upstream's raw headers or body, whoever runs it.

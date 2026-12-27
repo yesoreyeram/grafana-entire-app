@@ -87,7 +87,7 @@ func TestRenderJSONBodyEscapesValues(t *testing.T) {
 	for _, s := range hostile {
 		t.Run(s, func(t *testing.T) {
 			values := map[string]any{"v": s, "list": []any{s, "b"}, "n": json.Number("42")}
-			out, err := RenderJSONBody(tmpl, func(r string) any { return values[r] }, func(v any) string { return v.(string) })
+			out, err := RenderJSONBody(tmpl, func(r string) (any, error) { return values[r], nil }, func(v any) string { return v.(string) })
 			if err != nil {
 				t.Fatalf("RenderJSONBody() error = %v", err)
 			}
@@ -121,7 +121,7 @@ func TestRenderJSONBodyWholeValues(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.want, func(t *testing.T) {
-			got, err := RenderJSONBody(`{"a":${p}}`, func(string) any { return tt.value }, func(any) string { return "" })
+			got, err := RenderJSONBody(`{"a":${p}}`, func(string) (any, error) { return tt.value, nil }, func(any) string { return "" })
 			if err != nil || got != tt.want {
 				t.Fatalf("RenderJSONBody() = %q, %v, want %q", got, err, tt.want)
 			}
@@ -130,7 +130,7 @@ func TestRenderJSONBodyWholeValues(t *testing.T) {
 }
 
 func TestRenderJSONBodyRefusesAnUnsafeTemplate(t *testing.T) {
-	if _, err := RenderJSONBody(`{${p}:1}`, func(string) any { return "k" }, func(any) string { return "" }); !errors.Is(err, ErrBodyTemplate) {
+	if _, err := RenderJSONBody(`{${p}:1}`, func(string) (any, error) { return "k", nil }, func(any) string { return "" }); !errors.Is(err, ErrBodyTemplate) {
 		t.Fatalf("RenderJSONBody() error = %v, want ErrBodyTemplate", err)
 	}
 }
@@ -162,7 +162,7 @@ func FuzzRenderJSONBody(f *testing.F) {
 			return // no body, or a template the validator refuses
 		}
 		render := func(s string) string {
-			out, err := RenderJSONBody(tmpl, func(string) any { return s }, func(v any) string { return v.(string) })
+			out, err := RenderJSONBody(tmpl, func(string) (any, error) { return s, nil }, func(v any) string { return v.(string) })
 			if err != nil {
 				t.Fatalf("RenderJSONBody(%q, %q) error = %v", tmpl, s, err)
 			}

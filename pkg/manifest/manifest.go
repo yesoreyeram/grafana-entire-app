@@ -85,6 +85,8 @@ type Input struct {
 	Description string   `json:"description,omitempty"`
 	// Required inputs must have a value (or a default) before a query runs.
 	Required bool `json:"required,omitempty"`
+	// Placement is where a secret connection field may be sent (AUTH-FR-10).
+	Placement *Placement `json:"placement,omitempty"`
 }
 
 // QueryType is one operation offered in the query builder. An http query
@@ -163,6 +165,19 @@ type Field struct {
 //  3. the rules, which name problems in manifest terms;
 //  4. every other schema violation (MAN-FR-10).
 func Parse(raw string) (*Manifest, error) {
+	return parse(raw, (*Manifest).validatePlacements, (*Manifest).validateSecretPositions)
+}
+
+// ParseStored reads a published revision like Parse, without the rules about
+// where secrets go (AUTH-FR-11). A revision published before those rules
+// keeps loading: the runtime refuses only its queries that put a secret in a
+// position the manifest doesn't declare.
+func ParseStored(raw string) (*Manifest, error) {
+	return parse(raw)
+}
+
+// parse applies the steps of Parse; publishRules run after the other rules.
+func parse(raw string, publishRules ...func(*Manifest) error) (*Manifest, error) {
 	if isBlank(raw) {
 		return nil, errors.New("manifest is empty")
 	}
@@ -182,6 +197,11 @@ func Parse(raw string) (*Manifest, error) {
 	}
 	if err := m.validateRules(); err != nil {
 		return nil, err
+	}
+	for _, rule := range publishRules {
+		if err := rule(&m); err != nil {
+			return nil, err
+		}
 	}
 	if err := schemaError(report.other); err != nil {
 		return nil, err

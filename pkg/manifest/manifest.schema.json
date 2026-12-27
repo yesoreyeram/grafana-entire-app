@@ -164,6 +164,40 @@
         "required": {
           "type": "boolean",
           "description": "A value (or default) is needed before a query runs."
+        },
+        "placement": {
+          "$ref": "#/definitions/placement"
+        }
+      }
+    },
+    "placement": {
+      "type": "object",
+      "description": "Where a secret field may be sent. A secret can only be used in the places listed here, never in the base URL or the URL path.",
+      "additionalProperties": false,
+      "properties": {
+        "headers": {
+          "type": "array",
+          "description": "Request headers that may carry the secret. Not Authorization, nor the API key's header.",
+          "items": {
+            "type": "string"
+          },
+          "examples": [["X-Tenant-Secret"]]
+        },
+        "query": {
+          "type": "array",
+          "description": "Query parameters that may carry the secret. URLs are often logged: prefer a header.",
+          "items": {
+            "type": "string"
+          },
+          "examples": [["signature"]]
+        },
+        "body": {
+          "type": "boolean",
+          "description": "The body of a POST request may carry the secret."
+        },
+        "sql": {
+          "type": "boolean",
+          "description": "A sql query's statement may use the secret, always as a bound parameter (sql manifests)."
         }
       }
     },

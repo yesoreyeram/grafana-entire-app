@@ -11,7 +11,7 @@ import (
 )
 
 const bodyManifest = `{"name":"t",
-	"connection":{"fields":[{"key":"region","type":"string","default":"eu"},{"key":"size","type":"number","default":5},{"key":"token","type":"secret"}]},
+	"connection":{"fields":[{"key":"region","type":"string","default":"eu"},{"key":"size","type":"number","default":5},{"key":"token","type":"secret","placement":{"body":true}}]},
 	"queries":[{"id":"q","params":[{"key":"name"},{"key":"limit","type":"number"},{"key":"tags","type":"multiselect"}],
 	"request":{"method":"POST","path":"/search","body":%q}}]}`
 

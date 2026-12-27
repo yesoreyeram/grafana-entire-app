@@ -77,9 +77,9 @@ type credentials struct {
 func credentialsOf(m *manifest.Manifest) credentials {
 	c := credentials{headers: map[string]bool{"Authorization": true, "Proxy-Authorization": true}}
 	if m.Auth.APIKeyInQuery() {
-		c.queryParam = apiKeyName(m)
+		c.queryParam = m.Auth.APIKeyName()
 	} else {
-		c.headers[textproto.CanonicalMIMEHeaderKey(apiKeyName(m))] = true
+		c.headers[textproto.CanonicalMIMEHeaderKey(m.Auth.APIKeyName())] = true
 	}
 	return c
 }

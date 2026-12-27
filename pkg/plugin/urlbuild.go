@@ -15,6 +15,9 @@ import (
 // colon anywhere else makes the URL invalid and the scheme is checked after.
 const urlTemplateDenied = "/?#@\\%[] \t\r\n"
 
+// basePosition is where values of a template base URL land.
+var basePosition = manifest.Position{Kind: manifest.PositionBaseURL}
+
 var errNoBaseURL = errors.New("set the URL in this connection's settings")
 
 // baseURL resolves the base URL from the manifest's URL type and the connection.
@@ -27,7 +30,11 @@ func baseURL(m *manifest.Manifest, v vars) (*url.URL, error) {
 		if err := checkURLTemplateValues(m.URL.Value, v); err != nil {
 			return nil, err
 		}
-		raw = v.render(m.URL.Value, nil)
+		rendered, err := v.render(m.URL.Value, basePosition, nil)
+		if err != nil {
+			return nil, err
+		}
+		raw = rendered
 	}
 	base, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || base.Host == "" {
@@ -45,10 +52,14 @@ func baseURL(m *manifest.Manifest, v vars) (*url.URL, error) {
 
 // checkURLTemplateValues rejects connection values that would change the
 // structure of a template base URL instead of filling in a part of it.
-// Errors name the field, never its value, because the value may be a secret.
+// Errors name the field, never its value, which someone may have typed a
+// secret into.
 func checkURLTemplateValues(tmpl string, v vars) error {
 	for _, m := range manifest.Placeholder.FindAllStringSubmatch(tmpl, -1) {
-		value := v.lookup(m[1])
+		value, err := v.lookup(m[1], basePosition)
+		if err != nil {
+			return err
+		}
 		if value == "" {
 			return fmt.Errorf("fill in %s: the base URL needs it", m[1])
 		}
@@ -62,7 +73,10 @@ func checkURLTemplateValues(tmpl string, v vars) error {
 // renderPath renders a request path template. Every value is encoded as data
 // inside one path segment, so it can't add segments, a query or a fragment.
 func renderPath(tmpl string, v vars) (string, error) {
-	escaped := v.render(tmpl, url.PathEscape)
+	escaped, err := v.render(tmpl, manifest.Position{Kind: manifest.PositionPath}, url.PathEscape)
+	if err != nil {
+		return "", err
+	}
 	if err := checkSegments(escaped); err != nil {
 		return "", err
 	}

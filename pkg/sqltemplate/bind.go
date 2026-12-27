@@ -39,8 +39,8 @@ func (c *compiler) resolve(name string) (any, error) {
 		return c.in.To.UnixMilli(), nil
 	}
 	if c.in.Lookup != nil {
-		if v, ok := c.in.Lookup(name); ok {
-			return v, nil
+		if v, ok, err := c.in.Lookup(name); ok || err != nil {
+			return v, err
 		}
 	}
 	return nil, fmt.Errorf("the query references ${%s}, which is not a param, a connection field or a time variable", name)

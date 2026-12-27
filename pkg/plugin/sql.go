@@ -139,19 +139,20 @@ func compileSQL(driver string, qt *manifest.QueryType, v vars, interval time.Dur
 
 // sqlValue resolves a reference to a value that is bound as it is: a declared
 // param (NULL when it has no value) or a connection field.
-func (v vars) sqlValue(qt *manifest.QueryType) func(string) (any, bool) {
+func (v vars) sqlValue(qt *manifest.QueryType) func(string) (any, bool, error) {
 	declared := make(map[string]bool, len(qt.Params))
 	for _, p := range qt.Params {
 		declared[p.Key] = true
 	}
-	return func(name string) (any, bool) {
+	return func(name string) (any, bool, error) {
 		if key, ok := strings.CutPrefix(name, "config."); ok {
-			return v.configValue(key), true
+			x, err := v.configValue(key, manifest.Position{Kind: manifest.PositionSQL})
+			return x, true, err
 		}
 		if !declared[name] {
-			return nil, false
+			return nil, false, nil
 		}
-		return v.params[name], true
+		return v.params[name], true, nil
 	}
 }
 

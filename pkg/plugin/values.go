@@ -22,18 +22,20 @@ func checkConnectionFields(m *manifest.Manifest, v vars) error {
 // default, doesn't fit its type (MAN-FR-19). A connection can be saved
 // through the API, and a manifest can drop an option a connection still uses,
 // so the editor's input types are not enough. A field that used to be secret
-// still holds its secret, so an error about that value never quotes it, not
-// even shortened, which redaction would miss (AUTH-NFR-09).
+// can still hold only its secret: that value is never sent (AUTH-FR-11), and
+// the request is refused rather than run with the default instead. The error
+// doesn't quote the secret, not even shortened, which redaction would miss
+// (AUTH-NFR-09).
 func checkFieldValues(m *manifest.Manifest, v vars) error {
 	for i := range m.Connection.Fields {
 		f := &m.Connection.Fields[i]
 		if f.Type == manifest.InputSecret {
 			continue
 		}
-		if err := f.CheckValue(v.configValue(f.Key), true); err != nil {
-			if v.settings.SecretConfig[f.Key] != "" {
-				return savedSecretError(f)
-			}
+		if v.settings.HasSecret(f.Key) && stringify(v.settings.Config[f.Key]) == "" {
+			return savedSecretError(f)
+		}
+		if err := f.CheckValue(v.plainValue(f.Key), true); err != nil {
 			return fmt.Errorf("connection field %q %w: change it in this connection's settings", labelOf(f), err)
 		}
 	}
@@ -43,9 +45,8 @@ func checkFieldValues(m *manifest.Manifest, v vars) error {
 // savedSecretError refuses the secret that a connection still holds for a
 // field the manifest no longer declares secret.
 func savedSecretError(f *manifest.Input) error {
-	return fmt.Errorf("connection field %q still has a value saved as a secret, which doesn't fit its type %s: "+
-		"declare the field secret in the manifest again, or remove %q from the connection's secureJsonData",
-		labelOf(f), f.TypeOrDefault(), "config."+f.Key)
+	return fmt.Errorf("connection field %q still has a value saved as a secret, which is not sent because the manifest "+
+		"no longer declares the field secret: enter the value again in this connection's settings", labelOf(f))
 }
 
 // checkParamValues reports the first query param whose value, after

@@ -12,10 +12,10 @@ var (
 	to   = time.Date(2026, 12, 1, 11, 0, 0, 0, time.UTC)
 )
 
-func params(values map[string]any) func(string) (any, bool) {
-	return func(name string) (any, bool) {
+func params(values map[string]any) func(string) (any, bool, error) {
+	return func(name string) (any, bool, error) {
 		v, ok := values[name]
-		return v, ok
+		return v, ok, nil
 	}
 }
 

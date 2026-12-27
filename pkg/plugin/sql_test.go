@@ -19,7 +19,7 @@ import (
 )
 
 const sqlTestManifest = `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo",
-	"connection":{"fields":[{"key":"schema","default":"public"},{"key":"tenant","type":"secret"},{"key":"region"}]},
+	"connection":{"fields":[{"key":"schema","default":"public"},{"key":"tenant","type":"secret","placement":{"sql":true}},{"key":"region"}]},
 	"queries":[{"id":"q","params":[{"key":"id"},{"key":"ids","type":"multiselect","options":["a","b"]}],
 		"sql":"SELECT ${id}::text AS id, ${config.schema}::text AS schema FROM (SELECT now() - interval '1 minute' AS t) AS s WHERE $__timeFilter(t)"}]}`
 
@@ -46,9 +46,9 @@ func TestSQLValueResolvesParamsAndConnectionFields(t *testing.T) {
 		{"config.missing", nil, true},
 	}
 	for _, c := range cases {
-		got, ok := lookup(c.name)
-		if ok != c.wantOK || got != c.want {
-			t.Errorf("%s = %v, %v; want %v, %v", c.name, got, ok, c.want, c.wantOK)
+		got, ok, err := lookup(c.name)
+		if err != nil || ok != c.wantOK || got != c.want {
+			t.Errorf("%s = %v, %v, %v; want %v, %v", c.name, got, ok, err, c.want, c.wantOK)
 		}
 	}
 }
@@ -427,7 +427,7 @@ func TestPostgresTimeSeriesFormat(t *testing.T) {
 }
 
 const postgresEchoManifest = `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo",
-	"connection":{"fields":[{"key":"tenant","type":"secret"}]},
+	"connection":{"fields":[{"key":"tenant","type":"secret","placement":{"sql":true}}]},
 	"queries":[
 		{"id":"table","sql":"SELECT 'tenant ' || ${config.tenant}::text AS echoed"},
 		{"id":"series","format":"time_series","sql":"SELECT now() AS time, ${config.tenant}::text AS tenant, 1.5::float8 AS v"}]}`

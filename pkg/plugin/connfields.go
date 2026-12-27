@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,22 +12,44 @@ import (
 	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
-// configValue is a connection field's value: the secret, the stored value or
-// the manifest's default, in that order; nil when none is set. It is the one
-// accessor every substitution path uses (URL, headers, JSON body, SQL binds
-// and the required-field check).
+// errSecretPosition marks a request refused because its manifest puts a secret
+// in a position it doesn't declare (AUTH-FR-11).
+var errSecretPosition = errors.New("secret_position_refused")
+
+// configValue is a connection field's value for one position of the request:
+// the secret, the stored value or the manifest's default; nil when none is
+// set. It is the one accessor every substitution path uses (URL, headers,
+// JSON body and SQL binds).
 //
 // A field the manifest declares secret is read only from secureJsonData
 // (AUTH-FR-03): a value under its key in jsonData.config is readable by
 // everyone who can read the datasource, so it is never sent, and a secret has
-// no default.
-func (v vars) configValue(key string) any {
-	if s := v.settings.SecretConfig[key]; s != "" {
-		return s
+// no default. A secret saved for a field that is no longer declared secret is
+// never sent either: it has no declared position.
+func (v vars) configValue(key string, pos manifest.Position) (any, error) {
+	if !v.secretField(key) {
+		return v.plainValue(key), nil
 	}
-	if v.secretField(key) {
-		return nil
+	s, err := v.secret(key, pos)
+	if err != nil || s == "" {
+		return nil, err
 	}
+	return s, nil
+}
+
+// secret returns a secret connection field's value for one position, or an
+// error when the manifest doesn't place it there (AUTH-FR-11). It is the only
+// code that reads a secret field's value to send it; a lint test checks that.
+func (v vars) secret(key string, pos manifest.Position) (string, error) {
+	if err := v.manifest.CheckSecretPosition(key, pos); err != nil {
+		return "", fmt.Errorf("%w: %w", errSecretPosition, err)
+	}
+	return v.settings.SecretConfig[key], nil
+}
+
+// plainValue is the value of a field that isn't secret: the one in readable
+// settings or the manifest's default; nil when neither is set.
+func (v vars) plainValue(key string) any {
 	if x := v.settings.Config[key]; stringify(x) != "" {
 		return x
 	}
@@ -36,6 +59,12 @@ func (v vars) configValue(key string) any {
 		}
 	}
 	return nil
+}
+
+// hasField reports whether a connection field has a value, without reading a
+// secret's.
+func (v vars) hasField(f *manifest.Input) bool {
+	return v.settings.HasSecret(f.Key) || (f.Type != manifest.InputSecret && v.plainValue(f.Key) != nil)
 }
 
 // secretField reports whether the manifest declares the connection field
@@ -54,7 +83,7 @@ func ignoredSecretFields(m *manifest.Manifest, s *models.PluginSettings) []strin
 	}
 	var keys []string
 	for _, f := range m.Connection.Fields {
-		if f.Type != manifest.InputSecret || s.SecretConfig[f.Key] != "" {
+		if f.Type != manifest.InputSecret || s.HasSecret(f.Key) {
 			continue
 		}
 		if stringify(s.Config[f.Key]) != "" {

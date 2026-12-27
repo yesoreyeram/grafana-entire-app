@@ -231,7 +231,11 @@ func (r *grafanaRegistry) resolveFresh(ctx context.Context, name string, draft b
 	if err != nil {
 		return Resolved{}, err
 	}
-	m, err := manifest.Parse(string(raw))
+	parse := manifest.ParseStored
+	if draft && entry.Draft != nil {
+		parse = manifest.Parse // a draft has to pass the rules it is published under
+	}
+	m, err := parse(string(raw))
 	if err != nil {
 		return Resolved{}, fmt.Errorf("manifest %q: %w", name, err)
 	}

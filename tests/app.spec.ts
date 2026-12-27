@@ -256,6 +256,25 @@ test.describe('Registry writes through the app backend (REG-FR-08)', () => {
   });
 });
 
+test.describe('Declared secret positions (AUTH-FR-10)', () => {
+  test('a secret in the URL path can be neither saved as a draft nor published', async ({ page }) => {
+    const name = `e2e-secret-path-${Date.now()}`;
+    const manifest = {
+      schemaVersion: 1,
+      kind: 'http',
+      connection: { fields: [{ key: 'token', type: 'secret', placement: { headers: ['X-Token'] } }] },
+      queries: [{ id: 'a', request: { path: '/${config.token}' } }],
+    };
+    for (const action of ['draft', 'publish']) {
+      const res = await page.request.post(`/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}/${action}`, {
+        data: { etag: null, manifest },
+      });
+      expect(res.status()).toBe(400);
+      expect(await res.text()).toContain("can't be used in the URL path");
+    }
+  });
+});
+
 test.describe('History change summaries (AUD-FR-01)', () => {
   const name = `e2e-summary-${Date.now()}`;
   const writes = `/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}`;

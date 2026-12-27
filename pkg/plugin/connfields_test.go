@@ -20,7 +20,7 @@ import (
 const readableSecret = "readable-secret-value"
 
 const secretFieldsManifest = `{"schemaVersion":1,"kind":"http","name":"secrets",
-	"connection":{"fields":[{"key":"tenant","type":"secret"},{"key":"region","default":"eu"}]},
+	"connection":{"fields":[{"key":"tenant","type":"secret","placement":{"headers":["X-Tenant"],"query":["t"],"body":true}},{"key":"region","default":"eu"}]},
 	"queries":[{"id":"q","request":{"method":"POST","path":"/items",
 		"headers":{"X-Tenant":"${config.tenant}"},"query":{"t":"${config.tenant}","r":"${config.region}"},
 		"body":"{\"tenant\":\"${config.tenant}\"}"}}]}`
@@ -51,11 +51,12 @@ func TestConfigValueReadsSecretFieldsOnlyFromSecureSettings(t *testing.T) {
 				c.secrets = map[string]string{}
 			}
 			v := vars{settings: &models.PluginSettings{Config: c.config, SecretConfig: c.secrets}, manifest: c.manifest}
-			if got := v.configValue(c.key); got != c.want {
-				t.Errorf("configValue(%q) = %v, want %v", c.key, got, c.want)
+			pos := manifest.Position{Kind: manifest.PositionHeader, Name: "X-Tenant"}
+			if got, err := v.configValue(c.key, pos); err != nil || got != c.want {
+				t.Errorf("configValue(%q) = %v, %v; want %v", c.key, got, err, c.want)
 			}
-			if got, want := v.lookup("config."+c.key), stringify(c.want); got != want {
-				t.Errorf("lookup(config.%s) = %q, want %q", c.key, got, want)
+			if got, err := v.lookup("config."+c.key, pos); err != nil || got != stringify(c.want) {
+				t.Errorf("lookup(config.%s) = %q, %v; want %q", c.key, got, err, stringify(c.want))
 			}
 		})
 	}
@@ -65,8 +66,8 @@ func TestSQLValueIgnoresReadableSecretField(t *testing.T) {
 	m := mustManifest(t, sqlTestManifest)
 	qt, _ := m.Query("q")
 	v := vars{settings: &models.PluginSettings{Config: map[string]any{"tenant": readableSecret}, SecretConfig: map[string]string{}}, manifest: m}
-	if got, ok := v.sqlValue(qt)("config.tenant"); !ok || got != nil {
-		t.Fatalf("config.tenant = %v, %v; want a NULL bind, not the readable value", got, ok)
+	if got, ok, err := v.sqlValue(qt)("config.tenant"); err != nil || !ok || got != nil {
+		t.Fatalf("config.tenant = %v, %v, %v; want a NULL bind, not the readable value", got, ok, err)
 	}
 }
 

@@ -1808,6 +1808,136 @@
         "Connection field \"region\" must now be set: connections without a value will fail"
       ],
       "changes": []
+    },
+    {
+      "name": "placement of a secret field changes (AUTH-FR-16)",
+      "prev": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-A", "X-B"],
+                "query": ["sig"]
+              }
+            },
+            {
+              "key": "same",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-Same"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "next": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["x-a", "X-C"],
+                "query": ["key"],
+                "body": true
+              }
+            },
+            {
+              "key": "same",
+              "type": "secret",
+              "placement": {
+                "headers": ["x-same"]
+              }
+            },
+            {
+              "key": "new",
+              "type": "secret",
+              "placement": {
+                "query": ["new"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "breaking": [
+        "Connection field \"k\": secret can no longer be sent in header \"X-B\"",
+        "Connection field \"k\": secret can no longer be sent in query parameter \"sig\""
+      ],
+      "changes": [
+        "Connection field \"k\": secret can now be sent in header \"X-C\"",
+        "Connection field \"k\": secret can now be sent in query parameter \"key\"",
+        "Connection field \"k\": secret can now be sent in the request body",
+        "Connection field \"new\" added",
+        "Connection field \"new\": secret can now be sent in query parameter \"new\""
+      ]
+    },
+    {
+      "name": "placement of a sql secret is removed (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "sql": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT 1"
+          }
+        ]
+      },
+      "breaking": ["Connection field \"k\": secret can no longer be sent in the SQL statement"],
+      "changes": []
     }
   ]
 }

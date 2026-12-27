@@ -116,34 +116,68 @@ func (m *Manifest) validateURLReferences(s scope) error {
 	return nil
 }
 
-// checkRequestReferences checks the rendered parts of a request: the path,
-// query values, header values and body. Query and header names are literal.
-// where names the request, e.g. health or query "a": request.
+// checkRequestReferences checks the rendered parts of a request. where names
+// the request, e.g. health or query "a": request.
 func checkRequestReferences(where string, r *Request, s scope) error {
-	if err := s.check(where+".path", r.Path); err != nil {
-		return err
-	}
-	if err := checkMapReferences(where+".query", r.Query, s); err != nil {
-		return err
-	}
-	if err := checkMapReferences(where+".headers", r.Headers, s); err != nil {
-		return err
-	}
-	return s.check(where+".body", r.Body)
-}
-
-// checkMapReferences checks the values of a map in key order, so the same
-// manifest always reports the same error.
-func checkMapReferences(where string, values map[string]string, s scope) error {
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if err := s.check(fmt.Sprintf("%s.%s", where, k), values[k]); err != nil {
+	for _, t := range r.templates(where) {
+		if err := s.check(t.where, t.text); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// template is one rendered part of a manifest: its text, where errors say it
+// is and which part of the request it fills.
+type template struct {
+	where string
+	text  string
+	pos   Position
+}
+
+// templates lists everything the runtime renders, in the order the
+// validators check it.
+func (m *Manifest) templates() []template {
+	var out []template
+	if m.URLType() == "template" {
+		out = append(out, template{where: "url.value", text: m.URL.Value, pos: Position{Kind: PositionBaseURL}})
+	}
+	if m.Health != nil {
+		out = append(out, m.Health.templates("health")...)
+	}
+	for i := range m.Queries {
+		q := &m.Queries[i]
+		out = append(out, q.HTTPRequest().templates(fmt.Sprintf("query %s: request", quote(q.ID)))...)
+		out = append(out, template{where: fmt.Sprintf("query %s: sql", quote(q.ID)), text: q.SQL, pos: Position{Kind: PositionSQL}})
+	}
+	return out
+}
+
+// templates lists the rendered parts of a request: the path, query values,
+// header values and body. Query and header names are literal.
+func (r *Request) templates(where string) []template {
+	out := []template{{where: where + ".path", text: r.Path, pos: Position{Kind: PositionPath}}}
+	out = append(out, mapTemplates(where+".query", r.Query, PositionQuery)...)
+	out = append(out, mapTemplates(where+".headers", r.Headers, PositionHeader)...)
+	return append(out, template{where: where + ".body", text: r.Body, pos: r.BodyPosition()})
+}
+
+// BodyPosition is the position of values in the request's body.
+func (r *Request) BodyPosition() Position {
+	return Position{Kind: PositionBody, Method: r.MethodOrDefault()}
+}
+
+// mapTemplates lists the values of a map in key order, so the same manifest
+// always reports the same error.
+func mapTemplates(where string, values map[string]string, kind PositionKind) []template {
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]template, 0, len(names))
+	for _, name := range names {
+		out = append(out, template{where: where + "." + name, text: values[name], pos: Position{Kind: kind, Name: name}})
+	}
+	return out
 }

@@ -96,7 +96,9 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
               <code>{'${config.key}'}</code> parts).
             </p>
             <p>
-              <code>connection.fields</code>: extra settings per connection. Types: string, number, select, secret.
+              <code>connection.fields</code>: extra settings per connection. Types: string, number, select, secret. A
+              secret lists where it may be sent in <code>placement</code>: <code>headers</code> and <code>query</code>{' '}
+              (names), <code>body</code> (POST) or <code>sql</code>. It can never be used in the URL or path.
             </p>
             <p>
               <code>auth.types</code>: none, basic, bearer, apiKey (<code>auth.apiKey.in</code> header or query).

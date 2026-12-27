@@ -72,30 +72,36 @@ func (s *jsonScanState) scan(text string) {
 
 // RenderJSONBody renders a body template. value returns a reference's value;
 // it is JSON-string escaped inside a string and serialised as JSON elsewhere.
-// text turns a value into the text used inside a string. The template itself
+// an error from it stops the rendering and is returned as it is. text turns a
+// value into the text used inside a string. The template itself
 // is checked as Parse checks it, so a manifest stored before SEC-FR-10 can't
 // put a value in an unsafe position, and the result must be valid JSON.
-func RenderJSONBody(tmpl string, value func(ref string) any, text func(v any) string) (string, error) {
+func RenderJSONBody(tmpl string, value func(ref string) (any, error), text func(v any) string) (string, error) {
 	parts, err := SplitJSONBody(tmpl)
 	if err != nil {
 		return "", err
 	}
 	var out, probe strings.Builder
 	for _, p := range parts {
-		switch {
-		case p.Ref == "":
+		if p.Ref == "" {
 			out.WriteString(p.Literal)
 			probe.WriteString(p.Literal)
-		case p.InString:
-			out.WriteString(EscapeJSONString(text(value(p.Ref))))
-		default:
-			raw, err := json.Marshal(value(p.Ref))
-			if err != nil {
-				return "", ErrBodyTemplate
-			}
-			out.Write(raw)
-			probe.WriteString("null")
+			continue
 		}
+		v, err := value(p.Ref)
+		if err != nil {
+			return "", err
+		}
+		if p.InString {
+			out.WriteString(EscapeJSONString(text(v)))
+			continue
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return "", ErrBodyTemplate
+		}
+		out.Write(raw)
+		probe.WriteString("null")
 	}
 	if !json.Valid([]byte(probe.String())) || !json.Valid([]byte(out.String())) {
 		return "", ErrBodyTemplate
@@ -117,6 +123,6 @@ func checkBodyTemplate(tmpl string) error {
 	if tmpl == "" {
 		return nil
 	}
-	_, err := RenderJSONBody(tmpl, func(string) any { return nil }, func(any) string { return "" })
+	_, err := RenderJSONBody(tmpl, func(string) (any, error) { return nil, nil }, func(any) string { return "" })
 	return err
 }

@@ -27,6 +27,18 @@ export interface ManifestInput {
   description?: string;
   /** A required input must have a value (or a default) before a query runs (MAN-FR-03, MAN-FR-07). */
   required?: boolean;
+  /** Where a secret connection field may be sent (AUTH-FR-10); a secret without one can't be referenced. */
+  placement?: SecretPlacement;
+}
+
+/** The request positions a secret connection field may fill (AUTH-FR-10); mirrors Placement in pkg/manifest/placement.go. */
+export interface SecretPlacement {
+  headers?: string[];
+  query?: string[];
+  /** The body of a POST request. */
+  body?: boolean;
+  /** A bound parameter of a sql manifest's statement. */
+  sql?: boolean;
 }
 
 export interface ManifestRequest {
@@ -468,32 +480,61 @@ function checkReferences(where: string, template: string | undefined, scope: Ref
   return unknown === undefined ? undefined : `${where}: unknown reference \${${unknown}}: ${referenceHint(scope)}`;
 }
 
-function checkMapReferences(
-  where: string,
-  values: Record<string, string> | undefined,
-  scope: ReferenceScope
-): string | undefined {
-  return Object.keys(values ?? {})
-    .sort()
-    .map((key) => checkReferences(`${where}.${key}`, values![key], scope))
-    .find(Boolean);
+/** Where a template's value lands; mirrors Position in pkg/manifest/placement.go. */
+type Position =
+  { kind: 'baseURL' | 'path' | 'sql' } | { kind: 'query' | 'header'; name: string } | { kind: 'body'; method?: string };
+
+/** One rendered part of a manifest: its text, where errors say it is and which part of the request it fills. */
+interface Template {
+  where: string;
+  text: string | undefined;
+  position: Position;
 }
 
-/** Checks the rendered parts of a request: path, query values, header values and body. */
+/** The values of a map in key order, as mapTemplates in pkg/manifest/reference_rules.go. */
+function mapTemplates(where: string, values: Record<string, string> | undefined, kind: 'query' | 'header'): Template[] {
+  return Object.keys(values ?? {})
+    .sort()
+    .map((name) => ({ where: `${where}.${name}`, text: values![name], position: { kind, name } }));
+}
+
+/** The rendered parts of a request: path, query values, header values and body. */
+function requestTemplates(where: string, request: ManifestRequest | undefined): Template[] {
+  if (!request) {
+    return [];
+  }
+  return [
+    { where: `${where}.path`, text: request.path, position: { kind: 'path' } },
+    ...mapTemplates(`${where}.query`, request.query, 'query'),
+    ...mapTemplates(`${where}.headers`, request.headers, 'header'),
+    { where: `${where}.body`, text: request.body, position: { kind: 'body', method: request.method } },
+  ];
+}
+
+/** Everything the runtime renders, in the order templates in pkg/manifest/reference_rules.go lists it. */
+function manifestTemplates(manifest: Manifest): Template[] {
+  const url: Template[] =
+    urlType(manifest) === 'template'
+      ? [{ where: 'url.value', text: manifest.url?.value, position: { kind: 'baseURL' } }]
+      : [];
+  return [
+    ...url,
+    ...requestTemplates('health', manifest.health),
+    ...manifest.queries.flatMap((q) => [
+      ...requestTemplates(`query ${quote(q.id)}: request`, q.request),
+      { where: `query ${quote(q.id)}: sql`, text: q.sql, position: { kind: 'sql' } as const },
+    ]),
+  ];
+}
+
 function checkRequestReferences(
   where: string,
   request: ManifestRequest | undefined,
   scope: ReferenceScope
 ): string | undefined {
-  if (!request) {
-    return undefined;
-  }
-  return (
-    checkReferences(`${where}.path`, request.path, scope) ??
-    checkMapReferences(`${where}.query`, request.query, scope) ??
-    checkMapReferences(`${where}.headers`, request.headers, scope) ??
-    checkReferences(`${where}.body`, request.body, scope)
-  );
+  return requestTemplates(where, request)
+    .map((t) => checkReferences(t.where, t.text, scope))
+    .find(Boolean);
 }
 
 function checkURLReferences(manifest: Manifest, fields: Set<string>): string | undefined {
@@ -533,6 +574,165 @@ export function validateReferences(manifest: Manifest): string | undefined {
       .map((q) => validateQueryReferences(q, { fields, params: keySet(q.params), builtins: true }))
       .find(Boolean)
   );
+}
+
+/** Names a position in an error, as Position.String in pkg/manifest/placement.go. */
+function describePosition(position: Position): string {
+  switch (position.kind) {
+    case 'path':
+      return 'the URL path';
+    case 'query':
+      return `query parameter ${quote(position.name)}`;
+    case 'header':
+      return `header ${quote(position.name)}`;
+    case 'body':
+      return 'the request body';
+    case 'sql':
+      return 'the SQL statement';
+    default:
+      return 'the base URL';
+  }
+}
+
+const sameHeader = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** Whether the placement lists the position; the base URL and the path never are. */
+function placementNames(placement: SecretPlacement | undefined, position: Position): boolean {
+  switch (position.kind) {
+    case 'query':
+      return (placement?.query ?? []).includes(position.name);
+    case 'header':
+      return (placement?.headers ?? []).some((name) => sameHeader(name, position.name));
+    case 'body':
+      return !!placement?.body;
+    case 'sql':
+      return !!placement?.sql;
+    default:
+      return false;
+  }
+}
+
+/** What a placement allows, in the order it is documented, as positions in pkg/manifest/placement.go. */
+function placementPositions(placement: SecretPlacement | undefined): Position[] {
+  const positions: Position[] = [
+    ...(placement?.headers ?? []).map((name) => ({ kind: 'header' as const, name })),
+    ...(placement?.query ?? []).map((name) => ({ kind: 'query' as const, name })),
+  ];
+  if (placement?.body) {
+    positions.push({ kind: 'body' });
+  }
+  if (placement?.sql) {
+    positions.push({ kind: 'sql' });
+  }
+  return positions;
+}
+
+/** Which part of the connection's authentication fills a header or query parameter, as authOwns in pkg/manifest/placement.go. */
+function authOwner(auth: Manifest['auth'], position: Position): string | undefined {
+  if (position.kind !== 'header' && position.kind !== 'query') {
+    return undefined;
+  }
+  const isHeader = position.kind === 'header';
+  if (isHeader && ['authorization', 'proxy-authorization'].includes(position.name.toLowerCase())) {
+    return `is set by the connection's authentication`;
+  }
+  const inQuery = auth?.apiKey?.in?.toLowerCase() === 'query';
+  if (!auth?.types?.includes('apiKey') || isHeader === inQuery) {
+    return undefined;
+  }
+  const keyName = auth.apiKey?.name || (inQuery ? 'api_key' : 'X-API-Key');
+  const isKey = isHeader ? sameHeader(position.name, keyName) : position.name === keyName;
+  return isKey ? `carries the connection's API key` : undefined;
+}
+
+/** Refuses positions the manifest's kind doesn't have, as checkPlacementKind in pkg/manifest/placement.go. */
+function placementKindError(manifest: Manifest, placement: SecretPlacement): string | undefined {
+  if (manifest.kind !== 'sql') {
+    return placement.sql ? 'placement.sql is only used by sql manifests' : undefined;
+  }
+  const parts: Array<[string, boolean]> = [
+    ['headers', (placement.headers ?? []).length > 0],
+    ['query', (placement.query ?? []).length > 0],
+    ['body', !!placement.body],
+  ];
+  const part = parts.find(([, isSet]) => isSet);
+  return part
+    ? `placement.${part[0]} is only used by http manifests: a sql manifest's secrets go in placement.sql`
+    : undefined;
+}
+
+function placementHeaderError(auth: Manifest['auth'], name: string): string | undefined {
+  const invalid = checkHeader(name);
+  if (invalid) {
+    return `placement.headers: ${invalid}`;
+  }
+  const owner = authOwner(auth, { kind: 'header', name });
+  return owner && `placement.headers: header ${quote(name)} ${owner}`;
+}
+
+function placementQueryError(auth: Manifest['auth'], name: string): string | undefined {
+  if (name === '') {
+    return `placement.query: query parameter names can't be empty`;
+  }
+  const owner = authOwner(auth, { kind: 'query', name });
+  return owner && `placement.query: query parameter ${quote(name)} ${owner}`;
+}
+
+function fieldPlacementError(manifest: Manifest, field: ManifestInput): string | undefined {
+  const { placement } = field;
+  if (placement === undefined) {
+    return undefined;
+  }
+  if (field.type !== 'secret') {
+    return 'placement is only used by secret fields: remove it or set type to secret';
+  }
+  return (
+    placementKindError(manifest, placement) ??
+    (placement.headers ?? []).map((name) => placementHeaderError(manifest.auth, name)).find(Boolean) ??
+    (placement.query ?? []).map((name) => placementQueryError(manifest.auth, name)).find(Boolean)
+  );
+}
+
+/** Checks what each connection field declares, as validatePlacements in pkg/manifest/placement.go (AUTH-FR-10). */
+export function validatePlacements(manifest: Manifest): string | undefined {
+  for (const field of manifest.connection?.fields ?? []) {
+    const error = fieldPlacementError(manifest, field);
+    if (error) {
+      return `connection.fields: ${quote(field.key)}: ${error}`;
+    }
+  }
+  return undefined;
+}
+
+/** Why a secret field can't be used at a position, as CheckSecretPosition in pkg/manifest/placement.go. */
+function secretPositionError(manifest: Manifest, field: ManifestInput, position: Position): string | undefined {
+  if (!placementNames(field.placement, position) || authOwner(manifest.auth, position)) {
+    return `secret field ${quote(field.key)} can't be used in ${describePosition(position)}: a secret goes only in a header, query value, POST body or SQL parameter listed in its "placement"`;
+  }
+  if (position.kind === 'body' && position.method?.toUpperCase() !== 'POST') {
+    return `secret field ${quote(field.key)} can't be used in the body of a GET request: set method to POST`;
+  }
+  return undefined;
+}
+
+/**
+ * Checks that templates use each secret field only where its placement allows, as validateSecretPositions in
+ * pkg/manifest/placement.go (AUTH-FR-10).
+ */
+export function validateSecretPositions(manifest: Manifest): string | undefined {
+  const secrets = new Map(
+    (manifest.connection?.fields ?? []).filter((f) => f.type === 'secret').map((f) => [CONFIG_PREFIX + f.key, f])
+  );
+  for (const { where, text, position } of manifestTemplates(manifest)) {
+    for (const ref of templateReferences(text)) {
+      const field = secrets.get(ref);
+      const error = field && secretPositionError(manifest, field, position);
+      if (error) {
+        return `${where}: ${error}`;
+      }
+    }
+  }
+  return undefined;
 }
 
 const trimPathSpace = (s: string) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
@@ -814,7 +1014,9 @@ function validateRules(manifest: Manifest): string | undefined {
     validateAuth(manifest.auth) ??
     validateInputs(manifest) ??
     validateReferences(manifest) ??
-    validateFrames(manifest)
+    validateFrames(manifest) ??
+    validatePlacements(manifest) ??
+    validateSecretPositions(manifest)
   );
 }
 
@@ -853,6 +1055,19 @@ function mustBeSet(input: ManifestInput): boolean {
   const { default: value } = input;
   const hasDefault = Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && value !== '';
   return !!input.required && !hasDefault;
+}
+
+/** The positions a secret field gains or loses (AUTH-FR-16), as comparePlacement in pkg/manifest/compare.go. */
+function comparePlacements(key: string, prev: SecretPlacement | undefined, next: SecretPlacement | undefined) {
+  const missingFrom = (other: SecretPlacement | undefined) => (position: Position) => !placementNames(other, position);
+  return {
+    breaking: placementPositions(prev)
+      .filter(missingFrom(next))
+      .map((p) => `Connection field "${key}": secret can no longer be sent in ${describePosition(p)}`),
+    changes: placementPositions(next)
+      .filter(missingFrom(prev))
+      .map((p) => `Connection field "${key}": secret can now be sent in ${describePosition(p)}`),
+  };
 }
 
 /**
@@ -944,6 +1159,9 @@ export function compareManifests(
     if (pf && mustBeSet(f) && !mustBeSet(pf)) {
       breaking.push(`Connection field "${f.key}" must now be set: connections without a value will fail`);
     }
+    const placement = comparePlacements(f.key, pf?.placement, f.placement);
+    breaking.push(...placement.breaking);
+    changes.push(...placement.changes);
   }
   for (const key of prevFields.keys()) {
     if (!(next.connection?.fields ?? []).some((f) => f.key === key)) {

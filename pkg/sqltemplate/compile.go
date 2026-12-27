@@ -16,8 +16,10 @@ type Input struct {
 	// Interval is the query's interval, used by $__timeGroup(col, $__interval).
 	Interval time.Duration
 	// Lookup resolves a reference that isn't a built-in time variable: a
-	// query param or a connection field. It reports false for unknown names.
-	Lookup func(name string) (any, bool)
+	// query param or a connection field. It reports false for unknown names; an
+	// error stops the compilation, such as a secret the manifest doesn't allow
+	// in SQL (AUTH-FR-11).
+	Lookup func(name string) (value any, known bool, err error)
 }
 
 // Statement is SQL with driver placeholders and the values they bind.

@@ -144,6 +144,7 @@ func (s *ChangeSummary) compareConnectionFields(prev, next []Input) {
 		if ok && f.mustBeSet() && !pf.mustBeSet() {
 			s.breaking("Connection field %q must now be set: connections without a value will fail", f.Key)
 		}
+		s.comparePlacement(f.Key, pf.Placement, f.Placement)
 	}
 	nextByKey := lastByKey(next, inputKey)
 	seen := map[string]bool{}
@@ -154,6 +155,22 @@ func (s *ChangeSummary) compareConnectionFields(prev, next []Input) {
 		seen[f.Key] = true
 		if _, ok := nextByKey[f.Key]; !ok {
 			s.breaking("Connection field %q removed: values saved in connections are ignored", f.Key)
+		}
+	}
+}
+
+// comparePlacement lists the positions a secret field gains or loses
+// (AUTH-FR-16).
+func (s *ChangeSummary) comparePlacement(key string, prev, next *Placement) {
+	before, after := prev.positions(), next.positions()
+	for _, p := range before {
+		if !next.names(p) {
+			s.breaking("Connection field %q: secret can no longer be sent in %s", key, p)
+		}
+	}
+	for _, p := range after {
+		if !prev.names(p) {
+			s.change("Connection field %q: secret can now be sent in %s", key, p)
 		}
 	}
 }

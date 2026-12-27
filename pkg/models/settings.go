@@ -52,6 +52,10 @@ type PluginSettings struct {
 	TLSClientKey  string `json:"-"`
 }
 
+// HasSecret reports whether the connection holds a secret for a connection
+// field, without handing out its value.
+func (s *PluginSettings) HasSecret(key string) bool { return s.SecretConfig[key] != "" }
+
 // LoadPluginSettings reads the settings Grafana sends with each request.
 func LoadPluginSettings(source backend.DataSourceInstanceSettings) (*PluginSettings, error) {
 	s := PluginSettings{}

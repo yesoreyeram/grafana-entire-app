@@ -168,8 +168,8 @@ func customMeta(t *testing.T, f *data.Frame) (requestSummary, responseSummary) {
 
 func TestQueryReportsTheRedactedRequest(t *testing.T) {
 	const manifestJSON = `{"name":"demo","auth":{"types":["apiKey"],"apiKey":{"in":"query","name":"key"}},
-		"connection":{"fields":[{"key":"tenant","type":"secret"}]},
-		"queries":[{"id":"q","request":{"method":"POST","path":"/t/${config.tenant}","headers":{"X-Tenant":"${config.tenant}"},
+		"connection":{"fields":[{"key":"tenant","type":"secret","placement":{"headers":["X-Tenant"],"query":["t"],"body":true}}]},
+		"queries":[{"id":"q","request":{"method":"POST","path":"/t","query":{"t":"${config.tenant}"},"headers":{"X-Tenant":"${config.tenant}"},
 		"body":"{\"tenant\":\"${config.tenant}\"}"}}]}`
 	tests := []struct {
 		name       string
@@ -200,7 +200,7 @@ func TestQueryReportsTheRedactedRequest(t *testing.T) {
 				t.Fatalf("got %d frames, want 1 carrying the request summary", len(res.Frames))
 			}
 			req, resp := customMeta(t, res.Frames[0])
-			if req.Method != http.MethodPost || !strings.HasPrefix(req.URL, srv.URL+"/t/***?key=") {
+			if req.Method != http.MethodPost || !strings.HasPrefix(req.URL, srv.URL+"/t?key=%2A%2A%2A&t=***") {
 				t.Errorf("request = %s %s", req.Method, req.URL)
 			}
 			if req.Body != `{"tenant":"***"}` {

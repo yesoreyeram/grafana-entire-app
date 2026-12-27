@@ -110,12 +110,12 @@ func TestRequestURL(t *testing.T) {
 	}
 }
 
-func TestTemplateURLErrorDoesNotLeakSecretValue(t *testing.T) {
+func TestTemplateURLErrorDoesNotQuoteTheValue(t *testing.T) {
 	m := mustManifest(t, `{"name":"t","url":{"type":"template","value":"https://${config.key}.example.com"},
-		"connection":{"fields":[{"key":"key","type":"secret"}]},"queries":[{"id":"q","request":{"path":"/"}}]}`)
-	_, err := requestURL(m, m.Queries[0].HTTPRequest(), testVars(m, "", map[string]any{}, nil, map[string]string{"key": "s3cr3t/value"}))
+		"connection":{"fields":[{"key":"key"}]},"queries":[{"id":"q","request":{"path":"/"}}]}`)
+	_, err := requestURL(m, m.Queries[0].HTTPRequest(), testVars(m, "", map[string]any{}, map[string]any{"key": "s3cr3t/value"}, nil))
 	if err == nil || strings.Contains(err.Error(), "s3cr3t") {
-		t.Fatalf("expected an error without the secret, got %v", err)
+		t.Fatalf("expected an error without the value, got %v", err)
 	}
 }
 

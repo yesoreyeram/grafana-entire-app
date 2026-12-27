@@ -63,7 +63,7 @@ func TestCrossOriginRedirectDropsCredentials(t *testing.T) {
 			origin := redirector(t, other.srv.URL)
 			ds := newDS(t, origin.URL, c.jsonData, c.secure)
 			ds.source = staticSource{mustManifest(t, `{"name":"demo","auth":{"types":["basic","apiKey"],"apiKey":{"name":"X-Api-Key"}},
-				"connection":{"fields":[{"key":"tenant","type":"secret"}]},
+				"connection":{"fields":[{"key":"tenant","type":"secret","placement":{"headers":["X-Tenant"]}}]},
 				"queries":[{"id":"raw","request":{"path":"/stats","headers":{"X-Tenant":"${config.tenant}"}}}]}`)}
 
 			res := run(t, ds, `{"queryId":"raw"}`)
@@ -242,7 +242,7 @@ func TestCrossOriginRedirectOfABody(t *testing.T) {
 				}))
 				defer origin.Close()
 				ds := newDS(t, origin.URL, map[string]any{}, map[string]string{"config.tenant": secret})
-				ds.source = staticSource{mustManifest(t, `{"name":"demo","connection":{"fields":[{"key":"tenant","type":"secret"}]},
+				ds.source = staticSource{mustManifest(t, `{"name":"demo","connection":{"fields":[{"key":"tenant","type":"secret","placement":{"body":true}}]},
 					"queries":[{"id":"q","request":{"method":"POST","path":"/","body":`+strconv.Quote(body)+`}}]}`)}
 
 				res := run(t, ds, `{"queryId":"q"}`)

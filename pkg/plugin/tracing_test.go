@@ -106,16 +106,16 @@ func TestOutgoingSpansAreRedacted(t *testing.T) {
 			manifest: `{"name":"demo","auth":{"types":["apiKey"],"apiKey":{"in":"query","name":"key"}},"queries":[{"id":"q","request":{"path":"/"}}]}`,
 		},
 		{
-			name:     "secret field in the path, needing escaping",
-			jsonData: map[string]any{},
-			secure:   map[string]string{"config.tenant": "path secret/1"},
-			manifest: `{"name":"demo","connection":{"fields":[{"key":"tenant","type":"secret"}]},"queries":[{"id":"q","request":{"path":"/t/${config.tenant}"}}]}`,
+			name:     "secret of an author who typed it into the path, needing escaping",
+			jsonData: map[string]any{"authType": "bearer"},
+			secure:   map[string]string{"token": "path secret"},
+			manifest: `{"name":"demo","auth":{"types":["bearer"]},"queries":[{"id":"q","request":{"path":"/t/path secret"}}]}`,
 		},
 		{
 			name:     "secret field in a query parameter",
 			jsonData: map[string]any{},
 			secure:   map[string]string{"config.sig": "sig&value=1"},
-			manifest: `{"name":"demo","connection":{"fields":[{"key":"sig","type":"secret"}]},"queries":[{"id":"q","request":{"path":"/","query":{"sig":"${config.sig}"}}}]}`,
+			manifest: `{"name":"demo","connection":{"fields":[{"key":"sig","type":"secret","placement":{"query":["sig"]}}]},"queries":[{"id":"q","request":{"path":"/","query":{"sig":"${config.sig}"}}}]}`,
 		},
 	}
 	for _, tt := range tests {

@@ -17,7 +17,7 @@ import (
 const echoManifest = `{
   "name": "demo",
   "auth": { "types": ["basic", "bearer", "apiKey"], "apiKey": { "in": "header", "name": "X-Api-Key" } },
-  "connection": { "fields": [ { "key": "tenant", "type": "secret" } ] },
+  "connection": { "fields": [ { "key": "tenant", "type": "secret", "placement": { "query": ["tenant"] } } ] },
   "queries": [ { "id": "echo", "request": { "path": "/anything", "query": { "tenant": "${config.tenant}" } } } ]
 }`
 

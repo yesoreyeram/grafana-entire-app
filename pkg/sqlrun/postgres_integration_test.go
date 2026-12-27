@@ -86,7 +86,7 @@ func compileFor(t *testing.T, driver, tmpl string, params map[string]any, from, 
 	}
 	stmt, err := d.Compile(sqltemplate.Input{
 		Template: tmpl, From: from, To: to, Interval: time.Minute,
-		Lookup: func(name string) (any, bool) { v, ok := params[name]; return v, ok },
+		Lookup: func(name string) (any, bool, error) { v, ok := params[name]; return v, ok, nil },
 	})
 	if err != nil {
 		t.Fatal(err)

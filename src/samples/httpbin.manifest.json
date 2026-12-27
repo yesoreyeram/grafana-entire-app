@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "http",
   "name": "httpbin",
-  "description": "httpbin.org test endpoints: check basic auth, bearer tokens and API key headers, and echo query parameters",
+  "description": "httpbin.org test endpoints: check basic auth (with the demo user in the query's path), bearer tokens and API key headers, and echo query parameters",
   "url": {
     "type": "static",
     "value": "https://httpbin.org",
@@ -18,17 +18,13 @@
   "connection": {
     "fields": [
       {
-        "key": "basicUser",
-        "label": "Expected basic auth user",
-        "type": "string",
-        "default": "user",
-        "description": "httpbin's /basic-auth endpoint checks the request against this user. Set Basic auth below to the same user."
-      },
-      {
-        "key": "basicPassword",
-        "label": "Expected basic auth password",
+        "key": "demoSecret",
+        "label": "Demo secret",
         "type": "secret",
-        "description": "Must match the Basic auth password below."
+        "description": "Optional. Sent only in the X-Demo-Secret header of the Request headers query.",
+        "placement": {
+          "headers": ["X-Demo-Secret"]
+        }
       }
     ]
   },
@@ -40,7 +36,7 @@
       "id": "basicAuth",
       "label": "Check basic auth",
       "request": {
-        "path": "/basic-auth/${config.basicUser}/${config.basicPassword}"
+        "path": "/basic-auth/user/passwd"
       },
       "frame": {
         "fields": [
@@ -80,7 +76,10 @@
       "id": "headers",
       "label": "Request headers (shows the API key)",
       "request": {
-        "path": "/headers"
+        "path": "/headers",
+        "headers": {
+          "X-Demo-Secret": "${config.demoSecret}"
+        }
       },
       "frame": {
         "rows": "$.headers"

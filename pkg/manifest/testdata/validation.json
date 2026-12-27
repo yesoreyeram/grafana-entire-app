@@ -3117,6 +3117,839 @@
         ]
       },
       "error": "query \"a\": frame.fields[0].path: path \"t\" must start with $"
+    },
+    {
+      "name": "secret in a listed header, any case",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["x-tenant"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Tenant": "${config.k}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "secret in a header it doesn't list",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-Other"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Tenant": "${config.k}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.headers.X-Tenant: secret field \"k\" can't be used in header \"X-Tenant\": a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret without a placement",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "X-Tenant": "${config.k}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.headers.X-Tenant: secret field \"k\" can't be used in header \"X-Tenant\": a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret declared but never used needs no placement",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "secret in a listed query value",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "query": ["sig"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "sig": "${config.k}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "secret in a query value whose case differs",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "query": ["sig"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "query": {
+                "Sig": "${config.k}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.query.Sig: secret field \"k\" can't be used in query parameter \"Sig\": a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret in a POST body",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "body": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "post",
+              "path": "/a",
+              "body": "{\"k\":\"${config.k}\"}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "secret in a body without the placement",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-K"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "method": "POST",
+              "path": "/a",
+              "body": "{\"k\":\"${config.k}\"}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.body: secret field \"k\" can't be used in the request body: a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret in a GET body",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "body": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "body": "{\"k\":\"${config.k}\"}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.body: secret field \"k\" can't be used in the body of a GET request: set method to POST"
+    },
+    {
+      "name": "secret in the path, whatever the placement",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-K"],
+                "query": ["k"],
+                "body": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a/${config.k}"
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.path: secret field \"k\" can't be used in the URL path: a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret in the health path",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-K"],
+                "query": ["k"],
+                "body": true
+              }
+            }
+          ]
+        },
+        "health": {
+          "path": "/${config.k}"
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "health.path: secret field \"k\" can't be used in the URL path: a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret in a listed health header",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-K"],
+                "query": ["k"],
+                "body": true
+              }
+            }
+          ]
+        },
+        "health": {
+          "path": "/",
+          "headers": {
+            "X-K": "${config.k}"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "secret in the base URL, whatever the placement",
+      "manifest": {
+        "name": "m",
+        "url": {
+          "type": "template",
+          "value": "https://${config.k}.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-K"],
+                "query": ["k"],
+                "body": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "url.value: secret field \"k\" can't be used in the base URL: a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "secret in SQL",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "sql": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT ${config.k}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "secret in SQL without the placement",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT ${config.k}"
+          }
+        ]
+      },
+      "error": "query \"a\": sql: secret field \"k\" can't be used in the SQL statement: a secret goes only in a header, query value, POST body or SQL parameter listed in its \"placement\""
+    },
+    {
+      "name": "placement on a field that isn't secret",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "string",
+              "placement": {
+                "headers": ["X-K"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement is only used by secret fields: remove it or set type to secret"
+    },
+    {
+      "name": "placement naming Authorization",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["bearer"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["authorization"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.headers: header \"authorization\" is set by the connection's authentication"
+    },
+    {
+      "name": "placement naming a reserved header",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["Proxy-Authorization"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.headers: header \"Proxy-Authorization\" can't be set by a manifest"
+    },
+    {
+      "name": "placement naming an invalid header",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["a b"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.headers: header \"a b\" is not a valid header name: use letters, digits and !#$%&'*+-.^_`|~"
+    },
+    {
+      "name": "placement naming the default API key header",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["x-api-key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.headers: header \"x-api-key\" carries the connection's API key"
+    },
+    {
+      "name": "placement naming the declared API key header",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "name": "X-Key"
+          }
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-Key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.headers: header \"X-Key\" carries the connection's API key"
+    },
+    {
+      "name": "placement naming the API key header when no API key is offered",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["basic"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-API-Key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "placement naming the default API key query parameter",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query"
+          }
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "query": ["api_key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.query: query parameter \"api_key\" carries the connection's API key"
+    },
+    {
+      "name": "placement naming a query parameter while the API key is a header",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "query": ["api_key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "placement with an empty query name",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "query": [""]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.query: query parameter names can't be empty"
+    },
+    {
+      "name": "placement sql on an http manifest",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "sql": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.sql is only used by sql manifests"
+    },
+    {
+      "name": "placement headers on a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-K"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT ${config.k}"
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.headers is only used by http manifests: a sql manifest's secrets go in placement.sql"
+    },
+    {
+      "name": "placement query on a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "query": ["k"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT ${config.k}"
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.query is only used by http manifests: a sql manifest's secrets go in placement.sql"
+    },
+    {
+      "name": "placement body on a sql manifest",
+      "manifest": {
+        "schemaVersion": 1,
+        "kind": "sql",
+        "driver": "postgres",
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "body": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "sql": "SELECT ${config.k}"
+          }
+        ]
+      },
+      "error": "connection.fields: \"k\": placement.body is only used by http manifests: a sql manifest's secrets go in placement.sql"
+    },
+    {
+      "name": "placement with an unknown position",
+      "manifest": {
+        "name": "m",
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "path": true
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "manifest does not match the schema: /connection/fields/0/placement: unknown property \"path\""
     }
   ]
 }
