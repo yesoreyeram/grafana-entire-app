@@ -18,6 +18,9 @@ Initial release.
   sent: a few headers show a value, others only their name or a count, and values under names like
   `access_token` or `password` read `***`, also inside JSON strings, URLs and form bodies (RFC 0014,
   SEC-INSP-04, SEC-INSP-05).
+- Requests that carry a credential no longer follow redirects, on the same host either; they fail with
+  `redirect refused` (RFC 0009, AUTH-SEC-08). **If an API redirects, for example to add a trailing slash
+  or for a renamed resource, change the connection's URL or the manifest's path to the final address.**
 - **Grafana Enterprise with query caching:** if caching was on for an Entire connection, clean the
   query cache once after upgrading. Answers cached by an earlier build can still hold response details
   until they expire.

@@ -110,6 +110,7 @@ func TestClassifyFailure(t *testing.T) {
 	}{
 		{policy.CheckIP("other.example.com", netip.MustParseAddr("127.0.0.1")), failHostPolicy},
 		{errTooManyRedirects, failTooManyRedirects},
+		{errCredentialRedirect, failRedirectRefused},
 		{errSecretInRedirect, failRedirectRefused},
 		{errSecretInReplayedBody, failRedirectRefused},
 		{fmt.Errorf("%w: the limit is 1 MiB", errResponseTooLarge), failTooLarge},

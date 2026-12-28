@@ -40,11 +40,16 @@ func (v vars) configValue(key string, pos manifest.Position) (any, error) {
 // secret returns a secret connection field's value for one position, or an
 // error when the manifest doesn't place it there (AUTH-FR-11). It is the only
 // code that reads a secret field's value to send it; a lint test checks that.
+// It records the use, so the request follows no redirect (AUTH-SEC-08).
 func (v vars) secret(key string, pos manifest.Position) (string, error) {
 	if err := v.manifest.CheckSecretPosition(key, pos); err != nil {
 		return "", fmt.Errorf("%w: %w", errSecretPosition, err)
 	}
-	return v.settings.SecretConfig[key], nil
+	value := v.settings.SecretConfig[key]
+	if value != "" {
+		v.used.record()
+	}
+	return value, nil
 }
 
 // plainValue is the value of a field that isn't secret: the one in readable

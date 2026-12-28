@@ -88,12 +88,12 @@ func (d *Datasource) configure(ctx context.Context, s backend.DataSourceInstance
 		return err
 	}
 	client, err := newHTTPClient(ctx, s, clientConfig{
-		timeout:       timeout,
-		checkRedirect: redirectPolicy(d.credentials),
-		policy:        d.policy,
-		resolver:      d.resolver,
-		redact:        d.redact,
-		report:        d.reportingTransport,
+		timeout:     timeout,
+		policy:      d.policy,
+		resolver:    d.resolver,
+		credentials: d.credentials,
+		redact:      d.redact,
+		report:      d.reportingTransport,
 	})
 	if err != nil {
 		return err

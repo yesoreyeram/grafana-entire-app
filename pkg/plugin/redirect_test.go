@@ -47,60 +47,26 @@ func redirector(t *testing.T, target string) *httptest.Server {
 	return srv
 }
 
-func TestCrossOriginRedirectDropsCredentials(t *testing.T) {
-	cases := map[string]struct {
-		jsonData map[string]any
-		secure   map[string]string
-	}{
-		"basic":     {map[string]any{"authType": "basic", "username": "bob"}, map[string]string{"password": "pw-secret"}},
-		"api key":   {map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": "key-secret"}},
-		"no auth":   {map[string]any{"authType": "none"}, nil},
-		"secret in": {map[string]any{"authType": "none"}, map[string]string{"config.tenant": "tenant-secret"}},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
+// A user can type a connection's secret into a parameter. The request then
+// carries no recorded credential, so its redirect is followed, but the header
+// holding the secret doesn't leave the origin (AUTH-NFR-02).
+func TestCrossOriginRedirectDropsHeadersHoldingASecret(t *testing.T) {
+	const secret = "tenant-secret"
+	for typed, want := range map[string]string{secret: "", "acme": "acme"} {
+		t.Run(typed, func(t *testing.T) {
 			other := newRecorder(t)
-			origin := redirector(t, other.srv.URL)
-			ds := newDS(t, origin.URL, c.jsonData, c.secure)
-			ds.source = staticSource{mustManifest(t, `{"name":"demo","auth":{"types":["basic","apiKey"],"apiKey":{"name":"X-Api-Key"}},
-				"connection":{"fields":[{"key":"tenant","type":"secret","placement":{"headers":["X-Tenant"]}}]},
-				"queries":[{"id":"raw","request":{"path":"/stats","headers":{"X-Tenant":"${config.tenant}"}}}]}`)}
+			ds := newDS(t, redirector(t, other.srv.URL).URL, map[string]any{"authType": "none"}, map[string]string{"token": secret})
+			ds.source = staticSource{mustManifest(t, `{"name":"demo","queries":[{"id":"q","params":[{"key":"tenant","type":"string"}],
+				"request":{"path":"/stats","headers":{"X-Tenant":"${tenant}"}}}]}`)}
 
-			res := run(t, ds, `{"queryId":"raw"}`)
-			if res.Error != nil {
-				t.Fatalf("query failed: %v", res.Error)
+			res := run(t, ds, `{"queryId":"q","params":{"tenant":"`+typed+`"}}`)
+			if res.Error != nil || other.hits.Load() != 1 {
+				t.Fatalf("error = %v, hits = %d; want the redirect followed", res.Error, other.hits.Load())
 			}
-			if other.hits.Load() != 1 {
-				t.Fatalf("redirect not followed")
-			}
-			for header, v := range map[string]*atomic.Value{"Authorization": &other.auth, "X-Api-Key": &other.apiKey, "X-Tenant": &other.tenant} {
-				if got := other.got(v); got != "" {
-					t.Errorf("%s reached another host: %q", header, got)
-				}
+			if got := other.got(&other.tenant); got != want {
+				t.Errorf("X-Tenant at the other host = %q, want %q", got, want)
 			}
 		})
-	}
-}
-
-func TestSameOriginRedirectKeepsCredentials(t *testing.T) {
-	var auth, key string
-	mux := http.NewServeMux()
-	mux.HandleFunc("/old/stats", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/stats", http.StatusMovedPermanently)
-	})
-	mux.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
-		auth, key = r.Header.Get("Authorization"), r.Header.Get("X-Api-Key")
-		_, _ = w.Write([]byte(`[]`))
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	ds := newDS(t, srv.URL+"/old", map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": "k1"})
-
-	if res := run(t, ds, `{"queryId":"raw"}`); res.Error != nil {
-		t.Fatalf("query failed: %v", res.Error)
-	}
-	if key != "k1" || auth != "" {
-		t.Fatalf("same-origin redirect lost the API key: key=%q auth=%q", key, auth)
 	}
 }
 
@@ -194,8 +160,9 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	return u
 }
 
-// A Location can carry the credential with only some characters escaped, in
-// lower case, or escaped twice; the other host decodes them all (AUTH-NFR-09).
+// A Location can carry a credential the request didn't, with only some
+// characters escaped, in lower case, or escaped twice; the other host decodes
+// them all (AUTH-NFR-09).
 func TestRedirectCarryingAnEncodedSecretIsRefused(t *testing.T) {
 	const key = "alpha/secret key"
 	for name, echoed := range map[string]string{
@@ -212,7 +179,7 @@ func TestRedirectCarryingAnEncodedSecretIsRefused(t *testing.T) {
 				w.WriteHeader(http.StatusFound)
 			}))
 			defer origin.Close()
-			ds := newDS(t, origin.URL, map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": key})
+			ds := newDS(t, origin.URL, map[string]any{"authType": "none"}, map[string]string{"apiKey": key})
 			ds.source = staticSource{mustManifest(t, echoManifest)}
 
 			res := run(t, ds, `{"queryId":"echo"}`)
@@ -229,23 +196,25 @@ func TestRedirectCarryingAnEncodedSecretIsRefused(t *testing.T) {
 	}
 }
 
-// 307 and 308 repeat the POST body: one with a secret in it must not reach
-// another host, one without is still sent (AUTH-NFR-09).
+// 307 and 308 repeat the POST body: one with a secret a user typed into a
+// parameter must not reach another host, one without is still sent
+// (AUTH-NFR-09).
 func TestCrossOriginRedirectOfABody(t *testing.T) {
 	const secret = `ten"ant-secret`
 	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
-		for body, refused := range map[string]bool{`{"tenant":"${config.tenant}"}`: true, `{"page":1}`: false} {
-			t.Run(http.StatusText(status)+"/"+body, func(t *testing.T) {
+		for typed, refused := range map[string]bool{secret: true, "acme": false} {
+			t.Run(http.StatusText(status)+"/"+typed, func(t *testing.T) {
 				other := newRecorder(t)
 				origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					http.Redirect(w, r, other.srv.URL+"/stats", status)
 				}))
 				defer origin.Close()
-				ds := newDS(t, origin.URL, map[string]any{}, map[string]string{"config.tenant": secret})
-				ds.source = staticSource{mustManifest(t, `{"name":"demo","connection":{"fields":[{"key":"tenant","type":"secret","placement":{"body":true}}]},
-					"queries":[{"id":"q","request":{"method":"POST","path":"/","body":`+strconv.Quote(body)+`}}]}`)}
+				ds := newDS(t, origin.URL, map[string]any{}, map[string]string{"token": secret})
+				ds.source = staticSource{mustManifest(t, `{"name":"demo","queries":[{"id":"q","params":[{"key":"tenant","type":"string"}],
+					"request":{"method":"POST","path":"/","body":"{\"tenant\":\"${tenant}\"}"}}]}`)}
+				query := `{"queryId":"q","params":{"tenant":` + strconv.Quote(typed) + `}}`
 
-				res := run(t, ds, `{"queryId":"q"}`)
+				res := run(t, ds, query)
 				if !refused {
 					if res.Error != nil || other.hits.Load() != 1 {
 						t.Fatalf("error = %v, hits = %d; want the redirect followed", res.Error, other.hits.Load())
@@ -255,7 +224,7 @@ func TestCrossOriginRedirectOfABody(t *testing.T) {
 				if res.Error == nil || res.Error.Error() != redirectRefusal {
 					t.Fatalf("error = %v, want the redirect refused", res.Error)
 				}
-				if detail := inspectedError(t, ds, `{"queryId":"q"}`); detail != errSecretInReplayedBody.Error() {
+				if detail := inspectedError(t, ds, query); detail != errSecretInReplayedBody.Error() {
 					t.Fatalf("detail = %q, want the cause without the URL", detail)
 				}
 				if other.hits.Load() != 0 {

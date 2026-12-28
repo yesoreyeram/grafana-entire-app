@@ -138,8 +138,9 @@ func TestFrameRedactorNoticeWithAShortSecret(t *testing.T) {
 	}
 }
 
-// An upstream that echoes the Basic credential into a Location for another
-// host must not get it followed there, padded or not (AUTH-NFR-09).
+// An upstream that puts the connection's Basic credential into a Location for
+// another host must not get it followed there, padded or not, also when the
+// redirected request didn't carry it (AUTH-NFR-09).
 func TestRedirectCarryingBasicCredentialIsRefused(t *testing.T) {
 	const user, password = "bob", "pw-secret1"
 	basic := basicCredential(user, password)
@@ -157,12 +158,15 @@ func TestRedirectCarryingBasicCredentialIsRefused(t *testing.T) {
 				http.Redirect(w, r, other.srv.URL+"/login?next="+echoed, http.StatusFound)
 			}))
 			defer origin.Close()
-			ds := newDS(t, origin.URL, map[string]any{"authType": "basic", "username": user}, map[string]string{"password": password})
+			ds := newDS(t, origin.URL, map[string]any{"authType": "none", "username": user}, map[string]string{"password": password})
 			ds.source = staticSource{mustManifest(t, echoManifest)}
 
 			res := run(t, ds, `{"queryId":"echo"}`)
 			if res.Error == nil || res.Error.Error() != redirectRefusal {
 				t.Fatalf("error = %v, want the redirect refused", res.Error)
+			}
+			if detail := inspectedError(t, ds, `{"queryId":"echo"}`); detail != errSecretInRedirect.Error() {
+				t.Fatalf("detail = %q, want the cause without the URL", detail)
 			}
 			if strings.Contains(res.Error.Error(), strings.TrimRight(basic, "=")) {
 				t.Fatalf("error leaks the credential: %v", res.Error)

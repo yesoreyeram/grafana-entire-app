@@ -16,10 +16,12 @@ import (
 // clientConfig is what a connection's HTTP client is built from besides the
 // instance settings.
 type clientConfig struct {
-	timeout       time.Duration
-	checkRedirect func(*http.Request, []*http.Request) error
-	policy        *netguard.Policy
-	resolver      netguard.Resolver
+	timeout  time.Duration
+	policy   *netguard.Policy
+	resolver netguard.Resolver
+	// credentials lists the values a redirect must not carry to another origin
+	// (AUTH-NFR-09).
+	credentials func() []string
 	// redact removes the connection's secrets from what spans record (AUTH-NFR-01).
 	redact redactFunc
 	// report wraps the outermost transport to log and count host policy
@@ -63,13 +65,19 @@ func clientOptions(ctx context.Context, s backend.DataSourceInstanceSettings, cf
 		t.Proxy = guard.TrustProxy(t.Proxy)
 	}
 	opts.ConfigureClient = func(_ httpclient.Options, c *http.Client) {
-		c.CheckRedirect = cfg.checkRedirect
+		c.CheckRedirect = redirectPolicy(cfg.credentials, presentsClientCertificate(opts.TLS))
 		c.Transport = netguard.RoundTripper(cfg.policy, c.Transport)
 		if cfg.report != nil {
 			c.Transport = cfg.report(c.Transport)
 		}
 	}
 	return opts, nil
+}
+
+// presentsClientCertificate reports whether the SDK's client authenticates
+// with a TLS client certificate: it needs both the certificate and its key.
+func presentsClientCertificate(t *httpclient.TLSOptions) bool {
+	return t != nil && t.ClientCertificate != "" && t.ClientKey != ""
 }
 
 // withTimeout copies the SDK timeouts with the connection's request timeout,

@@ -415,9 +415,10 @@ can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base UR
 
 **Secrets:** API keys, tokens, passwords and secret connection fields are replaced with `***` in the
 query inspector and in error messages. A connection can only use an auth type its manifest lists; the
-backend refuses any other. Requests follow at most 3 redirects, and a redirect to another scheme, host
-or port drops the auth headers and every header carrying a secret; a redirect whose URL contains a
-secret (for example an echoed API key) is refused. A secret connection field is sent only in the
+backend refuses any other. A request that carries a credential (auth, a secret connection field or a TLS
+client certificate) follows no redirect, not even on the same host: it fails with `redirect refused`, so
+use the address the API redirects to in the URL or the manifest's path. Other requests follow at most 3
+redirects. A secret connection field is sent only in the
 positions its `placement` lists; a query of an older revision that puts it anywhere else fails with
 `secret_position_refused` and sends nothing (republish the manifest with a `placement` to fix it). It is read only from
 `secureJsonData`; if a readable copy sits in `jsonData.config` (the field became `secret` later, or
