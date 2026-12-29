@@ -86,7 +86,11 @@ export function HistoryTab({
   );
 }
 
-/** A revision's change summary: breaking changes first, marked, then the rest; long lists fold. */
+/** How breaking and security-relevant changes are announced, in place of their icon. */
+const BREAKING = 'Breaking change: ';
+const SECURITY = 'Security-relevant change: ';
+
+/** A revision's change summary: breaking, then security-relevant changes, marked, then the rest; long lists fold. */
 export function RevisionChanges({ summary }: { summary?: ChangeSummary }) {
   const s = useStyles2(getStyles);
   const page = usePageStyles();
@@ -99,8 +103,9 @@ export function RevisionChanges({ summary }: { summary?: ChangeSummary }) {
     );
   }
   const items = [
-    ...summary.breaking.map((text) => ({ text, breaking: true })),
-    ...summary.changes.map((text) => ({ text, breaking: false })),
+    ...summary.breaking.map((text) => ({ text, mark: BREAKING })),
+    ...(summary.security ?? []).map((text) => ({ text, mark: SECURITY })),
+    ...summary.changes.map((text) => ({ text, mark: undefined })),
   ];
   if (items.length === 0) {
     return <span className={page.muted}>No changes</span>;
@@ -111,10 +116,10 @@ export function RevisionChanges({ summary }: { summary?: ChangeSummary }) {
     <Stack direction="column" gap={0.5} alignItems="flex-start">
       <ul className={s.list} aria-label="Changes in this revision">
         {shown.map((item, i) => (
-          <li key={i} className={item.breaking ? s.breaking : undefined}>
-            {item.breaking && <Icon name="exclamation-triangle" size="sm" aria-hidden />}
+          <li key={i} className={item.mark && s.marked}>
+            {item.mark && <Icon name="exclamation-triangle" size="sm" aria-hidden />}
             <span>
-              {item.breaking && <span className={s.visuallyHidden}>Breaking change: </span>}
+              {item.mark && <span className={s.visuallyHidden}>{item.mark}</span>}
               {item.text}
             </span>
           </li>
@@ -138,7 +143,7 @@ const getStyles = (theme: GrafanaTheme2) => ({
     overflowWrap: 'anywhere',
     li: { display: 'flex', gap: theme.spacing(0.5), alignItems: 'baseline' },
   }),
-  breaking: css({ color: theme.colors.warning.text }),
+  marked: css({ color: theme.colors.warning.text }),
   // Read by screen readers in place of the warning icon.
   visuallyHidden: css({
     position: 'absolute',

@@ -168,8 +168,8 @@ func TestAuditLineRecordsTheChange(t *testing.T) {
 			path: "manifests/demo/publish",
 			body: `{"etag":"t1","manifest":{}}`,
 			change: registry.Change{FromRevision: 3, ToRevision: 4, Summary: &manifest.ChangeSummary{
-				Breaking: []string{`Query "Prod API" removed`}, Changes: []string{"Description changed", `Query "b" added`}}},
-			want: `"fromRevision",3,"toRevision",4,"breakingChanges",1,"otherChanges",2]`,
+				Breaking: []string{`Query "Prod API" removed`}, Security: []string{"API key moved", "Base URL changed", "x"}, Changes: []string{"Description changed", `Query "b" added`}}},
+			want: `"fromRevision",3,"toRevision",4,"breakingChanges",1,"securityChanges",3,"otherChanges",2]`,
 		},
 		{
 			name: "forced delete names the connections it orphaned",

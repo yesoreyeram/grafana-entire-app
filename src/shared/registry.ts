@@ -18,6 +18,8 @@ export const DATASOURCE_TYPE = 'yesoreyeram-entire-datasource';
 /** What a publish changed, computed by the server from the previous revision (AUD-FR-01). */
 export interface ChangeSummary {
   breaking: string[];
+  /** Absent when there are none, and on revisions published before the list existed (AUTH-FR-16). */
+  security?: string[];
   changes: string[];
 }
 

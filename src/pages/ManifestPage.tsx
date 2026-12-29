@@ -17,7 +17,14 @@ import {
   useStyles2,
 } from '@grafana/ui';
 import { prefixRoute, ROUTES } from '../constants';
-import { BLANK_MANIFEST, compareManifests, Manifest, parseManifest } from '../shared/manifest';
+import {
+  BLANK_MANIFEST,
+  compareManifests,
+  Manifest,
+  ManifestDiff,
+  needsReview,
+  parseManifest,
+} from '../shared/manifest';
 import {
   Connection,
   connectionSettingsUrl,
@@ -39,6 +46,7 @@ import { PreviewTab } from './manifest/PreviewTab';
 import { TestTab } from './manifest/TestTab';
 import { ConnectionsTab } from './manifest/ConnectionsTab';
 import { HistoryTab } from './manifest/HistoryTab';
+import { ReviewChanges } from './manifest/ReviewChanges';
 
 /** The name rule for new manifests, as in pkg/registry/service.go (MAN-FR-01). */
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -270,7 +278,7 @@ function ManifestEditor({ routeName, initialMessage, onCreated }: ManifestEditor
             <Button
               icon="upload"
               disabled={busy || invalid || unchangedFromPublished}
-              onClick={() => (diff?.breaking.length ? setConfirmPublish(true) : doPublish())}
+              onClick={() => (needsReview(diff) ? setConfirmPublish(true) : doPublish())}
             >
               Publish
             </Button>
@@ -430,20 +438,8 @@ function ManifestEditor({ routeName, initialMessage, onCreated }: ManifestEditor
 
       <ConfirmModal
         isOpen={confirmPublish}
-        title="Publish breaking changes?"
-        body={
-          <>
-            <p>
-              Every connection follows the published manifest. These changes can break saved panels, alerts or
-              connection settings:
-            </p>
-            <ul>
-              {diff?.breaking.map((b) => (
-                <li key={b}>{b}</li>
-              ))}
-            </ul>
-          </>
-        }
+        title="Publish breaking or security-relevant changes?"
+        body={diff && <PublishBody diff={diff} connections={connectionsError ? undefined : used.length} />}
         confirmText="Publish anyway"
         onConfirm={() => {
           setConfirmPublish(false);
@@ -518,6 +514,24 @@ function LoadError({ title, error, busy, onRetry }: LoadErrorProps) {
         </Button>
       </Stack>
     </Alert>
+  );
+}
+
+/**
+ * What to review before publishing, and how many connections it reaches (AUTH-UI-02). `connections` is undefined when
+ * they could not be loaded.
+ */
+export function PublishBody({ diff, connections }: { diff: ManifestDiff; connections?: number }) {
+  return (
+    <>
+      <p>
+        {connections === undefined
+          ? 'The connections could not be loaded, so it is not known how many use this manifest.'
+          : `${connections} connection${connections === 1 ? ' uses' : 's use'} this manifest.`}{' '}
+        Every connection follows the published manifest, so these changes apply as soon as you publish:
+      </p>
+      <ReviewChanges diff={diff} />
+    </>
   );
 }
 

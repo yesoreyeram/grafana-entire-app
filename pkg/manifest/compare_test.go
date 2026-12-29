@@ -13,6 +13,7 @@ type compareFixtures struct {
 		Prev     json.RawMessage `json:"prev"`
 		Next     json.RawMessage `json:"next"`
 		Breaking []string        `json:"breaking"`
+		Security []string        `json:"security"`
 		Changes  []string        `json:"changes"`
 	} `json:"cases"`
 }
@@ -39,6 +40,9 @@ func TestSharedCompareFixtures(t *testing.T) {
 			}
 			got := Compare(prev, mustParse(t, c.Next))
 			want := ChangeSummary{Breaking: c.Breaking, Changes: c.Changes}
+			if len(c.Security) > 0 {
+				want.Security = c.Security
+			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("Compare() = %+v, want %+v", got, want)
 			}
@@ -53,7 +57,7 @@ func TestCompareMigratesOlderManifests(t *testing.T) {
 	}
 	next := mustParse(t, json.RawMessage(`{"schemaVersion":1,"kind":"http","name":"m","queries":[{"id":"a","request":{"path":"/a"}}]}`))
 	got := Compare(prev, next)
-	if len(got.Breaking)+len(got.Changes) != 0 {
+	if len(got.Breaking)+len(got.Security)+len(got.Changes) != 0 {
 		t.Fatalf("Compare() = %+v, want no changes after migration", got)
 	}
 }
@@ -89,4 +93,24 @@ func mustParse(t *testing.T, raw json.RawMessage) *Manifest {
 		t.Fatalf("Parse() error = %v", err)
 	}
 	return m
+}
+
+// A summary stored before the security list existed reads as having none and
+// is written back unchanged (AUTH-UI-02).
+func TestChangeSummaryWithoutSecurity(t *testing.T) {
+	stored := `{"breaking":[],"changes":["First publish"]}`
+	var s ChangeSummary
+	if err := json.Unmarshal([]byte(stored), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Security) != 0 {
+		t.Fatalf("Security = %q, want none", s.Security)
+	}
+	out, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != stored {
+		t.Fatalf("written back as %s, want %s", out, stored)
+	}
 }

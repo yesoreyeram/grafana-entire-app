@@ -83,7 +83,7 @@ test.describe('Publishing a breaking change (TST-FR-04, REG-FR-04)', () => {
     });
 
     await page.getByRole('button', { name: 'Publish', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Publish breaking changes?' });
+    const dialog = page.getByRole('dialog', { name: 'Publish breaking or security-relevant changes?' });
     await expect(dialog.getByRole('listitem')).toHaveText([removed]);
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toBeHidden();
@@ -100,6 +100,45 @@ test.describe('Publishing a breaking change (TST-FR-04, REG-FR-04)', () => {
     await page.getByRole('tab', { name: /History/ }).click();
     const [current] = await page.getByRole('list', { name: 'Changes in this revision' }).all();
     await expect(current.getByRole('listitem')).toHaveText([`Breaking change: ${removed}`, 'Query "b" added']);
+
+    await deleteManifest(page, name, etag);
+  });
+});
+
+test.describe('Publishing a security-relevant change (AUTH-UI-02)', () => {
+  const name = `e2e-security-${Date.now()}`;
+  test.afterEach(({ page }) => removeIfLeft(page, name));
+
+  test('asks before moving the base URL of a manifest with credentials, and records it', async ({ page }) => {
+    const withUrl = (value: string) => ({
+      ...manifest('a'),
+      url: { type: 'static', value },
+      auth: { types: ['bearer'] },
+    });
+    const seeded = await page.request.post(`${writesFor(name)}/publish`, {
+      data: { etag: null, manifest: withUrl('https://api.example.com') },
+    });
+    expect(seeded.status()).toBe(200);
+
+    await page.goto(`${APP}/manifests/${name}`);
+    await replaceDefinition(page, JSON.stringify(withUrl('https://eu.example.com')));
+    await page.getByRole('tab', { name: /Definition/ }).click();
+    const moved = 'Base URL changed (static → static: https://eu.example.com)';
+    await expect(page.getByRole('list', { name: 'Security-relevant' }).getByRole('listitem')).toHaveText([moved]);
+
+    await page.getByRole('button', { name: 'Publish', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Publish breaking or security-relevant changes?' });
+    await expect(dialog.getByText('0 connections use this manifest.')).toBeVisible();
+    await expect(dialog.getByRole('listitem')).toHaveText([moved]);
+    const published = page.waitForResponse(isPublish(name));
+    await dialog.getByRole('button', { name: 'Publish anyway' }).click();
+    const response = await published;
+    expect(response.status()).toBe(200);
+    const { etag } = (await response.json()).manifests[name];
+
+    await page.getByRole('tab', { name: /History/ }).click();
+    const [current] = await page.getByRole('list', { name: 'Changes in this revision' }).all();
+    await expect(current.getByRole('listitem')).toHaveText([`Security-relevant change: ${moved}`]);
 
     await deleteManifest(page, name, etag);
   });

@@ -166,6 +166,7 @@ interface CompareCase {
   prev?: Manifest;
   next: Manifest;
   breaking: string[];
+  security: string[];
   changes: string[];
 }
 
@@ -181,17 +182,21 @@ describe('shared compare fixtures', () => {
   });
 
   it.each(compareCases.map((c) => [c.name, c] as const))('%s', (_, c) => {
-    expect(compareManifests(c.prev, c.next)).toEqual({ breaking: c.breaking, changes: c.changes });
+    expect(compareManifests(c.prev, c.next)).toEqual({
+      breaking: c.breaking,
+      security: c.security,
+      changes: c.changes,
+    });
   });
 });
 
 describe('compareManifests', () => {
   it('reports the first publish', () => {
-    expect(compareManifests(undefined, base)).toEqual({ breaking: [], changes: ['First publish'] });
+    expect(compareManifests(undefined, base)).toEqual({ breaking: [], security: [], changes: ['First publish'] });
   });
 
   it('reports no changes for an identical manifest', () => {
-    expect(compareManifests(base, clone(base))).toEqual({ breaking: [], changes: [] });
+    expect(compareManifests(base, clone(base))).toEqual({ breaking: [], security: [], changes: [] });
   });
 
   it('flags removed queries, params, columns, fields and auth types as breaking', () => {
@@ -237,6 +242,7 @@ describe('compareManifests', () => {
     next.queries[0].sql = 'SELECT 2';
     expect(compareManifests(sql, next)).toEqual({
       breaking: ['Driver changed (postgres → mysql): connections point at a database of another kind'],
+      security: [],
       changes: ['Query "q": SQL changed'],
     });
   });
@@ -256,6 +262,7 @@ describe('compareManifests', () => {
     next.queries[0].format = to;
     expect(compareManifests(sql, next)).toEqual({
       breaking: [`Query "q": ${message}: panels built on its columns may break`],
+      security: [],
       changes: [],
     });
   });
@@ -270,7 +277,7 @@ describe('compareManifests', () => {
     } as Manifest;
     const next = clone(sql);
     next.queries[0].format = 'table';
-    expect(compareManifests(sql, next)).toEqual({ breaking: [], changes: [] });
+    expect(compareManifests(sql, next)).toEqual({ breaking: [], security: [], changes: [] });
   });
 
   it('treats a URL mode change as breaking', () => {

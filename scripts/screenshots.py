@@ -67,7 +67,8 @@ def history_example():
     """Publishes two revisions of a throwaway manifest, so History shows recorded change summaries (AUD-FR-01)."""
     first = {
         "schemaVersion": 1, "kind": "http", "description": "Orders of the shop",
-        "url": {"type": "static", "value": "https://jsonplaceholder.typicode.com"},
+        "url": {"type": "static", "value": "https://shop.example.com/v1"},
+        "auth": {"types": ["bearer"]},
         "queries": [
             {"id": "orders", "params": [{"key": "status"}], "request": {"path": "/todos", "query": {"status": "${status}"}},
              "frame": {"fields": [{"name": "id", "path": "$.id", "type": "number"}, {"name": "title", "path": "$.title"}]}},
@@ -76,6 +77,7 @@ def history_example():
     }
     second = json.loads(json.dumps(first))
     second["description"] = "Orders and customers of the shop"
+    second["url"]["value"] = "https://shop.example.com/v2"
     second["queries"] = [second["queries"][0], {"id": "customers", "request": {"path": "/users"}}]
     second["queries"][0]["frame"]["fields"][0]["type"] = "string"
     second["queries"][0]["params"].append({"key": "limit", "type": "number"})
@@ -212,18 +214,19 @@ def main():
         shot(page, "20-delete-manifest-in-use", full=False)
         page.get_by_role("button", name="Cancel").click()
 
-        # Breaking change check: a saved draft that drops queries, then Publish
+        # Publish review (REG-FR-04, AUTH-UI-02): a saved draft that drops queries and sends a secret in the URL, then Publish
         set_draft("jsonplaceholder", {
             "name": "jsonplaceholder",
             "description": "Users only",
             "url": {"type": "input"},
+            "connection": {"fields": [{"key": "token", "label": "Access token", "type": "secret", "placement": {"query": ["access_token"]}}]},
             "queries": [{"id": "users", "label": "Users", "request": {"path": "/users"}}],
         })
         page.goto(f"{BASE}{APP}/manifests/jsonplaceholder")
         settle(page, "Breaking for existing connections")
         shot(page, "07-manifest-breaking-changes")
         page.get_by_role("button", name="Publish", exact=True).click()
-        settle(page, "Publish breaking changes?")
+        settle(page, "Publish breaking or security-relevant changes?")
         shot(page, "08-publish-confirm", full=False)
         page.get_by_role("button", name="Cancel").click()
         set_draft("jsonplaceholder", None)

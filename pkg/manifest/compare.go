@@ -9,9 +9,12 @@ import (
 
 // ChangeSummary is what a publish changed (AUD-FR-01). Breaking changes can
 // break saved panels, alerts or connection settings, because every connection
-// follows the published manifest.
+// follows the published manifest. Security lists changes that affect where
+// credentials go or what requests may omit (AUTH-FR-16); revisions published
+// before it existed have none.
 type ChangeSummary struct {
 	Breaking []string `json:"breaking"`
+	Security []string `json:"security,omitempty"`
 	Changes  []string `json:"changes"`
 }
 
@@ -30,6 +33,7 @@ func Compare(prev, next *Manifest) ChangeSummary {
 	s.compareQueries(prev.Queries, next.Queries)
 	s.compareConnectionFields(prev.Connection.Fields, next.Connection.Fields)
 	s.compareAuth(prev.Auth.Types, next.Auth.Types)
+	s.compareAPIKey(&prev.Auth, &next.Auth)
 	s.compareURL(prev, next)
 	if prev.Driver != next.Driver {
 		s.breaking("Driver changed (%s → %s): connections point at a database of another kind", orNone(prev.Driver), orNone(next.Driver))
@@ -94,6 +98,9 @@ func (s *ChangeSummary) compareQuery(pq, nq QueryType) {
 		if ok && np.mustBeSet() && !p.mustBeSet() {
 			s.breaking("Query %q: param %q must now be set: saved queries without a value will fail", id, p.Key)
 		}
+		if ok {
+			s.compareRequired(fmt.Sprintf("Query %q: param %q", id, p.Key), p, np)
+		}
 	}
 	prevParams := lastByKey(pq.Params, inputKey)
 	for _, p := range nq.Params {
@@ -144,6 +151,9 @@ func (s *ChangeSummary) compareConnectionFields(prev, next []Input) {
 		if ok && f.mustBeSet() && !pf.mustBeSet() {
 			s.breaking("Connection field %q must now be set: connections without a value will fail", f.Key)
 		}
+		if ok {
+			s.compareRequired(fmt.Sprintf("Connection field %q", f.Key), pf, f)
+		}
 		s.comparePlacement(f.Key, pf.Placement, f.Placement)
 	}
 	nextByKey := lastByKey(next, inputKey)
@@ -160,7 +170,7 @@ func (s *ChangeSummary) compareConnectionFields(prev, next []Input) {
 }
 
 // comparePlacement lists the positions a secret field gains or loses
-// (AUTH-FR-16).
+// (AUTH-FR-16). A query parameter puts the secret in URLs and access logs.
 func (s *ChangeSummary) comparePlacement(key string, prev, next *Placement) {
 	before, after := prev.positions(), next.positions()
 	for _, p := range before {
@@ -169,8 +179,14 @@ func (s *ChangeSummary) comparePlacement(key string, prev, next *Placement) {
 		}
 	}
 	for _, p := range after {
-		if !prev.names(p) {
-			s.change("Connection field %q: secret can now be sent in %s", key, p)
+		if prev.names(p) {
+			continue
+		}
+		message := fmt.Sprintf("Connection field %q: secret can now be sent in %s", key, p)
+		if p.Kind == PositionQuery {
+			s.security(message)
+		} else {
+			s.Changes = append(s.Changes, message)
 		}
 	}
 }
@@ -186,6 +202,8 @@ func (s *ChangeSummary) compareAuth(prev, next []string) {
 	}
 }
 
+// compareURL lists a changed base URL: security-relevant when connections send
+// their credentials to another destination.
 func (s *ChangeSummary) compareURL(prev, next *Manifest) {
 	from, to := prev.URLType(), next.URLType()
 	if from == to && urlValue(prev) == urlValue(next) {
@@ -196,9 +214,12 @@ func (s *ChangeSummary) compareURL(prev, next *Manifest) {
 		message += ": " + v
 	}
 	message += ")"
-	if from != to {
+	switch {
+	case from != to:
 		s.Breaking = append(s.Breaking, message)
-	} else {
+	case next.offersCredential() && urlDestination(urlValue(prev)) != urlDestination(urlValue(next)):
+		s.security(message)
+	default:
 		s.Changes = append(s.Changes, message)
 	}
 }

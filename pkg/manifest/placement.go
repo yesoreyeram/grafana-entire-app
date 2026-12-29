@@ -134,9 +134,7 @@ func (m *Manifest) authOwns(pos Position) string {
 	if !slices.Contains(m.Auth.Types, AuthAPIKey) {
 		return ""
 	}
-	name, inQuery := m.Auth.APIKeyName(), m.Auth.APIKeyInQuery()
-	if (pos.Kind == PositionQuery && inQuery && pos.Name == name) ||
-		(pos.Kind == PositionHeader && !inQuery && strings.EqualFold(pos.Name, name)) {
+	if pos.same(m.Auth.apiKeyPosition()) {
 		return "carries the connection's API key"
 	}
 	return ""

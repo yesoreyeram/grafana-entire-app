@@ -46,6 +46,20 @@ describe('HistoryTab (UI-FR-11)', () => {
     expect(within(first).getByText('First publish')).toBeInTheDocument();
   });
 
+  it('marks security-relevant changes, after breaking ones (AUTH-UI-02)', () => {
+    const summary = { breaking: ['Query "old" removed'], security: ['API key moved'], changes: ['Query "new" added'] };
+    const { rerender } = render(<RevisionChanges summary={summary} />);
+    const items = () => screen.getAllByRole('listitem').map((li) => li.textContent);
+    expect(items()).toEqual([
+      'Breaking change: Query "old" removed',
+      'Security-relevant change: API key moved',
+      'Query "new" added',
+    ]);
+
+    rerender(<RevisionChanges summary={{ breaking: [], security: ['API key moved'], changes: [] }} />);
+    expect(items()).toEqual(['Security-relevant change: API key moved']);
+  });
+
   it.each([
     ['revisions published before summaries existed', undefined, 'Not recorded'],
     ['a publish that changed nothing', { breaking: [], changes: [] }, 'No changes'],

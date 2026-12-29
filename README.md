@@ -35,8 +35,11 @@ and the start of the body) is only for users who can edit manifests, and is **no
 yet**: see [Inspect access](https://github.com/yesoreyeram/grafana-entire-app/blob/main/docs/security/inspect-access.md).
 **Publish** compares the draft with the published
 manifest and asks for confirmation when a change would break existing panels or alerts (a removed
-query, column or connection field). Older revisions are kept in **History** and can be restored;
-each revision lists who published it, when, and what it changed, breaking changes first. The
+query, column or connection field) or is security-relevant, and says how many connections use the
+manifest. Security-relevant changes send credentials to another base URL, put an API key or a secret
+in the URL's query, or let requests run without a value that was required. Older revisions are kept
+in **History** and can be restored; each revision lists who published it, when, and what it changed,
+breaking and security-relevant changes first. The
 server records that summary when it publishes, so it is the same whichever client published.
 Leaving the editor with unsaved changes asks whether to save a draft, discard the changes or keep
 editing.

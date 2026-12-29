@@ -636,12 +636,11 @@ function authOwner(auth: Manifest['auth'], position: Position): string | undefin
   if (isHeader && ['authorization', 'proxy-authorization'].includes(position.name.toLowerCase())) {
     return `is set by the connection's authentication`;
   }
-  const inQuery = auth?.apiKey?.in?.toLowerCase() === 'query';
-  if (!auth?.types?.includes('apiKey') || isHeader === inQuery) {
+  const key = apiKeyPosition(auth);
+  if (!auth?.types?.includes('apiKey') || position.kind !== key.kind) {
     return undefined;
   }
-  const keyName = auth.apiKey?.name || (inQuery ? 'api_key' : 'X-API-Key');
-  const isKey = isHeader ? sameHeader(position.name, keyName) : position.name === keyName;
+  const isKey = isHeader ? sameHeader(position.name, key.name) : position.name === key.name;
   return isKey ? `carries the connection's API key` : undefined;
 }
 
@@ -1057,31 +1056,107 @@ function mustBeSet(input: ManifestInput): boolean {
   return !!input.required && !hasDefault;
 }
 
+/**
+ * What changes between a published manifest and the next one. Breaking changes can break saved panels, alerts or
+ * connection settings; security-relevant ones affect where credentials go or what requests may omit (AUTH-FR-16).
+ */
+export interface ManifestDiff {
+  breaking: string[];
+  security: string[];
+  changes: string[];
+}
+
+/** Whether publishing needs a confirmation: something breaks or is security-relevant (AUTH-UI-02). */
+export const needsReview = (diff?: ManifestDiff) => !!diff && diff.breaking.length + diff.security.length > 0;
+
+/** Requests that were refused without the input now run, as compareRequired in pkg/manifest/compare_security.go. */
+function compareRequired(subject: string, prev: ManifestInput, next: ManifestInput): string[] {
+  return prev.required && !next.required
+    ? [`${subject} is no longer required: requests can run without a value for it`]
+    : [];
+}
+
+/** The header or query parameter that carries the API key, as apiKeyPosition in pkg/manifest/compare_security.go. */
+function apiKeyPosition(auth: Manifest['auth']): { kind: 'header' | 'query'; name: string } {
+  const inQuery = auth?.apiKey?.in?.toLowerCase() === 'query';
+  return {
+    kind: inQuery ? 'query' : 'header',
+    name: auth?.apiKey?.name || (inQuery ? 'api_key' : 'X-API-Key'),
+  };
+}
+
+/** Lists a moved API key, as compareAPIKey in pkg/manifest/compare_security.go. */
+function compareAPIKey(prev: Manifest['auth'], next: Manifest['auth']): Partial<ManifestDiff> {
+  if (!prev?.types?.includes('apiKey') || !next?.types?.includes('apiKey')) {
+    return {};
+  }
+  const [from, to] = [apiKeyPosition(prev), apiKeyPosition(next)];
+  const sameName = to.kind === 'header' ? sameHeader(from.name, to.name) : from.name === to.name;
+  if (from.kind === to.kind && sameName) {
+    return {};
+  }
+  const message = `API key moved from ${describePosition(from)} to ${describePosition(to)}`;
+  return to.kind === 'query'
+    ? { security: [`${message}: keys saved in connections will appear in URLs and access logs`] }
+    : { changes: [message] };
+}
+
+/** Whether connections can hold a credential that requests send, as offersCredential in pkg/manifest/compare_security.go. */
+const offersCredential = (m: Manifest) =>
+  (m.auth?.types ?? []).some((t) => t !== 'none') ||
+  (m.connection?.fields ?? []).some((f) => placementPositions(f.placement).length > 0);
+
+/** A URL up to its query or fragment; a ? or # inside a ${placeholder} belongs to the placeholder. */
+const DESTINATION_PART = /^(?:\$\{[^}]+\}|[^?#])*/;
+/** A scheme's own port, written out. */
+const DEFAULT_PORT = /^(?:(https:\/\/(?:\$\{[^}]+\}|[^/{}])*):443|(http:\/\/(?:\$\{[^}]+\}|[^/{}])*):80)(\/|$)/;
+
+/** The scheme, host, effective port and path of a base URL or its template, as urlDestination in pkg/manifest/compare_security.go. */
+const urlDestination = (value = '') =>
+  (DESTINATION_PART.exec(value)?.[0] ?? '').replace(
+    DEFAULT_PORT,
+    (_, https = '', http = '', end = '') => https + http + end
+  );
+
+/** Lists a changed base URL: security-relevant when connections send their credentials to another destination. */
+function compareBaseURL(prev: Manifest, next: Manifest): Partial<ManifestDiff> {
+  const [from, to] = [urlType(prev), urlType(next)];
+  if (from === to && prev.url?.value === next.url?.value) {
+    return {};
+  }
+  const message = `Base URL changed (${from} → ${to}${next.url?.value ? `: ${next.url.value}` : ''})`;
+  if (from !== to) {
+    return { breaking: [message] };
+  }
+  const moved = urlDestination(prev.url?.value) !== urlDestination(next.url?.value);
+  return moved && offersCredential(next) ? { security: [message] } : { changes: [message] };
+}
+
 /** The positions a secret field gains or loses (AUTH-FR-16), as comparePlacement in pkg/manifest/compare.go. */
 function comparePlacements(key: string, prev: SecretPlacement | undefined, next: SecretPlacement | undefined) {
   const missingFrom = (other: SecretPlacement | undefined) => (position: Position) => !placementNames(other, position);
+  const gained = placementPositions(next).filter(missingFrom(prev));
+  const describeGain = (p: Position) => `Connection field "${key}": secret can now be sent in ${describePosition(p)}`;
   return {
     breaking: placementPositions(prev)
       .filter(missingFrom(next))
       .map((p) => `Connection field "${key}": secret can no longer be sent in ${describePosition(p)}`),
-    changes: placementPositions(next)
-      .filter(missingFrom(prev))
-      .map((p) => `Connection field "${key}": secret can now be sent in ${describePosition(p)}`),
+    // A query parameter puts the secret in URLs and access logs.
+    security: gained.filter((p) => p.kind === 'query').map(describeGain),
+    changes: gained.filter((p) => p.kind !== 'query').map(describeGain),
   };
 }
 
 /**
- * Compares a published manifest with a new one. Breaking changes are those that can break saved panels,
- * alerts or connection settings, because every connection follows the published manifest.
+ * Compares a published manifest with a new one, which every connection follows once published. Compare in
+ * pkg/manifest/compare.go gives the same messages in the same order.
  */
-export function compareManifests(
-  prev: Manifest | undefined,
-  next: Manifest
-): { breaking: string[]; changes: string[] } {
+export function compareManifests(prev: Manifest | undefined, next: Manifest): ManifestDiff {
   const breaking: string[] = [];
+  const security: string[] = [];
   const changes: string[] = [];
   if (!prev) {
-    return { breaking, changes: ['First publish'] };
+    return { breaking, security, changes: ['First publish'] };
   }
   const prevQueries = new Map(prev.queries.map((q) => [q.id, q]));
   const nextQueries = new Map(next.queries.map((q) => [q.id, q]));
@@ -1101,6 +1176,9 @@ export function compareManifests(
       }
       if (np && mustBeSet(np) && !mustBeSet(p)) {
         breaking.push(`Query "${id}": param "${p.key}" must now be set: saved queries without a value will fail`);
+      }
+      if (np) {
+        security.push(...compareRequired(`Query "${id}": param "${p.key}"`, p, np));
       }
     }
     for (const p of nq.params ?? []) {
@@ -1159,8 +1237,12 @@ export function compareManifests(
     if (pf && mustBeSet(f) && !mustBeSet(pf)) {
       breaking.push(`Connection field "${f.key}" must now be set: connections without a value will fail`);
     }
+    if (pf) {
+      security.push(...compareRequired(`Connection field "${f.key}"`, pf, f));
+    }
     const placement = comparePlacements(f.key, pf?.placement, f.placement);
     breaking.push(...placement.breaking);
+    security.push(...placement.security);
     changes.push(...placement.changes);
   }
   for (const key of prevFields.keys()) {
@@ -1175,10 +1257,10 @@ export function compareManifests(
       breaking.push(`Auth type "${a}" removed: connections using it stop authenticating`);
     }
   }
-  if (urlType(prev) !== urlType(next) || prev.url?.value !== next.url?.value) {
-    (urlType(prev) !== urlType(next) ? breaking : changes).push(
-      `Base URL changed (${urlType(prev)} → ${urlType(next)}${next.url?.value ? `: ${next.url.value}` : ''})`
-    );
+  for (const part of [compareAPIKey(prev.auth, next.auth), compareBaseURL(prev, next)]) {
+    breaking.push(...(part.breaking ?? []));
+    security.push(...(part.security ?? []));
+    changes.push(...(part.changes ?? []));
   }
   if (prev.driver !== next.driver) {
     breaking.push(
@@ -1188,7 +1270,7 @@ export function compareManifests(
   if (prev.description !== next.description) {
     changes.push('Description changed');
   }
-  return { breaking, changes };
+  return { breaking, security, changes };
 }
 
 /** Samples offered by Add samples: http APIs, and one sql manifest per driver (SQL-FR-09). */

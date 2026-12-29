@@ -1,5 +1,5 @@
 {
-  "description": "Shared publish change-summary fixtures (AUD-FR-01): Compare in pkg/manifest and compareManifests in src/shared/manifest.ts must give every case the same breaking and changes lists, word for word and in order. A case without prev is a first publish.",
+  "description": "Shared publish change-summary fixtures (AUD-FR-01): Compare in pkg/manifest and compareManifests in src/shared/manifest.ts must give every case the same breaking, security and changes lists, word for word and in order. A case without prev is a first publish.",
   "cases": [
     {
       "name": "a first publish has no previous manifest",
@@ -63,6 +63,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": ["First publish"]
     },
     {
@@ -186,6 +187,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": []
     },
     {
@@ -310,6 +312,7 @@
         "Query \"orders\": column \"id\" changed from number to string",
         "Query \"orders\": column \"at\" removed"
       ],
+      "security": [],
       "changes": ["Query \"orders\": param \"page\" added"]
     },
     {
@@ -407,6 +410,7 @@
         ]
       },
       "breaking": ["Query \"orders\" removed: panels and alerts using it will fail"],
+      "security": [],
       "changes": ["Query \"customers\" added"]
     },
     {
@@ -531,6 +535,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": ["Query \"orders\": request changed"]
     },
     {
@@ -656,6 +661,7 @@
         "Connection field \"region\" changed from select to string: existing values may not fit",
         "Connection field \"tenant\" removed: values saved in connections are ignored"
       ],
+      "security": [],
       "changes": ["Connection field \"token\" added"]
     },
     {
@@ -779,6 +785,7 @@
         ]
       },
       "breaking": ["Auth type \"basic\" removed: connections using it stop authenticating"],
+      "security": [],
       "changes": []
     },
     {
@@ -902,6 +909,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": []
     },
     {
@@ -1026,10 +1034,11 @@
         ]
       },
       "breaking": ["Base URL changed (input → static: https://api.example.com)"],
+      "security": [],
       "changes": []
     },
     {
-      "name": "a static URL value change is not breaking",
+      "name": "a static URL host change is security-relevant when credentials are offered (AUTH-FR-16)",
       "prev": {
         "schemaVersion": 1,
         "kind": "http",
@@ -1151,7 +1160,8 @@
         ]
       },
       "breaking": [],
-      "changes": ["Base URL changed (static → static: https://eu.example.com)"]
+      "security": ["Base URL changed (static → static: https://eu.example.com)"],
+      "changes": []
     },
     {
       "name": "a description change is reported",
@@ -1274,6 +1284,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": ["Description changed"]
     },
     {
@@ -1303,6 +1314,7 @@
         ]
       },
       "breaking": ["Driver changed (postgres → mysql): connections point at a database of another kind"],
+      "security": [],
       "changes": ["Query \"q\": SQL changed"]
     },
     {
@@ -1333,6 +1345,7 @@
         ]
       },
       "breaking": ["Query \"q\": format changed from table to time_series: panels built on its columns may break"],
+      "security": [],
       "changes": []
     },
     {
@@ -1363,6 +1376,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": []
     },
     {
@@ -1487,6 +1501,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": ["Query \"orders\": column \"at\" unit changed from detected to ms"]
     },
     {
@@ -1612,6 +1627,7 @@
         ]
       },
       "breaking": [],
+      "security": [],
       "changes": ["Query \"orders\": column \"at\" unit changed from ms to s"]
     },
     {
@@ -1697,6 +1713,7 @@
         "Query \"orders\": required param \"c\" added: saved queries don't set it and will fail",
         "Required connection field \"tenant\" added: connections fail until it is set"
       ],
+      "security": [],
       "changes": [
         "Query \"orders\": param \"d\" added",
         "Query \"orders\": param \"e\" added",
@@ -1705,7 +1722,7 @@
       ]
     },
     {
-      "name": "inputs that must now be set are breaking, inputs that no longer must are not (REG-FR-18)",
+      "name": "inputs that must now be set are breaking, inputs that no longer must are security-relevant (REG-FR-18, AUTH-FR-16)",
       "prev": {
         "schemaVersion": 1,
         "kind": "http",
@@ -1807,6 +1824,7 @@
         "Connection field \"tenant\" must now be set: connections without a value will fail",
         "Connection field \"region\" must now be set: connections without a value will fail"
       ],
+      "security": ["Connection field \"zone\" is no longer required: requests can run without a value for it"],
       "changes": []
     },
     {
@@ -1883,12 +1901,14 @@
         "Connection field \"k\": secret can no longer be sent in header \"X-B\"",
         "Connection field \"k\": secret can no longer be sent in query parameter \"sig\""
       ],
+      "security": [
+        "Connection field \"k\": secret can now be sent in query parameter \"key\"",
+        "Connection field \"new\": secret can now be sent in query parameter \"new\""
+      ],
       "changes": [
         "Connection field \"k\": secret can now be sent in header \"X-C\"",
-        "Connection field \"k\": secret can now be sent in query parameter \"key\"",
         "Connection field \"k\": secret can now be sent in the request body",
-        "Connection field \"new\" added",
-        "Connection field \"new\": secret can now be sent in query parameter \"new\""
+        "Connection field \"new\" added"
       ]
     },
     {
@@ -1937,6 +1957,1074 @@
         ]
       },
       "breaking": ["Connection field \"k\": secret can no longer be sent in the SQL statement"],
+      "security": [],
+      "changes": []
+    },
+    {
+      "name": "a port-only change is security-relevant (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "auth": {
+          "types": ["basic"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com:8443"
+        },
+        "auth": {
+          "types": ["basic"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (static → static: https://api.example.com:8443)"],
+      "changes": []
+    },
+    {
+      "name": "a scheme-only change is security-relevant (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "http://api.example.com"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (static → static: http://api.example.com)"],
+      "changes": []
+    },
+    {
+      "name": "a path-only change is security-relevant (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com/v1"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com/v2"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (static → static: https://api.example.com/v2)"],
+      "changes": []
+    },
+    {
+      "name": "writing out the default https port is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com/v1"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com:443/v1"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["Base URL changed (static → static: https://api.example.com:443/v1)"]
+    },
+    {
+      "name": "writing out the default http port is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "http://api.example.com:80"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "http://api.example.com"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["Base URL changed (static → static: http://api.example.com)"]
+    },
+    {
+      "name": "another scheme's default port is security-relevant (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com:80"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (static → static: https://api.example.com:80)"],
+      "changes": []
+    },
+    {
+      "name": "a change of only the base URL query is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com/v1?a=1"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com/v1?a=2"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["Base URL changed (static → static: https://api.example.com/v1?a=2)"]
+    },
+    {
+      "name": "a host change without credentials is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "auth": {
+          "types": ["none"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://eu.example.com"
+        },
+        "auth": {
+          "types": ["none"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["Base URL changed (static → static: https://eu.example.com)"]
+    },
+    {
+      "name": "a host change is security-relevant when only a secret field is offered (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-Key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://eu.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret",
+              "placement": {
+                "headers": ["X-Key"]
+              }
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (static → static: https://eu.example.com)"],
+      "changes": []
+    },
+    {
+      "name": "a host change with a secret field that is sent nowhere is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://api.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "static",
+          "value": "https://eu.example.com"
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "k",
+              "type": "secret"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["Base URL changed (static → static: https://eu.example.com)"]
+    },
+    {
+      "name": "a template base URL host change is security-relevant (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "template",
+          "value": "https://${config.region}.example.com"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "region"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "template",
+          "value": "https://${config.region}.example.net"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "region"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (template → template: https://${config.region}.example.net)"],
+      "changes": []
+    },
+    {
+      "name": "a question mark inside a placeholder does not end the host (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "template",
+          "value": "https://${config.a?b}.example.com"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "a?b"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "url": {
+          "type": "template",
+          "value": "https://${config.a?b}.example.net"
+        },
+        "auth": {
+          "types": ["bearer"]
+        },
+        "connection": {
+          "fields": [
+            {
+              "key": "a?b"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Base URL changed (template → template: https://${config.a?b}.example.net)"],
+      "changes": []
+    },
+    {
+      "name": "an API key moved from the header to the query (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "X-Key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [
+        "API key moved from header \"X-Key\" to query parameter \"key\": keys saved in connections will appear in URLs and access logs"
+      ],
+      "changes": []
+    },
+    {
+      "name": "default API key names are compared too (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [
+        "API key moved from header \"X-API-Key\" to query parameter \"api_key\": keys saved in connections will appear in URLs and access logs"
+      ],
+      "changes": []
+    },
+    {
+      "name": "an API key moved to another query parameter (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "sig"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [
+        "API key moved from query parameter \"key\" to query parameter \"sig\": keys saved in connections will appear in URLs and access logs"
+      ],
+      "changes": []
+    },
+    {
+      "name": "an API key moved out of the query is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "X-Key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["API key moved from query parameter \"key\" to header \"X-Key\""]
+    },
+    {
+      "name": "an API key header renamed is a plain change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "X-Key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "X-Other"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": ["API key moved from header \"X-Key\" to header \"X-Other\""]
+    },
+    {
+      "name": "an API key header that differs only in case is not a change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "X-Key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "x-key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": []
+    },
+    {
+      "name": "an API key place without the apiKey type is not a change (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["bearer"],
+          "apiKey": {
+            "in": "header",
+            "name": "X-Key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "auth": {
+          "types": ["bearer"],
+          "apiKey": {
+            "in": "query",
+            "name": "key"
+          }
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": [],
+      "changes": []
+    },
+    {
+      "name": "a connection field made optional (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "required": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Connection field \"tenant\" is no longer required: requests can run without a value for it"],
+      "changes": []
+    },
+    {
+      "name": "a connection field made optional while it gains a default (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "required": true
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "connection": {
+          "fields": [
+            {
+              "key": "tenant",
+              "default": "acme"
+            }
+          ]
+        },
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            }
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Connection field \"tenant\" is no longer required: requests can run without a value for it"],
+      "changes": []
+    },
+    {
+      "name": "a param made optional (AUTH-FR-16)",
+      "prev": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            },
+            "params": [
+              {
+                "key": "project",
+                "required": true
+              }
+            ]
+          }
+        ]
+      },
+      "next": {
+        "schemaVersion": 1,
+        "kind": "http",
+        "name": "shop",
+        "queries": [
+          {
+            "id": "q",
+            "request": {
+              "path": "/q"
+            },
+            "params": [
+              {
+                "key": "project"
+              }
+            ]
+          }
+        ]
+      },
+      "breaking": [],
+      "security": ["Query \"q\": param \"project\" is no longer required: requests can run without a value for it"],
       "changes": []
     }
   ]

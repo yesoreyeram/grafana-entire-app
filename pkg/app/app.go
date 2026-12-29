@@ -142,9 +142,10 @@ func (rt *router) write(action string, fn writeFunc) http.HandlerFunc {
 
 // auditArgs are the fields of a registry write's audit log line (AUD-FR-04):
 // who changed which manifest in which org namespace, how, and from and to
-// which published revision; a publish adds how many breaking and other
-// changes it made (AUD-FR-01). They name connections by UID and never carry
-// manifest or connection contents (AUD-NFR-02).
+// which published revision; a publish adds how many breaking,
+// security-relevant and other changes it made (AUD-FR-01, AUTH-UI-02). They
+// name connections by UID and never carry manifest or connection contents
+// (AUD-NFR-02).
 func auditArgs(namespace, action, name, login string, change registry.Change) []any {
 	args := []any{
 		"action", action,
@@ -156,7 +157,11 @@ func auditArgs(namespace, action, name, login string, change registry.Change) []
 		"toRevision", change.ToRevision,
 	}
 	if change.Summary != nil {
-		args = append(args, "breakingChanges", len(change.Summary.Breaking), "otherChanges", len(change.Summary.Changes))
+		args = append(args,
+			"breakingChanges", len(change.Summary.Breaking),
+			"securityChanges", len(change.Summary.Security),
+			"otherChanges", len(change.Summary.Changes),
+		)
 	}
 	if len(change.Orphaned) > 0 {
 		uids := make([]string, len(change.Orphaned))

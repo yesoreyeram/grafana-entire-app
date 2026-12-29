@@ -21,7 +21,7 @@ so panels, alerts and recorded queries all work.
 ### What's in it
 - **Manifests** page: searchable grid; editor with Definition, Preview, Test, Connections, History.
 - **Live manifests**: connections follow the published manifest by name. Edits are drafts that
-  can be tested before publishing; publish flags breaking changes and asks to confirm.
+  can be tested before publishing; publish flags breaking and security-relevant changes and asks to confirm.
 - **URL modes**: `input` (connection enters URL), `static` (fixed SaaS URL), `template`
   (connection fills parts such as a subdomain).
 - **Auth**: none, basic, bearer, API key (header or query). Secrets live in `secureJsonData`

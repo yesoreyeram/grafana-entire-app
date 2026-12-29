@@ -1,7 +1,9 @@
 import React from 'react';
-import { Alert, CodeEditor, Collapse, Icon, Stack } from '@grafana/ui';
+import { Alert, CodeEditor, Collapse, Stack } from '@grafana/ui';
 import { usePageStyles } from '../../components/shared';
+import { ManifestDiff, needsReview } from '../../shared/manifest';
 import { attachManifestSchema } from './manifestEditorSchema';
+import { ReviewChanges } from './ReviewChanges';
 
 interface Props {
   text: string;
@@ -9,7 +11,7 @@ interface Props {
   /** Called while typing, before the editor loses focus: true when the text differs from `text`. */
   onEditing?: (editing: boolean) => void;
   error?: string;
-  diff?: { breaking: string[]; changes: string[] };
+  diff?: ManifestDiff;
   isNew: boolean;
   dirty: boolean;
   /** Users who can't edit manifests see the definition without being able to change it. */
@@ -51,18 +53,7 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
         {!error && diff && (
           <div className={s.panel}>
             <h4>{isNew ? 'New manifest' : 'Compared with published'}</h4>
-            {diff.breaking.length > 0 && (
-              <>
-                <p>
-                  <Icon name="exclamation-triangle" /> <strong>Breaking for existing connections</strong>
-                </p>
-                <ul>
-                  {diff.breaking.map((b) => (
-                    <li key={b}>{b}</li>
-                  ))}
-                </ul>
-              </>
-            )}
+            <ReviewChanges diff={diff} />
             {diff.changes.length > 0 && (
               <ul className={s.muted}>
                 {diff.changes.map((c) => (
@@ -70,7 +61,7 @@ export function DefinitionTab({ text, onChange, onEditing, error, diff, isNew, r
                 ))}
               </ul>
             )}
-            {diff.breaking.length === 0 && diff.changes.length === 0 && <p className={s.muted}>Same as published.</p>}
+            {!needsReview(diff) && diff.changes.length === 0 && <p className={s.muted}>Same as published.</p>}
           </div>
         )}
 
