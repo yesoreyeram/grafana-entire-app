@@ -17,14 +17,15 @@ const maxMaskedStringBytes = 8 * maxPreviewedBytes
 // inside JSON strings, URLs and form bodies, and masks whole what looks like
 // one of them but can't be read completely.
 type bodyMasker struct {
-	redact redactFunc
+	redact  redactFunc
+	numbers numberSecrets
 	// changed says that a rule, not just redaction, hid something.
 	changed bool
 	budget  int
 }
 
-func newBodyMasker(redact redactFunc) *bodyMasker {
-	return &bodyMasker{redact: redact, budget: maxMaskedStringBytes}
+func newBodyMasker(redact redactFunc, numbers numberSecrets) *bodyMasker {
+	return &bodyMasker{redact: redact, numbers: numbers, budget: maxMaskedStringBytes}
 }
 
 // hide returns the text that stands in for a hidden value.
@@ -65,6 +66,12 @@ func (m *bodyMasker) write(b *strings.Builder, n *jsonNode, depth int) {
 		writeJSONString(b, m.text(n.text, depth))
 	case nodeRedacted:
 		writeJSONString(b, masked)
+	case nodeNumber:
+		if m.numbers.inLiteral(n.text) {
+			writeJSONString(b, masked)
+			return
+		}
+		b.WriteString(n.text)
 	default:
 		b.WriteString(n.text)
 	}

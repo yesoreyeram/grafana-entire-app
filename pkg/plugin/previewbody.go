@@ -38,18 +38,19 @@ type previewObserver interface {
 // the inspect route. Nobody else gets one.
 type bodyPreviewer struct {
 	redact  redactFunc
+	numbers numberSecrets
 	metrics previewObserver
 }
 
 // bodyPreviewer previews bodies without this connection's secrets.
 func (d *Datasource) bodyPreviewer() bodyPreviewer {
-	return bodyPreviewer{redact: d.bulkRedactor(), metrics: d.observer()}
+	return bodyPreviewer{redact: d.bulkRedactor(), numbers: newNumberSecrets(d.credentials()), metrics: d.observer()}
 }
 
 // quote returns the start of a body, and why it ends early when that is not
 // its length.
 func (p bodyPreviewer) quote(b []byte, contentType string, maxChars int, site previewSite) (text string, stopped previewChange) {
-	text, change := previewBody(b, contentType, maxChars, p.redact)
+	text, change := previewBody(b, contentType, maxChars, p.redact, p.numbers)
 	if change != "" {
 		p.metrics.observePreviewMasked(site, change)
 	}
@@ -67,13 +68,18 @@ func (p bodyPreviewer) quote(b []byte, contentType string, maxChars int, site pr
 //
 // Secrets are cut out of the raw text first, so a secret that spans several
 // JSON tokens is found; again in every decoded string, where it can be written
-// with escapes; and once more in the result.
-func previewBody(b []byte, contentType string, maxChars int, redact redactFunc) (string, previewChange) {
+// with escapes; and once more in the result. JSON numbers that contain one of
+// numbers are masked whole, however they are written (AUTH-NFR-08).
+func previewBody(b []byte, contentType string, maxChars int, redact redactFunc, numbers numberSecrets) (string, previewChange) {
 	raw, more := redactPrefix(b, maxPreviewedBytes, redact)
-	m := newBodyMasker(redact)
+	if more && !numbers.empty() {
+		// A number cut short no longer shows which secret it holds.
+		raw = strings.TrimRight(raw, "0123456789+-.eE")
+	}
+	m := newBodyMasker(redact, numbers)
 	text, stopped := raw, previewChange("")
 	switch document := trimJSONPrefix(raw); {
-	case looksLikeJSON(document):
+	case looksLikeJSON(document), !numbers.empty() && isPrimitiveStream(document):
 		values, err := scanJSON(document, 0)
 		text = m.jsonValues(values, 0)
 		switch {

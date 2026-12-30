@@ -295,7 +295,9 @@ func setAuth(req *http.Request, m *manifest.Manifest, v vars) {
 
 // toFrame maps a JSON response to a frame using the query type's frame mapping.
 // Notices about the data, such as rounded numbers, are in the frame's meta.
-func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
+// Numbers that guard withholds are null; columns are typed before that, so a
+// withheld number doesn't change its column's type.
+func toFrame(name string, f manifest.Frame, body any, guard *numberGuard) (*data.Frame, error) {
 	matched, err := manifest.Eval(f.Rows, body)
 	if err != nil {
 		return nil, err
@@ -315,7 +317,9 @@ func toFrame(name string, f manifest.Frame, body any) (*data.Frame, error) {
 	frame := data.NewFrame(name)
 	var notices []data.Notice
 	for _, fd := range fields {
-		field, notice := column(fd, matched)
+		values := columnValues(fd, matched)
+		guard.values(fd, values)
+		field, notice := column(fd, values)
 		frame.Fields = append(frame.Fields, field)
 		if notice != nil {
 			notices = append(notices, *notice)
@@ -381,31 +385,40 @@ func kindOf(v any) string {
 	}
 }
 
+// columnValues reads a field's value from every row.
+func columnValues(fd manifest.Field, rows []any) []any {
+	values := make([]any, len(rows))
+	for i, r := range rows {
+		values[i] = manifest.EvalOne(fd.Path, r)
+	}
+	return values
+}
+
 // column builds one field of the frame, with a notice when a number field's
 // precision needs the reader's attention (HTTP-FR-13).
-func column(fd manifest.Field, rows []any) (*data.Field, *data.Notice) {
+func column(fd manifest.Field, values []any) (*data.Field, *data.Notice) {
 	switch fd.Type {
 	case "number":
-		return numberColumn(fd, rows)
+		return numberColumn(fd, values)
 	case "time":
-		vals := make([]*time.Time, len(rows))
-		for i, r := range rows {
-			vals[i] = parseTimeIn(manifest.EvalOne(fd.Path, r), fd.Unit)
+		vals := make([]*time.Time, len(values))
+		for i, v := range values {
+			vals[i] = parseTimeIn(v, fd.Unit)
 		}
 		return data.NewField(fd.Name, nil, vals), nil
 	case "boolean":
-		vals := make([]*bool, len(rows))
-		for i, r := range rows {
-			if b, ok := manifest.EvalOne(fd.Path, r).(bool); ok {
+		vals := make([]*bool, len(values))
+		for i, v := range values {
+			if b, ok := v.(bool); ok {
 				vals[i] = &b
 			}
 		}
 		return data.NewField(fd.Name, nil, vals), nil
 	default:
-		vals := make([]*string, len(rows))
-		for i, r := range rows {
-			if x := manifest.EvalOne(fd.Path, r); x != nil {
-				s := stringify(x)
+		vals := make([]*string, len(values))
+		for i, v := range values {
+			if v != nil {
+				s := stringify(v)
 				vals[i] = &s
 			}
 		}

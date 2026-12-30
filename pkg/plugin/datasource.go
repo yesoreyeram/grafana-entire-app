@@ -271,7 +271,8 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 	if err != nil {
 		return withMeta(d.upstreamFailure(err, run), q.RefID, meta)
 	}
-	frame, err := toFrame(qt.ID, qt.Frame, res.body)
+	redactor := d.frameRedactor()
+	frame, err := toFrame(qt.ID, qt.Frame, res.body, redactor.numbers)
 	if err != nil {
 		return withMeta(userError(backend.StatusBadRequest, d.redact(err.Error())), q.RefID, meta)
 	}
@@ -280,7 +281,7 @@ func (d *Datasource) query(ctx context.Context, q backend.DataQuery, rec *queryR
 		meta.Notices = append(meta.Notices, frame.Meta.Notices...)
 	}
 	frame.SetMeta(meta)
-	d.frameRedactor().apply(frame)
+	redactor.apply(frame)
 	return backend.DataResponse{Frames: data.Frames{frame}}
 }
 

@@ -5,15 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"reflect"
 	"strconv"
 	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
-	"github.com/grafana/grafana-plugin-sdk-go/data"
-	"github.com/grafana/grafana-plugin-sdk-go/data/sqlutil"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/sqlconn"
 )
 
@@ -151,33 +148,4 @@ type mysqlLogger struct{}
 
 func (mysqlLogger) Print(v ...any) {
 	log.DefaultLogger.Debug("mysql driver", "message", fmt.Sprint(v...))
-}
-
-// mysqlConverters read DECIMAL columns, which the driver returns as text, as
-// numbers, so sums and averages can be graphed (as Grafana's MySQL
-// datasource does). Values beyond float64 precision are rounded.
-var mysqlConverters = []sqlutil.Converter{{
-	Name:          "mysql decimal",
-	InputScanType: reflect.TypeFor[sql.NullString](),
-	InputTypeName: "DECIMAL",
-	FrameConverter: sqlutil.FrameConverter{
-		FieldType:     data.FieldTypeNullableFloat64,
-		ConverterFunc: decimalToFloat,
-	},
-}}
-
-// decimalToFloat converts a scanned DECIMAL to a nullable float64.
-func decimalToFloat(in any) (any, error) {
-	ns, ok := in.(*sql.NullString)
-	if !ok {
-		return nil, fmt.Errorf("decimal converter: unexpected input %T", in)
-	}
-	if !ns.Valid {
-		return (*float64)(nil), nil
-	}
-	f, err := strconv.ParseFloat(ns.String, 64)
-	if err != nil {
-		return nil, fmt.Errorf("could not read decimal %q: %w", ns.String, err)
-	}
-	return &f, nil
 }

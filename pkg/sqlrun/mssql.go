@@ -89,14 +89,14 @@ func (d mssqlDialer) DialContext(ctx context.Context, network, addr string) (net
 // resolve names itself.
 func (d mssqlDialer) HostName() string { return d.host }
 
-// mssqlConverters read DECIMAL, NUMERIC, MONEY and SMALLMONEY columns, which
-// the driver returns as text, as numbers (values beyond float64 precision are
-// rounded), and UNIQUEIDENTIFIER columns, which it returns as bytes in SQL
-// Server's mixed byte order, as the text form SQL Server itself shows.
+// mssqlDecimals are the columns the driver returns as text; it reports NUMERIC
+// as DECIMAL.
+var mssqlDecimals = []decimalColumn{{typeName: "DECIMAL"}, {typeName: "MONEY"}, {typeName: "SMALLMONEY"}}
+
+// mssqlConverters read UNIQUEIDENTIFIER columns, which the driver returns as
+// bytes in SQL Server's mixed byte order, as the text form SQL Server itself
+// shows.
 var mssqlConverters = []sqlutil.Converter{
-	mssqlDecimalConverter("DECIMAL"),
-	mssqlDecimalConverter("MONEY"),
-	mssqlDecimalConverter("SMALLMONEY"),
 	{
 		Name:          "mssql uniqueidentifier",
 		InputScanType: reflect.TypeFor[mssql.NullUniqueIdentifier](),
@@ -106,18 +106,6 @@ var mssqlConverters = []sqlutil.Converter{
 			ConverterFunc: uniqueIdentifierToString,
 		},
 	},
-}
-
-func mssqlDecimalConverter(typeName string) sqlutil.Converter {
-	return sqlutil.Converter{
-		Name:          "mssql " + typeName,
-		InputScanType: reflect.TypeFor[sql.NullString](),
-		InputTypeName: typeName,
-		FrameConverter: sqlutil.FrameConverter{
-			FieldType:     data.FieldTypeNullableFloat64,
-			ConverterFunc: decimalToFloat,
-		},
-	}
 }
 
 // uniqueIdentifierToString converts a scanned UNIQUEIDENTIFIER to a nullable

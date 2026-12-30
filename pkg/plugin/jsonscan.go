@@ -82,6 +82,13 @@ func looksLikeJSON(s string) bool {
 	}
 }
 
+// isPrimitiveStream reports whether s is only numbers, true, false and null,
+// which looksLikeJSON leaves to be read as text.
+func isPrimitiveStream(s string) bool {
+	values, err := scanJSON(s, 0)
+	return err == nil && len(values) > 0
+}
+
 func (p *jsonScanner) value(depth int) (*jsonNode, error) {
 	p.skipSpace()
 	switch p.peek() {

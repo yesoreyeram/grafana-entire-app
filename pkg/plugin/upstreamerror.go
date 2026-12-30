@@ -42,13 +42,13 @@ func (e *upstreamError) Error() string { return e.summary }
 func (e *upstreamError) Unwrap() error { return e.detail }
 
 // upstreamDetail words err for a registry editor on the inspect route.
-func upstreamDetail(err error, redact redactFunc) string {
+func upstreamDetail(err error, bodies bodyPreviewer) string {
 	var failed *upstreamError
 	switch {
 	case !errors.As(err, &failed):
 		return err.Error()
 	case failed.unmasked:
-		return maskErrorText(failed.detail.Error(), redact)
+		return maskErrorText(failed.detail.Error(), newBodyMasker(bodies.redact, bodies.numbers))
 	default:
 		return failed.detail.Error()
 	}
@@ -56,8 +56,7 @@ func upstreamDetail(err error, redact redactFunc) string {
 
 // maskErrorText masks the credentials of the URLs in an error message, word by
 // word: Go quotes a URL it failed on, such as a redirect's, in its error text.
-func maskErrorText(message string, redact redactFunc) string {
-	m := newBodyMasker(redact)
+func maskErrorText(message string, m *bodyMasker) string {
 	words := strings.Split(message, " ")
 	for i, word := range words {
 		if core := strings.Trim(word, `"':,()`); core != "" {

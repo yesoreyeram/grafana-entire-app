@@ -124,7 +124,7 @@ func TestPreviewBodyMasksCredentials(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, stopped := previewBody([]byte(tt.body), tt.contentType, maxSummaryBodyChars, redactWords("s3cret"))
+			got, stopped := previewBody([]byte(tt.body), tt.contentType, maxSummaryBodyChars, redactWords("s3cret"), numberSecrets{})
 			if got != tt.want {
 				t.Errorf("preview = %s\nwant      %s", got, tt.want)
 			}
@@ -145,7 +145,7 @@ func TestPreviewBodyRedactsSecretsAcrossTokens(t *testing.T) {
 		`{"kid": "k1", "n": 7}`: `{"echo":{"kid": "k1", "n": 7},"ok":1}`,
 		"123456":                `{"echo":123456,"ok":1}`,
 	} {
-		if got, _ := previewBody([]byte(body), jsonType, 100, redactWords(secret)); got != `{"echo":"***","ok":1}` {
+		if got, _ := previewBody([]byte(body), jsonType, 100, redactWords(secret), numberSecrets{}); got != `{"echo":"***","ok":1}` {
 			t.Errorf("preview = %s, want the secret %s masked", got, secret)
 		}
 	}
@@ -171,7 +171,7 @@ func TestPreviewBodyStops(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, reason := previewBody([]byte(tt.body), tt.contentType, 100, redactWords("s3cret"))
+			got, reason := previewBody([]byte(tt.body), tt.contentType, 100, redactWords("s3cret"), numberSecrets{})
 			if reason == previewKey {
 				reason = ""
 			}
@@ -184,14 +184,14 @@ func TestPreviewBodyStops(t *testing.T) {
 
 func TestDeepestJSONIsShown(t *testing.T) {
 	body := nestJSON("1", maxJSONDepth)
-	if got, reason := previewBody([]byte(body), jsonType, 1000, redactWords("s3cret")); got != body || reason != "" {
+	if got, reason := previewBody([]byte(body), jsonType, 1000, redactWords("s3cret"), numberSecrets{}); got != body || reason != "" {
 		t.Errorf("preview = %s (%q), want it whole", got, reason)
 	}
 }
 
 // Strings in strings can't make a preview examine a body over and over.
 func TestPreviewBodyBudget(t *testing.T) {
-	m := newBodyMasker(redactWords("s3cret"))
+	m := newBodyMasker(redactWords("s3cret"), numberSecrets{})
 	m.budget = 20
 	for range 2 {
 		m.text("?page=1&size=2", 0)
@@ -307,7 +307,7 @@ func FuzzPreviewBody(f *testing.F) {
 			if !looksLikeJSON(trimJSONPrefix(strings.ToValidUTF8(body, ""))) {
 				continue
 			}
-			got, _ := previewBody([]byte(body), "", maxSummaryBodyChars, redactWords("s3cret"))
+			got, _ := previewBody([]byte(body), "", maxSummaryBodyChars, redactWords("s3cret"), numberSecrets{})
 			if strings.Contains(got, plantedToken) {
 				t.Fatalf("%s: preview of %q shows the token: %q", name, body, got)
 			}
@@ -320,7 +320,7 @@ func FuzzPreviewBody(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, change := previewBody(raw, "", 1<<20, redactWords("s3cret"))
+		got, change := previewBody(raw, "", 1<<20, redactWords("s3cret"), numberSecrets{})
 		if change != "" || !reflect.DeepEqual(decodeAny(t, got), decodeAny(t, string(raw))) {
 			t.Fatalf("preview changed %s to %s (%q)", raw, got, change)
 		}
@@ -411,7 +411,7 @@ func BenchmarkPreviewBody(b *testing.B) {
 			b.SetBytes(int64(len(body)))
 			b.ReportAllocs()
 			for b.Loop() {
-				previewBody(body, jsonType, maxSummaryBodyChars, redactWords("s3cret"))
+				previewBody(body, jsonType, maxSummaryBodyChars, redactWords("s3cret"), numberSecrets{})
 			}
 		})
 	}
@@ -437,7 +437,7 @@ func TestPreviewBodyAllocations(t *testing.T) {
 	for name, body := range largeBodies() {
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		previewBody(body, jsonType, maxSummaryBodyChars, redactWords("s3cret"))
+		previewBody(body, jsonType, maxSummaryBodyChars, redactWords("s3cret"), numberSecrets{})
 		runtime.ReadMemStats(&after)
 		if perByte := (after.TotalAlloc - before.TotalAlloc) / maxPreviewedBytes; perByte > limits[name] {
 			t.Errorf("%s: %d bytes allocated per byte read, want at most %d", name, perByte, limits[name])

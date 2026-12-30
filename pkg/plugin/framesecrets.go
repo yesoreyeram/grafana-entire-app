@@ -22,6 +22,8 @@ var maskedJSON = json.RawMessage(`"***"`)
 type frameRedactor struct {
 	redactable []string // the forms of the secrets that are cut out
 	short      []string // the forms of the secrets that withhold a value
+	// numbers withholds numbers that contain a digit-only secret (AUTH-NFR-08).
+	numbers *numberGuard
 }
 
 // frameRedactor hides the connection's secrets and the credential forms the
@@ -39,23 +41,31 @@ func newFrameRedactor(secrets []string) frameRedactor {
 			redactable = append(redactable, v)
 		}
 	}
-	return frameRedactor{redactable: secretForms(redactable), short: secretForms(short)}
+	return frameRedactor{
+		redactable: secretForms(redactable),
+		short:      secretForms(short),
+		numbers:    &numberGuard{secrets: newNumberSecrets(secrets)},
+	}
 }
 
-// apply redacts field names, label keys and values, notices, and every string
-// and JSON value of frame in place. It adds a warning notice when it withheld a
-// value.
+// apply redacts field names, label keys and values, notices, and every string,
+// JSON and number value of frame in place. It adds a warning notice when it
+// withheld a value, or when its number guard did so before.
 func (r frameRedactor) apply(frame *data.Frame) {
 	if frame == nil || (len(r.redactable) == 0 && len(r.short) == 0) {
 		return
 	}
 	r.notices(frame)
 	withheld := false
-	for _, f := range frame.Fields {
+	for i, f := range frame.Fields {
 		withheld = r.field(f) || withheld
+		frame.Fields[i] = r.numbers.field(f)
 	}
 	if withheld {
 		frame.AppendNotices(data.Notice{Severity: data.NoticeSeverityWarning, Text: withheldValueNotice})
+	}
+	if r.numbers.withheld {
+		frame.AppendNotices(data.Notice{Severity: data.NoticeSeverityWarning, Text: withheldNumberNotice})
 	}
 }
 

@@ -71,7 +71,7 @@ func TestNumberFieldsKeepIntegerPrecision(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			frame, err := toFrame("q", manifest.Frame{Rows: "$[*]", Fields: []manifest.Field{{Name: "n", Path: "$", Type: "number"}}}, decodeBody(t, c.rows))
+			frame, err := toFrame("q", manifest.Frame{Rows: "$[*]", Fields: []manifest.Field{{Name: "n", Path: "$", Type: "number"}}}, decodeBody(t, c.rows), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +128,7 @@ func TestInferredFieldsKeepIntegerPrecision(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			frame, err := toFrame("q", manifest.Frame{Rows: "$"}, decodeBody(t, c.body))
+			frame, err := toFrame("q", manifest.Frame{Rows: "$"}, decodeBody(t, c.body), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,7 +151,7 @@ func TestStringAndTimeFieldsReadJSONNumbers(t *testing.T) {
 		{Name: "at", Path: "$.at", Type: "time"},
 		{Name: "atMs", Path: "$.atMs", Type: "time"},
 		{Name: "tooBig", Path: "$.big", Type: "time"},
-	}}, body)
+	}}, body, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func FuzzReadNumber(f *testing.F) {
 		if u, err := strconv.ParseUint(trimmed, 10, 64); err == nil && u > math.MaxInt64 && (n.kind != numberUint || n.u != u) {
 			t.Fatalf("readNumber(%q) = %+v, want uint %d", s, n, u)
 		}
-		frame, err := toFrame("q", manifest.Frame{Rows: "$[*]", Fields: []manifest.Field{{Name: "n", Path: "$", Type: "number"}}}, []any{s, nil})
+		frame, err := toFrame("q", manifest.Frame{Rows: "$[*]", Fields: []manifest.Field{{Name: "n", Path: "$", Type: "number"}}}, []any{s, nil}, nil)
 		if err != nil || frame.Fields[0].Len() != 2 {
 			t.Fatalf("toFrame: %v", err)
 		}

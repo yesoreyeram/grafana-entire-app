@@ -146,24 +146,16 @@ func clickhouseSeconds(d time.Duration) int64 {
 	return max(1, int64(math.Ceil(d.Seconds())))
 }
 
-// clickhouseConverters type the columns sqlutil can't read on its own
-// (SQL-FR-06):
-//
-//   - Decimal columns, which the driver returns as text, become numbers, so
-//     sums and averages can be graphed (values beyond float64 precision are
-//     rounded), as for MySQL and SQL Server.
-//   - Nullable columns, which the driver reports with pointer scan types that
-//     sqlutil scans without a NULL, are scanned through sql.Null.
+// clickhouseDecimals are the columns the driver returns as text.
+var clickhouseDecimals = []decimalColumn{{typeRegex: regexp.MustCompile(`^(Nullable\()?Decimal\(`)}}
+
+// clickhouseConverters type the Nullable columns, which the driver reports with
+// pointer scan types that sqlutil scans without a NULL (SQL-FR-06): they are
+// scanned through sql.Null.
 //
 // Other types sqlutil doesn't know (UUID, IPv4, Int128, Array, Map) become
 // text.
 var clickhouseConverters = []sqlutil.Converter{
-	{
-		Name:           "clickhouse decimal",
-		InputScanType:  reflect.TypeFor[sql.NullString](),
-		InputTypeRegex: regexp.MustCompile(`^(Nullable\()?Decimal\(`),
-		FrameConverter: sqlutil.FrameConverter{FieldType: data.FieldTypeNullableFloat64, ConverterFunc: decimalToFloat},
-	},
 	clickhouseNullable[int8]("Int8"),
 	clickhouseNullable[int16]("Int16"),
 	clickhouseNullable[int32]("Int32"),

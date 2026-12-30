@@ -116,7 +116,7 @@ func TestTimeFieldsUseTheirDeclaredUnit(t *testing.T) {
 		{Name: "millis", Path: "$.s", Type: "time", Unit: "ms"},
 		{Name: "nanos", Path: "$.ns", Type: "time", Unit: "ns"},
 		{Name: "isoWithUnit", Path: "$.iso", Type: "time", Unit: "ms"},
-	}}, body)
+	}}, body, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

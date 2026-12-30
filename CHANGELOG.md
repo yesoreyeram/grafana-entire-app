@@ -21,6 +21,10 @@ Initial release.
 - Requests that carry a credential no longer follow redirects, on the same host either; they fail with
   `redirect refused` (RFC 0009, AUTH-SEC-08). **If an API redirects, for example to add a trailing slash
   or for a renamed resource, change the connection's URL or the manifest's path to the final address.**
+- A secret made only of digits no longer reaches panels when an API or a database returns it as a number:
+  every number that equals or contains it is null, and the panel shows a warning (AUTH-NFR-08). **On a
+  connection with a short numeric secret this can hide ordinary numbers too; use a longer secret or one
+  with letters.**
 - **Grafana Enterprise with query caching:** if caching was on for an Entire connection, clean the
   query cache once after upgrading. Answers cached by an earlier build can still hold response details
   until they expire.

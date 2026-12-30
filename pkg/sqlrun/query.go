@@ -26,10 +26,24 @@ const (
 	mariadbQueryTimeout = 1969
 )
 
+// QueryOption changes how one statement's results are read.
+type QueryOption func(*decimalReader)
+
+// WithholdDecimals nulls every decimal for which hide is true. hide gets the
+// text the database sent, before it is rounded to a float64.
+func WithholdDecimals(hide func(decimal string) bool) QueryOption {
+	return func(r *decimalReader) { r.withhold = hide }
+}
+
 // Query runs a statement in a read-only transaction and returns its rows as a
 // frame whose fields are typed from the column metadata (SQL-FR-06). Rows past
 // the row limit are dropped and the frame carries a warning notice.
-func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame, error) {
+func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement, opts ...QueryOption) (*data.Frame, error) {
+	var decimals decimalReader
+	for _, opt := range opts {
+		opt(&decimals)
+	}
+	converters := append(decimals.converters(d.driver.decimals), d.driver.converters...)
 	ctx, cancel := d.withTimeout(ctx)
 	defer cancel()
 	var frame *data.Frame
@@ -39,7 +53,7 @@ func (d *DB) Query(ctx context.Context, stmt sqltemplate.Statement) (*data.Frame
 			return err
 		}
 		defer func() { _ = rows.Close() }()
-		frame, err = sqlutil.FrameFromRows(rows, d.limits.RowLimit, d.driver.converters...)
+		frame, err = sqlutil.FrameFromRows(rows, d.limits.RowLimit, converters...)
 		if err != nil {
 			return fmt.Errorf("reading the results: %w", err)
 		}

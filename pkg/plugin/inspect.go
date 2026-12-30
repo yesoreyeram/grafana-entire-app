@@ -127,7 +127,7 @@ func (r queryRun) inspectOutcome(asked bool) inspectOutcome {
 // (SEC-INSP-10).
 func (r queryRun) upstreamMessage(err error) string {
 	if r.inspection != nil {
-		return upstreamDetail(err, r.inspection.bodies.redact)
+		return upstreamDetail(err, r.inspection.bodies)
 	}
 	return err.Error()
 }

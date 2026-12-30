@@ -463,3 +463,40 @@ func TestPostgresFramesHideSecrets(t *testing.T) {
 		t.Errorf("fields %v: want a series labelled tenant=%s", series.Frames[0].Fields, masked)
 	}
 }
+
+const postgresNumberManifest = `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo",
+	"connection":{"fields":[{"key":"pin","type":"secret","placement":{"sql":true}}]},
+	"queries":[
+		{"id":"numbers","sql":"SELECT CAST(${config.pin}::text AS bigint) AS whole, CAST('9' || ${config.pin}::text AS numeric) AS part, 5::bigint AS other, 1.5::numeric AS decimal, NULL::numeric AS none"},
+		{"id":"series","format":"time_series","sql":"SELECT now() AS time, CAST(${config.pin}::text AS bigint) AS v"}]}`
+
+// End to end against PostgreSQL: a digit-only secret selected as a number
+// reaches no cell, also where a float64 would round it to another number
+// (AUTH-NFR-08, AUTH-SEC-03).
+func TestPostgresFramesHideNumericSecrets(t *testing.T) {
+	const pin = "9007199254740993"
+	ds := databaseDS(t, "ENTIRE_TEST_POSTGRES_", 5432, postgresNumberManifest, nil)
+	ds.settings.SecretConfig["pin"] = pin
+
+	res := run(t, ds, `{"queryId":"numbers"}`)
+	if res.Error != nil {
+		t.Fatal(res.Error)
+	}
+	want := map[string]string{"whole": `[null]`, "part": `[null]`, "other": `[5]`, "decimal": `[1.5]`, "none": `[null]`}
+	for _, f := range res.Frames[0].Fields {
+		if got := columnJSON(t, f); want[f.Name] != "" && got != want[f.Name] {
+			t.Errorf("%s = %s, want %s", f.Name, got, want[f.Name])
+		}
+	}
+	if !hasNumberNotice(res.Frames[0]) {
+		t.Error("want a notice about the withheld numbers")
+	}
+
+	series := run(t, ds, `{"queryId":"series"}`)
+	if series.Error != nil {
+		t.Fatal(series.Error)
+	}
+	if got := columnJSON(t, series.Frames[0].Fields[1]); got != `[null]` {
+		t.Errorf("series = %s, want the value withheld", got)
+	}
+}

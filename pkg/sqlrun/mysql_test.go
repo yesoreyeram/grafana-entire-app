@@ -102,7 +102,7 @@ func TestDecimalToFloat(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := decimalToFloat(tt.in)
+			got, err := decimalReader{}.toFloat(tt.in)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -114,6 +114,28 @@ func TestDecimalToFloat(t *testing.T) {
 				t.Errorf("got %v, want %v", f, tt.want)
 			}
 		})
+	}
+}
+
+// The hook sees the text the database sent, not the rounded float64.
+func TestWithholdDecimals(t *testing.T) {
+	var seen []string
+	var r decimalReader
+	WithholdDecimals(func(decimal string) bool {
+		seen = append(seen, decimal)
+		return decimal == "9007199254740993"
+	})(&r)
+	for text, withheld := range map[string]bool{"9007199254740993": true, "1.5": false} {
+		got, err := r.toFloat(&sql.NullString{String: text, Valid: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (got.(*float64) == nil) != withheld {
+			t.Errorf("%s = %v, want withheld %v", text, got, withheld)
+		}
+	}
+	if _, err := r.toFloat(&sql.NullString{}); err != nil || len(seen) != 2 {
+		t.Errorf("hook saw %q (err %v), want the two values and no NULL", seen, err)
 	}
 }
 

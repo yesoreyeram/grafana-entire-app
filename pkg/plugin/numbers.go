@@ -100,10 +100,10 @@ func (n number) inexact() bool {
 // notice says. When neither type holds every value exactly (fractions mixed
 // with large integers, or integers beyond 64 bits) the column is float64 and a
 // warning says how many values were rounded, so a wrong ID is never silent.
-func numberColumn(fd manifest.Field, rows []any) (*data.Field, *data.Notice) {
-	cells := make([]number, len(rows))
-	for i, r := range rows {
-		cells[i] = readNumber(manifest.EvalOne(fd.Path, r))
+func numberColumn(fd manifest.Field, values []any) (*data.Field, *data.Notice) {
+	cells := make([]number, len(values))
+	for i, v := range values {
+		cells[i] = readNumber(v)
 	}
 	if !anyInexact(cells) {
 		return data.NewField(fd.Name, nil, floatValues(cells)), nil

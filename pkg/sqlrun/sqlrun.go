@@ -83,22 +83,26 @@ type driver struct {
 	// statements run on the connection itself, and prepareSession must make
 	// them read-only.
 	noTransactions bool
+	// decimals are the columns read as text and converted to numbers, so a
+	// caller can check every digit first (WithholdDecimals).
+	decimals []decimalColumn
 	// converters type columns that sqlutil's defaults would leave as text.
 	converters []sqlutil.Converter
 }
 
 var drivers = map[string]driver{
-	manifest.DriverPostgres: {open: openPostgres, versionQuery: "SHOW server_version"},
+	manifest.DriverPostgres: {open: openPostgres, versionQuery: "SHOW server_version", decimals: []decimalColumn{{typeName: "NUMERIC"}}},
 	manifest.DriverMySQL: {
 		open:         openMySQL,
 		versionQuery: "SELECT VERSION()",
 		newSession:   newMySQLSession,
-		converters:   mysqlConverters,
+		decimals:     []decimalColumn{{typeName: "DECIMAL"}},
 	},
 	manifest.DriverMSSQL: {
 		open:         openMSSQL,
 		versionQuery: mssqlVersionQuery,
 		rollbackOnly: true,
+		decimals:     mssqlDecimals,
 		converters:   mssqlConverters,
 	},
 	manifest.DriverClickHouse: {
@@ -106,6 +110,7 @@ var drivers = map[string]driver{
 		versionQuery:   "SELECT version()",
 		newSession:     func() sessionHook { return clickhouseReadOnlySession },
 		noTransactions: true,
+		decimals:       clickhouseDecimals,
 		converters:     clickhouseConverters,
 	},
 }

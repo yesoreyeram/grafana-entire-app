@@ -94,7 +94,8 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	if err != nil {
 		return withMeta(d.poolFailure(err), q.RefID, meta)
 	}
-	frame, err := db.Query(ctx, stmt)
+	redactor := d.frameRedactor()
+	frame, err := db.Query(ctx, stmt, sqlrun.WithholdDecimals(redactor.numbers.hidesLiteral))
 	if err != nil {
 		return withMeta(d.databaseFailure(err), q.RefID, meta)
 	}
@@ -102,7 +103,7 @@ func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolv
 	if err != nil {
 		return withMeta(userError(backend.StatusBadRequest, d.redact(fmt.Sprintf("query %q: %v", qt.ID, err))), q.RefID, meta)
 	}
-	d.frameRedactor().apply(frame)
+	redactor.apply(frame)
 	frame.Name = qt.ID
 	frame.RefID = q.RefID
 	mergeMeta(frame, meta)
