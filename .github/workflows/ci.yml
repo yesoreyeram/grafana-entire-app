@@ -124,16 +124,26 @@ jobs:
           ENTIRE_TEST_CLICKHOUSE_USER: entire
           ENTIRE_TEST_CLICKHOUSE_PASSWORD: entire-test
           ENTIRE_TEST_CLICKHOUSE_DATABASE: entire
-      - name: Fuzz parsers
-        run: mise run test:fuzz
-        env:
-          FUZZTIME: 20s
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: backend-coverage
           path: coverage.out
           retention-days: 7
+
+  # On its own, since every target adds its FUZZTIME.
+  fuzz:
+    name: Fuzz parsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - run: mise run test:fuzz
+        env:
+          FUZZTIME: 20s
 
   security:
     name: Security · pnpm audit, gosec, govulncheck
@@ -163,7 +173,7 @@ jobs:
     name: Build and package
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [frontend, backend]
+    needs: [frontend, backend, fuzz]
     outputs:
       plugin-id: ${{ steps.metadata.outputs.plugin-id }}
       plugin-version: ${{ steps.metadata.outputs.plugin-version }}

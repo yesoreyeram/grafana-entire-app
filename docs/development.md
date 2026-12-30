@@ -92,7 +92,7 @@ either copy is out of date.
 
 ## CI
 
-`.github/workflows/ci.yml`: frontend, backend (race + fuzz, SQL integration tests against
+`.github/workflows/ci.yml`: frontend, fuzz, backend (race, SQL integration tests against
 PostgreSQL, MySQL, SQL Server and ClickHouse service containers), security (pnpm audit, govulncheck,
 gosec SARIF), build/package/validate (every `@grafana/plugin-validator` analyzer on the packaged zip;
 errors fail the job), and e2e across supported Grafana versions. `codeql.yml` scans
