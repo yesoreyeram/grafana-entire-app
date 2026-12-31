@@ -13,8 +13,8 @@ import (
 // maxRedirects is how many redirects one request may follow (SEC-FR-07).
 const maxRedirects = 3
 
-// maxURLDecodes is how often a redirect's URL is percent-decoded when looking
-// for a credential: the destination decodes it once, an app behind it maybe
+// maxURLDecodes is how many layers of percent-encoding are looked through for a
+// credential: the destination of a URL decodes it once, an app behind it maybe
 // again.
 const maxURLDecodes = 3
 
@@ -67,21 +67,21 @@ func redirectPolicy(credentials func() []string, clientCertificate bool) func(*h
 		if sameOrigin(req.URL, via[0].URL) {
 			return nil
 		}
-		forms := secretForms(credentials())
-		if urlContainsForm(req.URL.String(), forms) {
+		secrets := newSecretMatcher(credentials())
+		if urlContainsSecret(req.URL.String(), secrets) {
 			return errSecretInRedirect
 		}
-		if err := checkReplayedBody(req, forms); err != nil {
+		if err := checkReplayedBody(req, secrets); err != nil {
 			return err
 		}
-		dropCredentialHeaders(req.Header, forms)
+		dropCredentialHeaders(req.Header, secrets)
 		return nil
 	}
 }
 
 // checkReplayedBody refuses a redirected request whose body contains one of
-// the forms. Only 307 and 308 redirects repeat the body.
-func checkReplayedBody(req *http.Request, forms []string) error {
+// the secrets. Only 307 and 308 redirects repeat the body.
+func checkReplayedBody(req *http.Request, secrets secretMatcher) error {
 	if req.GetBody == nil {
 		return nil
 	}
@@ -94,18 +94,17 @@ func checkReplayedBody(req *http.Request, forms []string) error {
 	if err != nil {
 		return fmt.Errorf("%w: could not check the request body it repeats: %w", errRedirectRefused, err)
 	}
-	if containsForm(string(b), forms) {
+	if secrets.contains(string(b)) {
 		return errSecretInReplayedBody
 	}
 	return nil
 }
 
-// urlContainsForm reports whether u contains any of the forms as written or
-// after decoding, so a credential can't pass with only some characters
-// escaped, or escaped in lower case.
-func urlContainsForm(u string, forms []string) bool {
+// urlContainsSecret reports whether u contains any of the secrets as written or
+// after decoding, which also finds one whose escapes were escaped piecemeal.
+func urlContainsSecret(u string, secrets secretMatcher) bool {
 	for range maxURLDecodes {
-		if containsForm(u, forms) || containsForm(strings.ReplaceAll(u, "+", " "), forms) {
+		if secrets.contains(u) {
 			return true
 		}
 		decoded := percentDecode(u)
@@ -114,7 +113,7 @@ func urlContainsForm(u string, forms []string) bool {
 		}
 		u = decoded
 	}
-	return containsForm(u, forms) || containsForm(strings.ReplaceAll(u, "+", " "), forms)
+	return secrets.contains(u)
 }
 
 // percentDecode decodes every valid %XX of s and keeps the rest, unlike
@@ -154,14 +153,14 @@ func sameOrigin(a, b *url.URL) bool {
 }
 
 // dropCredentialHeaders removes the auth headers and any header whose value
-// contains one of the secret forms.
-func dropCredentialHeaders(h http.Header, forms []string) {
+// contains one of the secrets.
+func dropCredentialHeaders(h http.Header, secrets secretMatcher) {
 	for _, name := range credentialHeaders {
 		h.Del(name)
 	}
 	for name, vals := range h {
 		for _, v := range vals {
-			if containsForm(v, forms) {
+			if secrets.contains(v) {
 				h.Del(name)
 				break
 			}

@@ -417,7 +417,7 @@ as `string` to display every digit; inferred columns do this for integers above 
 can't contain `/ ? # @ \ %`, brackets or spaces. Only `http` and `https` base URLs are allowed.
 
 **Secrets:** API keys, tokens, passwords and secret connection fields are replaced with `***` in the
-query inspector, in error messages and in query results. If a secret is made only of digits, numbers in a
+query inspector, in error messages and in query results, however the API percent-encoded them. If a secret is made only of digits, numbers in a
 result that contain it are null, with a warning on the panel. A connection can only use an auth type its manifest lists; the
 backend refuses any other. A request that carries a credential (auth, a secret connection field or a TLS
 client certificate) follows no redirect, not even on the same host: it fails with `redirect refused`, so

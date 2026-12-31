@@ -60,7 +60,7 @@ func (s numberSecrets) inLiteral(literal string) bool {
 	if s.empty() {
 		return false
 	}
-	if containsForm(literal, s.digits) {
+	if containsDigits(literal, s.digits) {
 		return true
 	}
 	plain, ok := plainDecimal(literal)
@@ -86,9 +86,14 @@ func (s numberSecrets) inFloat(f float64, bitSize int) bool {
 	return s.inPlain(strconv.FormatFloat(f, 'f', -1, bitSize)) || s.inPlain(exactDecimal(f))
 }
 
+// containsDigits reports whether a number's text contains any of the secrets.
+func containsDigits(text string, secrets []string) bool {
+	return slices.ContainsFunc(secrets, func(secret string) bool { return strings.Contains(text, secret) })
+}
+
 // inPlain checks a decimal without an exponent.
 func (s numberSecrets) inPlain(plain string) bool {
-	if containsForm(plain, s.digits) {
+	if containsDigits(plain, s.digits) {
 		return true
 	}
 	if len(s.values) == 0 {

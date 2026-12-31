@@ -3,18 +3,22 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
 )
 
-func TestMaskForms(t *testing.T) {
+func TestSecretMatcherMask(t *testing.T) {
+	const slash, special = "abc/def", `a/b "c`
 	tests := []struct {
 		name    string
 		secrets []string
@@ -30,34 +34,105 @@ func TestMaskForms(t *testing.T) {
 		{"secrets that overlap in the text", []string{"abc-def", "def-ghi"}, "x abc-def-ghi y", "x *** y"},
 		{"secret that overlaps itself", []string{"abab"}, "xababab!", "x***!"},
 		{"adjacent secrets stay separate", []string{"abc"}, "abcabc", "******"},
-		{"encoded forms", []string{`a/b "c`}, url.QueryEscape(`a/b "c`) + "|" + url.PathEscape(`a/b "c`) + "|" + manifest.EscapeJSONString(`a/b "c`), "***|***|***"},
+		{"encoded forms", []string{special}, url.QueryEscape(special) + "|" + url.PathEscape(special) + "|" + manifest.EscapeJSONString(special), "***|***|***"},
 		{"part of the longer secret alone", []string{"shared", "shared-token"}, "shared-tok", "***-tok"},
+
+		{"lower case escape", []string{slash}, "k=abc%2fdef&x", "k=***&x"},
+		{"escaped letters", []string{slash}, "k=ab%63%2Fdef", "k=***"},
+		{"every byte escaped", []string{slash}, "%61%62%63%2f%64%65%66", "***"},
+		{"escape left out", []string{"a/b&c"}, "k=a%2Fb&c", "k=***"},
+		{"space as plus and escaped", []string{"two big words"}, "k=two+big%20words", "k=***"},
+		{"multi-byte character", []string{"clé-9"}, "k=cl%c3%A9-9", "k=***"},
+		{"half of a multi-byte character", []string{"clé-9"}, "k=cl%c3\xa9-9", "k=***"},
+		{"URL inside a URL", []string{slash}, "next=k%3Dabc%252Fdef", "next=k%3D***"},
+		{"three levels", []string{slash}, "abc%25252fdef", "***"},
+		{"plus encoded again", []string{"two words"}, "two%2Bwords", "***"},
+		{"JSON escaped slash", []string{slash}, `{"k":"abc\/def"}`, `{"k":"***"}`},
+		{"escaped in JSON and partly in a URL", []string{`a/b&c"d`}, `{"k":"a%2Fb\u0026c%22d"}`, `{"k":"***"}`},
+		{"JSON in a URL", []string{`a"bc`}, `a%5C%22bc`, "***"},
+
+		{"secret with an escape of its own", []string{"a%2Fb"}, "a%2Fb a%252Fb a%252fb", "*** *** a%252fb"},
+		{"percent read both ways", []string{"100%25"}, "100%25 100%2525", "*** ***"},
+		{"longest reading wins", []string{"100%"}, "100%25!", "***!"},
+		{"invalid UTF-8 secret", []string{"k\xffy"}, "k%FFy k\xffy", "*** ***"},
+		{"another escape", []string{slash}, "abc%2Edef", "abc%2Edef"},
+		{"broken escape", []string{slash}, "abc%2", "abc%2"},
+		{"escape that is not hex", []string{slash}, "abc%zzdef", "abc%zzdef"},
+		{"plus is only a space", []string{"a+b+c"}, "a b c", "a b c"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := maskForms(tt.text, secretForms(tt.secrets)); got != tt.want {
-				t.Fatalf("maskForms(%q) = %q, want %q", tt.text, got, tt.want)
+			m := newSecretMatcher(tt.secrets)
+			if got := m.mask(tt.text); got != tt.want {
+				t.Fatalf("mask(%q) = %q, want %q", tt.text, got, tt.want)
+			}
+			if got, want := m.contains(tt.text), tt.text != tt.want; got != want {
+				t.Fatalf("contains(%q) = %v, want %v", tt.text, got, want)
 			}
 		})
 	}
 }
 
-// FuzzMaskForms checks that every byte of every occurrence of two secrets,
+// spellingsRegexp is a second, slower implementation of secretPattern: an
+// expression for every spelling of a secret, anchored at the start.
+func spellingsRegexp(secret string) *regexp.Regexp {
+	encodable := func(text string) string {
+		var b strings.Builder
+		for i := range len(text) {
+			c := text[i]
+			hex := fmt.Sprintf("%02x", c)
+			literal := ""
+			if c < utf8.RuneSelf {
+				literal = regexp.QuoteMeta(string(c)) + "|"
+			}
+			if c == ' ' {
+				literal += `\+|`
+				hex = "20|2b"
+			}
+			fmt.Fprintf(&b, "(?:%s%%(?:25){0,2}(?i:%s))", literal, hex)
+		}
+		return b.String()
+	}
+	var expr strings.Builder
+	for _, char := range secret {
+		text := string(char)
+		alternatives := []string{encodable(text), regexp.QuoteMeta(text)}
+		if escaped := manifest.EscapeJSONString(text); escaped != text {
+			alternatives = append(alternatives, encodable(escaped))
+		}
+		if char == '/' {
+			alternatives = append(alternatives, encodable(`\/`))
+		}
+		expr.WriteString("(?:" + strings.Join(alternatives, "|") + ")")
+	}
+	re := regexp.MustCompile("^(?:" + expr.String() + ")")
+	re.Longest()
+	return re
+}
+
+// FuzzSecretMatcher checks that every byte of every spelling of two secrets,
 // which may overlap, is masked and that the text around them is kept.
-func FuzzMaskForms(f *testing.F) {
+func FuzzSecretMatcher(f *testing.F) {
 	f.Add("key shared-prefix-token.", "shared-prefix", "shared-prefix-token")
 	f.Add("abc-def-ghi", "abc-def", "def-ghi")
 	f.Add("ababab", "abab", "bab")
+	f.Add("k=ab%63%2fdef&n=abc%252Fdef", "abc/def", "%2f")
+	f.Add("100%2525 a+b%20c%2B", "100%25", "a b c ")
+	f.Add(`{"u":"a%2Fb\u0026c","v":"a\/b"}`, "a/b&c", "a/b")
 	f.Fuzz(func(t *testing.T, text, a, b string) {
-		if len(text) > 1<<10 || strings.Contains(text, "*") {
+		if len(text) > 256 || len(a)+len(b) > 64 || strings.Contains(text, "*") ||
+			!utf8.ValidString(text) || !utf8.ValidString(a) || !utf8.ValidString(b) {
 			t.Skip()
 		}
-		forms := secretForms([]string{a, b})
 		secret := make([]bool, len(text))
-		for _, form := range forms {
-			for i := 0; i+len(form) <= len(text); i++ {
-				if text[i:i+len(form)] == form {
-					for j := i; j < i+len(form); j++ {
+		for _, s := range []string{a, b} {
+			if s == "" {
+				continue
+			}
+			re := spellingsRegexp(s)
+			for i := range text {
+				if loc := re.FindStringIndex(text[i:]); loc != nil {
+					for j := i; j < i+loc[1]; j++ {
 						secret[j] = true
 					}
 				}
@@ -69,11 +144,80 @@ func FuzzMaskForms(f *testing.F) {
 				kept.WriteByte(text[i])
 			}
 		}
-		got := maskForms(text, forms)
+		m := newSecretMatcher([]string{a, b})
+		got := m.mask(text)
 		if rest := strings.ReplaceAll(got, masked, ""); rest != kept.String() {
-			t.Fatalf("maskForms(%q) with %q, %q = %q: keeps %q, want %q", text, a, b, got, rest, kept.String())
+			t.Fatalf("mask(%q) with %q, %q = %q: keeps %q, want %q", text, a, b, got, rest, kept.String())
+		}
+		if m.contains(text) != (got != text) {
+			t.Fatalf("contains(%q) with %q, %q = %v, but mask returns %q", text, a, b, m.contains(text), got)
 		}
 	})
+}
+
+// BenchmarkSecretMatcher measures a large body: as plain text, with escapes
+// that spell no secret, and with escapes that almost do.
+func BenchmarkSecretMatcher(b *testing.B) {
+	m := newSecretMatcher([]string{"abc/def-0123456789", "another%secret", "bearer token value"})
+	for name, part := range map[string]string{
+		"plain": "a row of ordinary text, ", "escapes": "a%20row%20of+text%2C ", "near misses": "abc%2Fdef-012345678x%25%25",
+	} {
+		b.Run(name, func(b *testing.B) {
+			text := strings.Repeat(part, (1<<20)/len(part))
+			b.SetBytes(int64(len(text)))
+			for b.Loop() {
+				m.mask(text)
+			}
+		})
+	}
+}
+
+// An upstream, or a proxy in front of it, can echo a secret in an encoding the
+// plugin never wrote (AUTH-SEC-03).
+func TestEchoedSecretIsHiddenInEverySpelling(t *testing.T) {
+	const token = "abc/def&ghi"
+	for name, echoed := range map[string]string{
+		"lower case":       "abc%2fdef%26ghi",
+		"partly encoded":   "ab%63%2Fdef&ghi",
+		"URL inside a URL": "abc%252Fdef%2526ghi",
+	} {
+		t.Run(name, func(t *testing.T) {
+			status := http.StatusOK
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{"at": "/cb/" + echoed, "nested": map[string]any{"at": echoed}}})
+			}))
+			defer srv.Close()
+			ds := newDS(t, srv.URL, map[string]any{"authType": "bearer"}, map[string]string{"token": token})
+			ds.source = staticSource{mustManifest(t, echoManifest)}
+
+			res := run(t, ds, `{"queryId":"echo"}`)
+			if res.Error != nil || len(res.Frames) != 1 {
+				t.Fatalf("unexpected response: %+v", res)
+			}
+			if values := frameStrings(t, res.Frames[0]); strings.Contains(values, "ghi") || strings.Count(values, masked) != 2 {
+				t.Errorf("frame values = %s, want both echoes masked", values)
+			}
+
+			status = http.StatusUnauthorized
+			if detail := inspectedError(t, ds, `{"queryId":"echo"}`); strings.Contains(detail, "ghi") || !strings.Contains(detail, masked) {
+				t.Errorf("detail = %q, want the echo masked", detail)
+			}
+		})
+	}
+}
+
+// A 16 KiB secret with every byte percent-encoded that is cut where the
+// reading stops leaves nothing of itself in a quote (AUTH-SEC-03).
+func TestRedactPrefixHidesAnEncodedSecretCutAtTheEnd(t *testing.T) {
+	secret := strings.Repeat("Z", 16<<10)
+	encoded := strings.Repeat("%5a", len(secret))
+	const limit = 1 << 20
+	body := strings.Repeat("-", limit-len(encoded)+1) + encoded
+	got, more := redactPrefix([]byte(body), limit, newSecretMatcher([]string{secret}).mask)
+	if !more || strings.Contains(got, "%5") {
+		t.Fatalf("more = %v, text ends with %q; want no part of the secret", more, got[len(got)-20:])
+	}
 }
 
 // A saved secret stays a redaction target after the auth type changes, so two

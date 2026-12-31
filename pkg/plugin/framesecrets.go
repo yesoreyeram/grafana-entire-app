@@ -20,8 +20,8 @@ var maskedJSON = json.RawMessage(`"***"`)
 // withheld whole, since cutting a 1 or 2 byte secret out of it would garble
 // it without making it safe.
 type frameRedactor struct {
-	redactable []string // the forms of the secrets that are cut out
-	short      []string // the forms of the secrets that withhold a value
+	redactable secretMatcher // the secrets that are cut out
+	short      secretMatcher // the secrets that withhold a value
 	// numbers withholds numbers that contain a digit-only secret (AUTH-NFR-08).
 	numbers *numberGuard
 }
@@ -42,8 +42,8 @@ func newFrameRedactor(secrets []string) frameRedactor {
 		}
 	}
 	return frameRedactor{
-		redactable: secretForms(redactable),
-		short:      secretForms(short),
+		redactable: newSecretMatcher(redactable),
+		short:      newSecretMatcher(short),
 		numbers:    &numberGuard{secrets: newNumberSecrets(secrets)},
 	}
 }
@@ -140,10 +140,10 @@ func (r frameRedactor) value(f *data.Field, i int) bool {
 // text returns s with the redactable secrets replaced by ***, or *** alone
 // when s contains a short secret; the bool reports the latter.
 func (r frameRedactor) text(s string) (string, bool) {
-	if containsForm(s, r.short) {
+	if r.short.contains(s) {
 		return masked, true
 	}
-	return maskForms(s, r.redactable), false
+	return r.redactable.mask(s), false
 }
 
 // json is text for a raw JSON value; a withheld value becomes the JSON

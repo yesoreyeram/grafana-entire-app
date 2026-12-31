@@ -84,23 +84,22 @@ func (d *Datasource) redact(s string) string {
 	if d.hasShortSecret() {
 		return withheldMessage
 	}
-	return maskForms(s, secretForms(d.credentials()))
+	return newSecretMatcher(d.credentials()).mask(s)
 }
 
 // bulkRedactor returns redact for text that is redacted in many pieces, such
-// as every string of a body: it lists the secrets' forms once.
+// as every string of a body: it prepares the search for the secrets once.
 func (d *Datasource) bulkRedactor() redactFunc {
 	if d.hasShortSecret() {
 		return d.redact
 	}
-	forms := secretForms(d.credentials())
-	return func(s string) string { return maskForms(s, forms) }
+	return newSecretMatcher(d.credentials()).mask
 }
 
-// secretMarginBytes bounds the longest secret form redaction must find whole
-// when a body is redacted in a window rather than in full: room for any
-// credential up to a large PEM key.
-const secretMarginBytes = 16 << 10
+// secretMarginBytes bounds the longest spelling of a secret redaction must find
+// whole when a body is redacted in a window rather than in full: room for a
+// 16 KiB credential, such as a large PEM key, with every byte percent-encoded.
+const secretMarginBytes = 3 * 16 << 10
 
 // redactThenCut quotes the start of b in at most maxChars runes, redacting
 // before it cuts, so a secret that straddles the cut can't leave its first

@@ -25,6 +25,9 @@ Initial release.
   every number that equals or contains it is null, and the panel shows a warning (AUTH-NFR-08). **On a
   connection with a short numeric secret this can hide ordinary numbers too; use a longer secret or one
   with letters.**
+- Secrets are redacted however an upstream percent-encodes them. Before, only the encodings Entire itself
+  writes were found, so `abc/def` echoed as `abc%2fdef`, `ab%63%2Fdef` or, in a URL inside a URL,
+  `abc%252Fdef` was shown in panels and response details (RFC 0008, AUTH-SEC-03).
 - **Grafana Enterprise with query caching:** if caching was on for an Entire connection, clean the
   query cache once after upgrading. Answers cached by an earlier build can still hold response details
   until they expire.
