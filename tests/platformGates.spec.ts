@@ -128,12 +128,10 @@ test.describe('Platform gates of RFC 0008 and RFC 0009 (TST-FR-07)', () => {
     const created = await page.request.post('/api/admin/users', { data: { name: login, login, password, OrgId: 1 } });
     expect(created.status()).toBe(200);
     const { id } = await created.json();
-    const as = await playwright.request.newContext({
-      baseURL,
-      storageState: { cookies: [], origins: [] },
-      extraHTTPHeaders: { Authorization: `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}` },
-    });
+    const as = await playwright.request.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
     try {
+      // A session, because the development image of Grafana has basic auth switched off.
+      expect((await as.post('/login', { data: { user: login, password } })).status()).toBe(200);
       expect((await page.request.patch(`/api/org/users/${id}`, { data: { role: 'None' } })).status()).toBe(200);
       for (const refused of [
         await as.get(`${connection}/health`),
