@@ -38,7 +38,7 @@
 
 ### Revisit during implementation
 
-- [ ] Phase 0 gates a–e are open (§12): record the evidence in epic #109 before the code that relies on them. A failing gate returns the RFC for revision.
+- [x] Phase 0 gates a–e (§12): evidence in epic #109, kept true by tests (TST-FR-07, #120). Gate b failed with the SDK's own instance manager when two saves fell in the same second; the plugin now compares the settings too (AUTH-NFR-10), which leaves this design unchanged. A gate test that fails later returns the RFC for revision.
 - [ ] RFC 0008 amendments (§6.9) land with RFC 0008's phase 1 and 2 work, not after it.
 - [ ] SEC-FR-11 (#81) stays a hard prerequisite: §9 keeps two regressions that fail if it is reverted.
 - [ ] Remaining limits, not findings (§7): R1 (a secret replacer sends their own secret), R2 (the bound host learns the public client certificate), R3 (requests that use no credential stay the publisher's), R4 (shared renderer with RFC 0008), R5 (observed positions until RFC 0008's placements, phase 3), R6 (a rollback without the purge behaves as the previous build; the purge is a documented prerequisite), R7 (query users choose parameter values within the bound templates).

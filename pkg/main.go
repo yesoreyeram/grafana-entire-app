@@ -10,7 +10,6 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/app"
-	"github.com/grafana/grafana-plugin-sdk-go/backend/datasource"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/log"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/tracing"
 	entireapp "github.com/yesoreyeram/grafana-entire-app/pkg/app"
@@ -38,7 +37,7 @@ func run() int {
 	defer closeConnections()
 	h := router.New(
 		app.NewInstanceManager(entireapp.NewApp),
-		datasource.NewInstanceManager(plugin.NewDatasource),
+		plugin.NewInstanceManager(plugin.NewDatasource),
 	)
 	if err := backend.Manage(pluginID, backend.ServeOpts{
 		CheckHealthHandler:  h,

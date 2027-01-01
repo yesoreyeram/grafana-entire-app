@@ -6,6 +6,8 @@
 package mockapi
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -119,6 +121,7 @@ func NewData() Data {
 //	GET /users/{id}        one user, 404 if unknown
 //	GET /posts?userId=&_limit=
 //	GET /todos?userId=&completed=&_limit=
+//	GET /credential        digest of the bearer token the request carried
 //	GET /healthz           200 "ok"
 //
 // userId may repeat; an empty filter value means no filter, and an invalid
@@ -128,6 +131,9 @@ func NewHandler(d Data) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /credential", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, receivedCredential(r.Header.Get("Authorization")))
 	})
 	mux.HandleFunc("GET /users", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, d.Users)
@@ -161,6 +167,21 @@ func NewHandler(d Data) http.Handler {
 
 type apiError struct {
 	Error string `json:"error"`
+}
+
+// Credential tells which bearer token a request carried without repeating it:
+// SHA256 is the token's hex digest, empty when the request carried none.
+type Credential struct {
+	SHA256 string `json:"sha256"`
+}
+
+func receivedCredential(authorization string) Credential {
+	token, ok := strings.CutPrefix(authorization, "Bearer ")
+	if !ok {
+		return Credential{}
+	}
+	sum := sha256.Sum256([]byte(token))
+	return Credential{SHA256: hex.EncodeToString(sum[:])}
 }
 
 // filter is the query string of a list request.

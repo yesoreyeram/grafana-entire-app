@@ -66,8 +66,10 @@ The e2e data checks run against a local mock API (`pkg/mockapi`, command `tests/
 public one (TST-FR-05). It serves the JSONPlaceholder endpoints the jsonplaceholder sample calls
 (`/users`, `/users/{id}`, `/posts`, `/todos` with `userId`, `completed` and `_limit`) with fixed
 data, over https with a self-signed certificate made at start, so the default host policy (https
-only) applies. The provisioned `JSONPlaceholder` connection takes its URL from
-`$ENTIRE_MOCK_API_URL` and skips verifying that certificate (development only).
+only) applies. `/credential` answers with the SHA-256 digest of the bearer token a request carried, so
+a test can tell which secret a connection sends without the secret showing up anywhere. The provisioned
+`JSONPlaceholder` connection takes its URL from `$ENTIRE_MOCK_API_URL` and skips verifying that
+certificate (development only).
 
 - `mise run grafana` builds it and serves it on `127.0.0.2:8443` (`ENTIRE_MOCK_API_ADDR`); only that
   address is exempted from the loopback deny list, so `localhost` stays refused.
@@ -78,6 +80,10 @@ only) applies. The provisioned `JSONPlaceholder` connection takes its URL from
 `pkg/plugin` runs the jsonplaceholder sample against it, so a change to either that would break
 the e2e data fails the unit tests first. The httpbin Test tab check still names `httpbin.org`; it
 asserts only the redacted request, so it passes whether or not httpbin answers.
+
+`tests/platformGates.spec.ts` checks what RFC 0008 and RFC 0009 assume about Grafana: how it stores and
+replaces secrets and who may run a health check (TST-FR-07). If it fails on a new Grafana version, the
+designs need revising, not the test.
 
 `tests/layout.light.spec.ts` and `tests/layout.dark.spec.ts` open every page at 1280 px, the
 narrowest supported width, in each theme and fail on horizontal scroll (UI-NFR-02). Add new pages

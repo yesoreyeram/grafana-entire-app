@@ -39,7 +39,8 @@
 
 ### Revisit during implementation
 
-- [ ] Phase 0 gates **a–d** are open (§12): record the evidence in the epic before the code that relies on them. A failing gate returns the RFC for revision.
+- [x] Phase 0 gates **a–c** (§12): evidence in epic #103; a and b are kept true by tests (TST-FR-07, #120), b with the plugin's own comparison of the settings (AUTH-NFR-10). c was checked by hand on x/oauth2 v0.38.0 and gets its test with AUTH-SEC-06, which adds the dependency.
+- [ ] Phase 0 gate **d**: Grafana guards the health check, like queries, with `datasources:query` (tested with a user without a role). Open: that it checks the permission for the datasource itself, which needs per-datasource permissions (Grafana Enterprise). Settle it before AUTH-FR-15.
 - [ ] Remaining limits, not findings (§7): R1 (secrets of the other auth types still follow the base URL, unchanged from today) is being designed by RFC 0009 (#78), which also amends this RFC; R2 (the legitimate recipient sees the secret), R3 (declared `query` placements put secrets in URLs, flagged in the publish review) and R4 (a secret typed into a non-secret field) are documented, not fixed.
 - [ ] `golang.org/x/oauth2` and `@noble/hashes` are new dependencies: they pass `govulncheck`, `pnpm audit` and the dependency review before phase 2 merges.
 - [ ] Phase 1 lands before any later composite-manifest work relies on declared positions (RFC 0001 was dismissed; the cross-reference in phase 3 is now to its backlog item).

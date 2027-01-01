@@ -1,12 +1,11 @@
 import { test, expect } from '@grafana/plugin-e2e';
-import type { Page } from '@playwright/test';
 import { replaceDefinition } from './editor';
+import { deleteManifest, removeIfLeft, writesFor } from './registry';
 
 // Create and publish flows of the manifest editor (TST-FR-04). Each test owns a uniquely named
 // manifest and deletes it through the registry write API, so tests stay independent.
 
 const APP = '/a/yesoreyeram-entire-app';
-const writesFor = (name: string) => `/api/plugins/yesoreyeram-entire-app/resources/manifests/${name}`;
 const manifest = (queryId: string) => ({
   schemaVersion: 1,
   kind: 'http',
@@ -15,20 +14,6 @@ const manifest = (queryId: string) => ({
 
 const isPublish = (name: string) => (r: { url(): string; request(): { method(): string } }) =>
   r.url().endsWith(`${writesFor(name)}/publish`) && r.request().method() === 'POST';
-
-async function deleteManifest(page: Page, name: string, etag: string) {
-  const deleted = await page.request.post(`${writesFor(name)}/delete`, { data: { etag } });
-  expect(deleted.status()).toBe(200);
-}
-
-/** Deletes the manifest if a failed test left it behind; the registry lives in the app's settings. */
-async function removeIfLeft(page: Page, name: string) {
-  const settings = await page.request.get('/api/plugins/yesoreyeram-entire-app/settings');
-  const etag = (await settings.json()).jsonData?.registry?.manifests?.[name]?.etag;
-  if (etag) {
-    await deleteManifest(page, name, etag);
-  }
-}
 
 test.describe('Creating a manifest (TST-FR-04)', () => {
   const name = `e2e-create-${Date.now()}`;

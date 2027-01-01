@@ -198,3 +198,27 @@ func TestProbeFailsWhenNothingListens(t *testing.T) {
 		t.Fatal("Probe() succeeded with nothing listening")
 	}
 }
+
+func TestHandlerReportsTheDigestOfTheCredential(t *testing.T) {
+	h := NewHandler(NewData())
+	tests := map[string]struct{ authorization, want string }{
+		"bearer token":   {"Bearer abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+		"no credential":  {"", ""},
+		"another scheme": {"Basic YWJj", ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/credential", nil)
+			req.Header.Set("Authorization", tt.authorization)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			var got Credential
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusOK || got.SHA256 != tt.want {
+				t.Errorf("status %d, sha256 %q; want 200, %q", rec.Code, got.SHA256, tt.want)
+			}
+		})
+	}
+}

@@ -1,4 +1,5 @@
 import { test, expect } from '@grafana/plugin-e2e';
+import { pickQuery } from './pickers';
 
 test.setTimeout(60_000);
 
@@ -16,8 +17,7 @@ test('query builder is generated from the manifest and returns data', async ({
 
   // Choosing a query runs it, so wait for that query request.
   const queryResponse = page.waitForResponse(isQueryRequest);
-  await row.getByRole('combobox', { name: 'Query' }).click();
-  await page.getByRole('option', { name: 'Users' }).click();
+  await pickQuery(page, row, 'Users');
 
   const response = await queryResponse;
   expect(response.ok()).toBeTruthy();
@@ -34,8 +34,7 @@ test('select params offer only the declared options and send the chosen value', 
   await panelEditPage.datasource.set(ds.name);
   const row = panelEditPage.getQueryEditorRow('A');
 
-  await row.getByRole('combobox', { name: 'Query' }).click();
-  await page.getByRole('option', { name: 'Todos' }).click();
+  await pickQuery(page, row, 'Todos');
 
   const completed = row.getByRole('combobox', { name: /^Completed/ });
   await completed.click();

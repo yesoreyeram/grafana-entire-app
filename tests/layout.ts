@@ -1,6 +1,6 @@
 import { test, expect } from '@grafana/plugin-e2e';
 import type { Page } from '@playwright/test';
-import { pick } from './pickers';
+import { pick, pickQuery } from './pickers';
 
 // Shared checks for UI-NFR-02: every page works in light and dark themes at 1280 px without
 // horizontal scroll. layout.light.spec.ts and layout.dark.spec.ts run them once per theme,
@@ -154,8 +154,7 @@ export function describeLayout(theme: Theme) {
       const ds = await readProvisionedDataSource({ fileName: 'datasources.yml', name: 'JSONPlaceholder' });
       await panelEditPage.datasource.set(ds.name);
       const row = panelEditPage.getQueryEditorRow('A');
-      await row.getByRole('combobox', { name: 'Query' }).click();
-      await page.getByRole('option', { name: 'Todos' }).click();
+      await pickQuery(page, row, 'Todos');
       await expect(row.getByRole('combobox', { name: /^Completed/ })).toBeVisible();
       await expectFits(page, theme, 'query editor');
     });
