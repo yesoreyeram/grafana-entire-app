@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
 // sqlSamples are the sample manifests of each driver (SQL-FR-09), with the
@@ -64,7 +65,7 @@ func TestSQLSamplesCompile(t *testing.T) {
 			for i := range m.Queries {
 				qt := &m.Queries[i]
 				v := vars{params: defaultParams(qt), settings: newDS(t, "", map[string]any{}, nil).settings,
-					manifest: m, from: to.Add(-6 * time.Hour), to: to}
+					manifest: m, used: &models.UsedSet{}, from: to.Add(-6 * time.Hour), to: to}
 				stmt, err := compileSQL(m.Driver, qt, v, time.Minute)
 				if err != nil {
 					t.Fatalf("query %s: %v", qt.ID, err)

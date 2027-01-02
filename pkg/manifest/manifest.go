@@ -165,13 +165,13 @@ type Field struct {
 //  3. the rules, which name problems in manifest terms;
 //  4. every other schema violation (MAN-FR-10).
 func Parse(raw string) (*Manifest, error) {
-	return parse(raw, (*Manifest).validatePlacements, (*Manifest).validateSecretPositions)
+	return parse(raw, (*Manifest).validatePlacements, (*Manifest).validateSecretPositions, (*Manifest).validateAuthorizationHeader)
 }
 
 // ParseStored reads a published revision like Parse, without the rules about
-// where secrets go (AUTH-FR-11). A revision published before those rules
-// keeps loading: the runtime refuses only its queries that put a secret in a
-// position the manifest doesn't declare.
+// where secrets go (AUTH-FR-11) and who sets the Authorization header
+// (AUTH-BIND-12). A revision published before those rules keeps loading: the
+// runtime refuses only the requests that break them.
 func ParseStored(raw string) (*Manifest, error) {
 	return parse(raw)
 }

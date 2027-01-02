@@ -26,8 +26,9 @@ type vars struct {
 	// query declares the params' types; nil for the health request.
 	query    *manifest.QueryType
 	from, to time.Time
-	// used records that the request carries a credential; nil for SQL.
-	used *credentialUse
+	// used notes the credentials the request or statement reads. Without one,
+	// reading a secret fails.
+	used *models.UsedSet
 }
 
 // lookup returns a reference's value as text, for the given position of the
@@ -170,8 +171,9 @@ func stringify(v any) string {
 // buildRequest renders a request template against the connection's base URL and auth.
 func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request, v vars) (*http.Request, error) {
 	v.manifest = m
-	v.used = &credentialUse{}
-	ctx = withCredentialUse(ctx, v.used)
+	creds := &requestCredentials{}
+	v.used = &creds.used
+	ctx = withRequestCredentials(ctx, creds)
 	if err := checkAuthType(m, v.settings.AuthType); err != nil {
 		return nil, err
 	}
@@ -209,9 +211,13 @@ func buildRequest(ctx context.Context, m *manifest.Manifest, r *manifest.Request
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set(k, value)
+		if err := creds.setHeader(req, authorizationFromTemplate, k, value); err != nil {
+			return nil, err
+		}
 	}
-	setAuth(req, m, v)
+	if err := setAuth(req, m, v, creds); err != nil {
+		return nil, err
+	}
 	return req, nil
 }
 
@@ -236,7 +242,11 @@ func requestURL(m *manifest.Manifest, r *manifest.Request, v vars) (*url.URL, er
 		}
 	}
 	if v.settings.AuthType == manifest.AuthAPIKey && m.Auth.APIKeyInQuery() {
-		q.Set(m.Auth.APIKeyName(), v.settings.APIKey)
+		key, err := v.settings.APIKey.Use(v.used, models.QueryPosition(m.Auth.APIKeyName()))
+		if err != nil {
+			return nil, err
+		}
+		q.Set(m.Auth.APIKeyName(), key)
 	}
 	u.RawQuery = q.Encode()
 	return u, nil
@@ -274,23 +284,36 @@ func checkAuthType(m *manifest.Manifest, authType string) error {
 		authType, m.Name, strings.Join(m.AllowedAuthTypes(), ", "))
 }
 
-// setAuth adds the connection's credentials and records that the request
-// carries them. API keys in the query string are added by requestURL.
-func setAuth(req *http.Request, m *manifest.Manifest, v vars) {
+// setAuth adds the connection's credentials. API keys in the query string are
+// added by requestURL.
+func setAuth(req *http.Request, m *manifest.Manifest, v vars, creds *requestCredentials) error {
 	s := v.settings
 	switch s.AuthType {
 	case manifest.AuthBasic:
-		req.SetBasicAuth(s.Username, s.Password)
-	case manifest.AuthBearer:
-		req.Header.Set("Authorization", "Bearer "+s.Token)
-	case manifest.AuthAPIKey:
-		if !m.Auth.APIKeyInQuery() {
-			req.Header.Set(m.Auth.APIKeyName(), s.APIKey)
+		password, err := s.Password.Use(v.used, models.PositionAuthorization)
+		if err != nil {
+			return err
 		}
+		return creds.setHeader(req, authorizationFromAuth, "Authorization", "Basic "+models.BasicCredential(s.Username, password))
+	case manifest.AuthBearer:
+		token, err := s.Token.Use(v.used, models.PositionAuthorization)
+		if err != nil {
+			return err
+		}
+		return creds.setHeader(req, authorizationFromAuth, "Authorization", "Bearer "+token)
+	case manifest.AuthAPIKey:
+		if m.Auth.APIKeyInQuery() {
+			return nil
+		}
+		name := m.Auth.APIKeyName()
+		key, err := s.APIKey.Use(v.used, models.HeaderPosition(name))
+		if err != nil {
+			return err
+		}
+		return creds.setHeader(req, authorizationFromAPIKey, name, key)
 	default:
-		return
+		return nil
 	}
-	v.used.record()
 }
 
 // toFrame maps a JSON response to a frame using the query type's frame mapping.

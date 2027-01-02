@@ -38,18 +38,30 @@ func (v vars) configValue(key string, pos manifest.Position) (any, error) {
 }
 
 // secret returns a secret connection field's value for one position, or an
-// error when the manifest doesn't place it there (AUTH-FR-11). It is the only
-// code that reads a secret field's value to send it; a lint test checks that.
-// It records the use, so the request follows no redirect (AUTH-SEC-08).
+// error when the manifest doesn't place it there (AUTH-FR-11). Reading it is
+// noted, so the request follows no redirect (AUTH-SEC-08).
 func (v vars) secret(key string, pos manifest.Position) (string, error) {
 	if err := v.manifest.CheckSecretPosition(key, pos); err != nil {
 		return "", fmt.Errorf("%w: %w", errSecretPosition, err)
 	}
-	value := v.settings.SecretConfig[key]
-	if value != "" {
-		v.used.record()
+	return v.settings.SecretField(key).Use(v.used, credentialPosition(pos))
+}
+
+// credentialPosition names a request position the way credentials know it. The
+// base URL and the path have no name there, so Use refuses them.
+func credentialPosition(pos manifest.Position) models.CredentialPosition {
+	switch pos.Kind {
+	case manifest.PositionHeader:
+		return models.HeaderPosition(pos.Name)
+	case manifest.PositionQuery:
+		return models.QueryPosition(pos.Name)
+	case manifest.PositionBody:
+		return models.PositionBody
+	case manifest.PositionSQL:
+		return models.PositionSQL
+	default:
+		return models.CredentialPosition(pos.String())
 	}
-	return value, nil
 }
 
 // plainValue is the value of a field that isn't secret: the one in readable
@@ -69,7 +81,7 @@ func (v vars) plainValue(key string) any {
 // hasField reports whether a connection field has a value, without reading a
 // secret's.
 func (v vars) hasField(f *manifest.Input) bool {
-	return v.settings.HasSecret(f.Key) || (f.Type != manifest.InputSecret && v.plainValue(f.Key) != nil)
+	return v.settings.SecretField(f.Key).Present() || (f.Type != manifest.InputSecret && v.plainValue(f.Key) != nil)
 }
 
 // secretField reports whether the manifest declares the connection field
@@ -88,7 +100,7 @@ func ignoredSecretFields(m *manifest.Manifest, s *models.PluginSettings) []strin
 	}
 	var keys []string
 	for _, f := range m.Connection.Fields {
-		if f.Type != manifest.InputSecret || s.HasSecret(f.Key) {
+		if f.Type != manifest.InputSecret || s.SecretField(f.Key).Present() {
 			continue
 		}
 		if stringify(s.Config[f.Key]) != "" {

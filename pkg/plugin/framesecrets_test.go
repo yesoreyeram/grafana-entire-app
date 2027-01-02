@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
 // echoManifest calls an upstream that echoes the request back, like
@@ -45,7 +46,7 @@ func TestQueryFramesHideEchoedSecrets(t *testing.T) {
 		leaked   []string
 	}{
 		{"basic", map[string]any{"authType": "basic", "username": "reader"}, map[string]string{"password": password},
-			[]string{password, basicCredential("reader", password)}},
+			[]string{password, models.BasicCredential("reader", password)}},
 		{"bearer token", map[string]any{"authType": "bearer"}, map[string]string{"token": token}, []string{token}},
 		{"api key", map[string]any{"authType": "apiKey"}, map[string]string{"apiKey": apiKey},
 			[]string{apiKey, manifest.EscapeJSONString(apiKey)}},

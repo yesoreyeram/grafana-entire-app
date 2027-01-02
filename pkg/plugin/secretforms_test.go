@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/data"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
 func TestSecretMatcherMask(t *testing.T) {
@@ -287,7 +288,7 @@ func TestFrameRedactorNoticeWithAShortSecret(t *testing.T) {
 // redirected request didn't carry it (AUTH-NFR-09).
 func TestRedirectCarryingBasicCredentialIsRefused(t *testing.T) {
 	const user, password = "bob", "pw-secret1"
-	basic := basicCredential(user, password)
+	basic := models.BasicCredential(user, password)
 	if !strings.HasSuffix(basic, "=") {
 		t.Fatalf("credential %q has no padding: the unpadded case tests nothing", basic)
 	}

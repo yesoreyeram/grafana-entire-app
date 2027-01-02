@@ -47,10 +47,7 @@ func TestConfigValueReadsSecretFieldsOnlyFromSecureSettings(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if c.secrets == nil {
-				c.secrets = map[string]string{}
-			}
-			v := vars{settings: &models.PluginSettings{Config: c.config, SecretConfig: c.secrets}, manifest: c.manifest}
+			v := vars{settings: settingsWith(c.config, c.secrets), manifest: c.manifest, used: &models.UsedSet{}}
 			pos := manifest.Position{Kind: manifest.PositionHeader, Name: "X-Tenant"}
 			if got, err := v.configValue(c.key, pos); err != nil || got != c.want {
 				t.Errorf("configValue(%q) = %v, %v; want %v", c.key, got, err, c.want)
@@ -65,7 +62,7 @@ func TestConfigValueReadsSecretFieldsOnlyFromSecureSettings(t *testing.T) {
 func TestSQLValueIgnoresReadableSecretField(t *testing.T) {
 	m := mustManifest(t, sqlTestManifest)
 	qt, _ := m.Query("q")
-	v := vars{settings: &models.PluginSettings{Config: map[string]any{"tenant": readableSecret}, SecretConfig: map[string]string{}}, manifest: m}
+	v := vars{settings: settingsWith(map[string]any{"tenant": readableSecret}, nil), manifest: m, used: &models.UsedSet{}}
 	if got, ok, err := v.sqlValue(qt)("config.tenant"); err != nil || !ok || got != nil {
 		t.Fatalf("config.tenant = %v, %v, %v; want a NULL bind, not the readable value", got, ok, err)
 	}
@@ -112,7 +109,7 @@ func TestRequiredSecretFieldNamesTheIgnoredValue(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkRequiredFields(m, vars{settings: &models.PluginSettings{Config: c.config, SecretConfig: map[string]string{}}, manifest: m})
+			err := checkRequiredFields(m, vars{settings: settingsWith(c.config, nil), manifest: m})
 			if err == nil || !strings.HasPrefix(err.Error(), c.want) {
 				t.Fatalf("err = %v, want prefix %q", err, c.want)
 			}
@@ -127,10 +124,7 @@ func TestIgnoredSecretFields(t *testing.T) {
 	m := mustManifest(t, `{"schemaVersion":1,"kind":"http","name":"s",
 		"connection":{"fields":[{"key":"b","type":"secret"},{"key":"a","type":"secret"},{"key":"c","type":"secret"},{"key":"plain"}]},
 		"queries":[{"id":"q","request":{"path":"/"}}]}`)
-	settings := &models.PluginSettings{
-		Config:       map[string]any{"a": "x", "b": "y", "c": "z", "plain": "p"},
-		SecretConfig: map[string]string{"c": "entered"},
-	}
+	settings := settingsWith(map[string]any{"a": "x", "b": "y", "c": "z", "plain": "p"}, map[string]string{"c": "entered"})
 	if got := strings.Join(ignoredSecretFields(m, settings), ","); got != "a,b" {
 		t.Fatalf("ignored = %q, want a,b (c has a secure value, plain isn't secret)", got)
 	}
@@ -142,9 +136,7 @@ func TestIgnoredSecretFields(t *testing.T) {
 func TestIgnoredSecretIsLoggedOncePerConnectionByKeyOnly(t *testing.T) {
 	logger := &levelLogger{}
 	m := mustManifest(t, secretFieldsManifest)
-	ds := &Datasource{uid: "ds1", logger: logger, settings: &models.PluginSettings{
-		Config: map[string]any{"tenant": readableSecret}, SecretConfig: map[string]string{},
-	}}
+	ds := &Datasource{uid: "ds1", logger: logger, settings: settingsWith(map[string]any{"tenant": readableSecret}, nil)}
 
 	var wg sync.WaitGroup
 	for range 4 {

@@ -3950,6 +3950,178 @@
         ]
       },
       "error": "manifest does not match the schema: /connection/fields/0/placement: unknown property \"path\""
+    },
+    {
+      "name": "Authorization header without authentication",
+      "manifest": {
+        "name": "m",
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Authorization": "Token ${__from:ms}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Authorization header with an API key in another header",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["none", "apiKey"]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Authorization": "Token ${__from:ms}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Authorization header with basic auth",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["none", "basic"]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Authorization": "Token ${__from:ms}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.headers.Authorization: auth type \"basic\" sets this header too: remove the header from the request, or the type from auth.types"
+    },
+    {
+      "name": "Authorization header with bearer auth, whatever its case",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["bearer", "basic"]
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "authorization": "x"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.headers.authorization: auth type \"bearer\" sets this header too: remove the header from the request, or the type from auth.types"
+    },
+    {
+      "name": "Authorization header with an API key named like it",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "name": "authorization"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Authorization": "Token ${__from:ms}"
+              }
+            }
+          }
+        ]
+      },
+      "error": "query \"a\": request.headers.Authorization: auth type \"apiKey\" sets this header too: remove the header from the request, or the type from auth.types"
+    },
+    {
+      "name": "Authorization header with an API key of that name in the query",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "query",
+            "name": "Authorization"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a",
+              "headers": {
+                "Authorization": "Token ${__from:ms}"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Authorization header in the health request",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["bearer"]
+        },
+        "health": {
+          "path": "/h",
+          "headers": {
+            "Authorization": "Token ${__from:ms}"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      },
+      "error": "health.headers.Authorization: auth type \"bearer\" sets this header too: remove the header from the request, or the type from auth.types"
+    },
+    {
+      "name": "an API key named Authorization",
+      "manifest": {
+        "name": "m",
+        "auth": {
+          "types": ["apiKey"],
+          "apiKey": {
+            "in": "header",
+            "name": "Authorization"
+          }
+        },
+        "queries": [
+          {
+            "id": "a",
+            "request": {
+              "path": "/a"
+            }
+          }
+        ]
+      }
     }
   ]
 }

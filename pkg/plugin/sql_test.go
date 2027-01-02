@@ -28,7 +28,8 @@ func TestSQLValueResolvesParamsAndConnectionFields(t *testing.T) {
 	qt, _ := m.Query("q")
 	v := vars{
 		params:   map[string]any{"id": "7", "undeclared": "x"},
-		settings: &models.PluginSettings{Config: map[string]any{"region": "eu", "tenant": "plain"}, SecretConfig: map[string]string{"tenant": "t-secret"}},
+		settings: settingsWith(map[string]any{"region": "eu", "tenant": "plain"}, map[string]string{"tenant": "t-secret"}),
+		used:     &models.UsedSet{},
 		manifest: m,
 	}
 	lookup := v.sqlValue(qt)
@@ -64,7 +65,9 @@ func TestCompileSQLNamesTheQuery(t *testing.T) {
 }
 
 func TestDatabaseFailureStatus(t *testing.T) {
-	ds := &Datasource{settings: &models.PluginSettings{Password: "pw-secret"}}
+	settings := &models.PluginSettings{}
+	settings.SetSecrets(map[string]string{"password": "pw-secret"})
+	ds := &Datasource{settings: settings}
 	cases := []struct {
 		name   string
 		err    error
@@ -438,7 +441,7 @@ const postgresEchoManifest = `{"schemaVersion":1,"kind":"sql","driver":"postgres
 func TestPostgresFramesHideSecrets(t *testing.T) {
 	const tenant = "tenant-secret-42"
 	ds := databaseDS(t, "ENTIRE_TEST_POSTGRES_", 5432, postgresEchoManifest, nil)
-	ds.settings.SecretConfig["tenant"] = tenant
+	ds.settings.SetSecrets(map[string]string{"password": os.Getenv("ENTIRE_TEST_POSTGRES_PASSWORD"), "config.tenant": tenant})
 
 	table := run(t, ds, `{"queryId":"table"}`)
 	if table.Error != nil {
@@ -476,7 +479,7 @@ const postgresNumberManifest = `{"schemaVersion":1,"kind":"sql","driver":"postgr
 func TestPostgresFramesHideNumericSecrets(t *testing.T) {
 	const pin = "9007199254740993"
 	ds := databaseDS(t, "ENTIRE_TEST_POSTGRES_", 5432, postgresNumberManifest, nil)
-	ds.settings.SecretConfig["pin"] = pin
+	ds.settings.SetSecrets(map[string]string{"password": os.Getenv("ENTIRE_TEST_POSTGRES_PASSWORD"), "config.pin": pin})
 
 	res := run(t, ds, `{"queryId":"numbers"}`)
 	if res.Error != nil {

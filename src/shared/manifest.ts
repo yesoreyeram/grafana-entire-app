@@ -734,6 +734,29 @@ export function validateSecretPositions(manifest: Manifest): string | undefined 
   return undefined;
 }
 
+/** The first auth type that sets the Authorization header, as authorizationAuthType in pkg/manifest/auth_rules.go. */
+function authorizationAuthType(auth: Manifest['auth']): string | undefined {
+  const key = apiKeyPosition(auth);
+  const keySetsIt = key.kind === 'header' && sameHeader(key.name, 'authorization');
+  return auth?.types?.find((t) => t === 'basic' || t === 'bearer' || (t === 'apiKey' && keySetsIt));
+}
+
+/**
+ * Refuses a request that sets the Authorization header in a manifest whose authentication can set it too, as
+ * validateAuthorizationHeader in pkg/manifest/auth_rules.go (AUTH-BIND-12).
+ */
+export function validateAuthorizationHeader(manifest: Manifest): string | undefined {
+  const authType = authorizationAuthType(manifest.auth);
+  const header =
+    authType &&
+    manifestTemplates(manifest).find(
+      ({ position }) => position.kind === 'header' && sameHeader(position.name, 'authorization')
+    );
+  return header
+    ? `${header.where}: auth type ${quote(authType)} sets this header too: remove the header from the request, or the type from auth.types`
+    : undefined;
+}
+
 const trimPathSpace = (s: string) => s.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
 const trimQuotes = (s: string) => s.replace(/^['"]+|['"]+$/g, '');
 
@@ -1015,7 +1038,8 @@ function validateRules(manifest: Manifest): string | undefined {
     validateReferences(manifest) ??
     validateFrames(manifest) ??
     validatePlacements(manifest) ??
-    validateSecretPositions(manifest)
+    validateSecretPositions(manifest) ??
+    validateAuthorizationHeader(manifest)
   );
 }
 

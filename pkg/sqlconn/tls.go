@@ -20,7 +20,7 @@ func tlsConfigFor(s *models.PluginSettings) (*tls.Config, error) {
 	case "", TLSVerifyFull:
 		return verifyFullConfig(s)
 	case TLSDisable:
-		if s.TLSCACert != "" || s.TLSClientCert != "" || s.TLSClientKey != "" {
+		if s.TLSCACert != "" || s.TLSClientCert != "" || s.TLSClientKey.Present() {
 			return nil, errors.New("TLS is disabled but a CA or client certificate is set: choose verify-full or remove the certificates")
 		}
 		return nil, nil
@@ -38,7 +38,11 @@ func verifyFullConfig(s *models.PluginSettings) (*tls.Config, error) {
 		}
 		cfg.RootCAs = pool
 	}
-	cert, err := clientCertificate(s.TLSClientCert, s.TLSClientKey)
+	clientKey, err := s.TLSClientKey.Use(&models.UsedSet{}, models.PositionTLSClientAuth)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := clientCertificate(s.TLSClientCert, clientKey)
 	if err != nil {
 		return nil, err
 	}

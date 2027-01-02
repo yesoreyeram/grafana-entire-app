@@ -20,16 +20,28 @@ func mustManifest(t testing.TB, raw string) *manifest.Manifest {
 }
 
 func testVars(m *manifest.Manifest, instanceURL string, params map[string]any, config map[string]any, secrets map[string]string) vars {
-	if secrets == nil {
-		secrets = map[string]string{}
-	}
+	settings := settingsWith(config, secrets)
+	settings.URL, settings.AuthType = instanceURL, "none"
 	return vars{
 		params:   params,
-		settings: &models.PluginSettings{URL: instanceURL, AuthType: "none", Config: config, SecretConfig: secrets},
+		settings: settings,
+		used:     &models.UsedSet{},
 		manifest: m,
 		from:     time.Unix(0, 0),
 		to:       time.Unix(60, 0),
 	}
+}
+
+// settingsWith returns connection settings with values for connection fields:
+// config holds the readable ones, secrets the secret ones.
+func settingsWith(config map[string]any, secrets map[string]string) *models.PluginSettings {
+	stored := make(map[string]string, len(secrets))
+	for key, value := range secrets {
+		stored["config."+key] = value
+	}
+	s := &models.PluginSettings{Config: config}
+	s.SetSecrets(stored)
+	return s
 }
 
 func TestRequestURL(t *testing.T) {

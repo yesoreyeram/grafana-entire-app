@@ -36,12 +36,16 @@ type upstreamResponse struct {
 	raw    []byte
 }
 
-// doJSON sends the request and decodes a JSON response of at most limit bytes.
+// doJSON sends the request, unless its Authorization header has no recorded
+// source (AUTH-BIND-12), and decodes a JSON response of at most limit bytes.
 // An empty body decodes to nil. The status and size are set whenever a
 // response arrived, also when it is an error. Errors are upstreamErrors: their
 // message quotes no upstream text (SEC-INSP-10), and their detail quotes the
 // body as quote allows.
 func doJSON(client *http.Client, req *http.Request, limit int64, quote bodyQuoter) (upstreamResponse, error) {
+	if err := checkAuthorization(req); err != nil {
+		return upstreamResponse{}, err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return upstreamResponse{}, transportFailure(withoutRedirectURL(err), limit)

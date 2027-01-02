@@ -29,11 +29,21 @@ func TestLoadPluginSettings(t *testing.T) {
 	if s.AuthType != "none" {
 		t.Errorf("AuthType = %q, want default none", s.AuthType)
 	}
-	if s.Password != "p" || s.Token != "t" || s.APIKey != "k" {
-		t.Error("secrets not read from secure JSON data")
+	for want, c := range map[string]struct {
+		credential Credential
+		position   CredentialPosition
+	}{
+		"p":      {s.Password, PositionAuthorization},
+		"t":      {s.Token, PositionAuthorization},
+		"k":      {s.APIKey, HeaderPosition("X-Key")},
+		"secret": {s.SecretField("extra"), PositionBody},
+	} {
+		if got, err := c.credential.Use(&UsedSet{}, c.position); err != nil || got != want {
+			t.Errorf("Use() = %q, %v; want %q", got, err, want)
+		}
 	}
-	if s.SecretConfig["extra"] != "secret" {
-		t.Errorf("SecretConfig = %v", s.SecretConfig)
+	if s.SecretField("missing").Present() {
+		t.Error("a field without a secret is Present")
 	}
 }
 
@@ -59,7 +69,10 @@ func TestLoadPluginSettingsSQLFields(t *testing.T) {
 	if s.Host != "db.internal" || s.Port != 5433 || s.Database != "shop" || s.TLSMode != "disable" {
 		t.Errorf("unexpected sql fields: %+v", s)
 	}
-	if s.TLSCACert != "ca" || s.TLSClientCert != "cert" || s.TLSClientKey != "key" {
-		t.Error("TLS PEM blocks not read from secure JSON data")
+	if s.TLSCACert != "ca" || s.TLSClientCert != "cert" {
+		t.Error("TLS certificates not read from secure JSON data")
+	}
+	if key, err := s.TLSClientKey.Use(&UsedSet{}, PositionTLSClientAuth); err != nil || key != "key" {
+		t.Errorf("TLSClientKey.Use() = %q, %v", key, err)
 	}
 }

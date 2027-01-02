@@ -11,7 +11,6 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
-	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
 const typedManifest = `{
@@ -76,11 +75,7 @@ func TestCheckConnectionFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			settings := &models.PluginSettings{Config: tt.config, SecretConfig: tt.secrets}
-			if settings.SecretConfig == nil {
-				settings.SecretConfig = map[string]string{}
-			}
-			err := checkConnectionFields(m, vars{settings: settings, manifest: m})
+			err := checkConnectionFields(m, vars{settings: settingsWith(tt.config, tt.secrets), manifest: m})
 			assertErr(t, err, tt.wantErr)
 		})
 	}

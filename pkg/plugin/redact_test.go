@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
 // The short secrets below are chosen so withheldMessage and
@@ -75,7 +76,7 @@ func TestRedactHidesTheCredentialFormsThePluginSends(t *testing.T) {
 		token    = "tok-123456"
 		apiKey   = "k&y=1 2"
 	)
-	basic := basicCredential(user, password)
+	basic := models.BasicCredential(user, password)
 	tests := []struct {
 		name     string
 		jsonData map[string]any
@@ -128,7 +129,7 @@ func TestQueryErrorsHideEchoedCredentials(t *testing.T) {
 	if res.Error == nil {
 		t.Fatal("want an upstream error")
 	}
-	basic := basicCredential("reader", "long-password")
+	basic := models.BasicCredential("reader", "long-password")
 	if msg := res.Error.Error(); strings.Contains(msg, basic) {
 		t.Fatalf("error = %q, leaks the Basic credential", msg)
 	}
@@ -208,7 +209,7 @@ func TestHealthWithShortSecrets(t *testing.T) {
 
 func TestShortSecretIsLoggedOnConfigure(t *testing.T) {
 	ds, logger := loggedDS(t, "http://127.0.0.1")
-	ds.settings.SecretConfig["tenant"] = twoByteSecret
+	ds.settings.SetSecrets(map[string]string{"config.tenant": twoByteSecret})
 	ds.logConfigured(context.Background())
 	e := logger.only(t, "Connection has a secret shorter than 3 characters; error details are withheld")
 	if e.level != "warn" || e.fields["datasourceUid"] != "conn-uid" {
@@ -305,7 +306,7 @@ func TestErrorsHideASecretThatCrossesTheSnippetCut(t *testing.T) {
 		user     = "reader"
 		password = "PWDZ-long-password"
 	)
-	basic := basicCredential(user, password)
+	basic := models.BasicCredential(user, password)
 	tests := []struct {
 		name     string
 		jsonData map[string]any

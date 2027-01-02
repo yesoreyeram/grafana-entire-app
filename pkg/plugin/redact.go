@@ -1,7 +1,7 @@
 package plugin
 
 import (
-	"encoding/base64"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -23,53 +23,19 @@ const withheldMessage = "details withheld: this connection has a secret shorter 
 const shortSecretWarning = "Warning: a secret of this connection is shorter than 3 characters, so error " +
 	"details and request summaries are withheld; use a longer secret."
 
-// secrets lists this connection's credential values: API key, token, password,
-// TLS client key and secret connection fields.
-func (d *Datasource) secrets() []string {
-	if d.settings == nil {
-		return nil
-	}
-	out := []string{d.settings.APIKey, d.settings.Token, d.settings.Password, d.settings.TLSClientKey}
-	for _, v := range d.settings.SecretConfig {
-		out = append(out, v)
-	}
-	return out
-}
-
-// sentCredentials lists the forms in which the plugin sends a secret that
-// don't contain the secret verbatim. Basic auth sends
-// base64(username:password); the Bearer token and the API key (header or
-// query) are sent as they are, so the secrets themselves match them. The
-// Basic credential is also listed without its padding, which decodes to the
-// same username and password.
-func (d *Datasource) sentCredentials() []string {
-	if d.settings == nil || d.settings.Password == "" {
-		return nil
-	}
-	basic := basicCredential(d.settings.Username, d.settings.Password)
-	return []string{basic, strings.TrimRight(basic, "=")}
-}
-
 // credentials lists everything that must not leave the connection: its
 // secrets and the forms the plugin sends them in.
 func (d *Datasource) credentials() []string {
-	return append(d.secrets(), d.sentCredentials()...)
-}
-
-// basicCredential is the value of a Basic Authorization header after "Basic ".
-func basicCredential(username, password string) string {
-	return base64.StdEncoding.EncodeToString([]byte(username + ":" + password))
+	if d.settings == nil {
+		return nil
+	}
+	return d.settings.RedactionValues()
 }
 
 // hasShortSecret reports whether the connection holds a non-empty secret that
 // is too short to redact by value.
 func (d *Datasource) hasShortSecret() bool {
-	for _, v := range d.secrets() {
-		if v != "" && len(v) < minRedactableLen {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(d.credentials(), func(v string) bool { return len(v) < minRedactableLen })
 }
 
 // redact hides secrets from the query inspector, logs, spans and error

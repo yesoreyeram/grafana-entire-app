@@ -32,7 +32,7 @@ func checkFieldValues(m *manifest.Manifest, v vars) error {
 		if f.Type == manifest.InputSecret {
 			continue
 		}
-		if v.settings.HasSecret(f.Key) && stringify(v.settings.Config[f.Key]) == "" {
+		if v.settings.SecretField(f.Key).Present() && stringify(v.settings.Config[f.Key]) == "" {
 			return savedSecretError(f)
 		}
 		if err := f.CheckValue(v.plainValue(f.Key), true); err != nil {

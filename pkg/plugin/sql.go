@@ -82,6 +82,7 @@ func (d *Datasource) closeSQL() {
 func (d *Datasource) sqlQuery(ctx context.Context, q backend.DataQuery, r Resolved, qt *manifest.QueryType, v vars, draft bool) backend.DataResponse {
 	m := r.Manifest
 	v.manifest = m
+	v.used = &models.UsedSet{}
 	if err := checkConnectionFields(m, v); err != nil {
 		return userError(backend.StatusBadRequest, d.redact(err.Error()))
 	}

@@ -3,12 +3,8 @@ package plugin
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -100,7 +96,7 @@ func TestSQLRefusesASecretWithoutPlacement(t *testing.T) {
 	m := storedManifest(t, `{"schemaVersion":1,"kind":"sql","driver":"postgres","name":"demo",
 		"connection":{"fields":[{"key":"k","type":"secret"}]},"queries":[{"id":"q","sql":"SELECT ${config.k}"}]}`)
 	qt, _ := m.Query("q")
-	v := vars{settings: &models.PluginSettings{SecretConfig: map[string]string{"k": placedSecret}}, manifest: m}
+	v := vars{settings: settingsWith(nil, map[string]string{"k": placedSecret}), manifest: m, used: &models.UsedSet{}}
 	stmt, err := compileSQL(m.Driver, qt, v, 0)
 	if !errors.Is(err, errSecretPosition) || !strings.Contains(err.Error(), "the SQL statement") {
 		t.Fatalf("compileSQL() = %+v, %v; want the position refused", stmt, err)
@@ -187,45 +183,5 @@ func TestSecretOfAFieldThatIsNoLongerSecretIsNeverSent(t *testing.T) {
 				t.Errorf("upstream path = %q, want %q", got, tt.want)
 			}
 		})
-	}
-}
-
-// TestSecretConfigIsReadInOnePlace is the lint rule of AUTH-FR-11: only the
-// accessor that checks the position, and the redaction list, read the values.
-func TestSecretConfigIsReadInOnePlace(t *testing.T) {
-	allowed := map[string]bool{"secret": true, "secrets": true}
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]bool{}
-	for _, path := range files {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, decl := range file.Decls {
-			name := "a declaration outside a function"
-			if fn, ok := decl.(*ast.FuncDecl); ok {
-				name = fn.Name.Name
-			}
-			ast.Inspect(decl, func(n ast.Node) bool {
-				if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "SecretConfig" {
-					seen[name] = true
-				}
-				return true
-			})
-		}
-	}
-	for name := range seen {
-		if !allowed[name] {
-			t.Errorf("%s reads SecretConfig: use vars.secret, which checks where the value goes", name)
-		}
-	}
-	if len(seen) != len(allowed) {
-		t.Errorf("SecretConfig is read in %v, want %v: update this test", seen, allowed)
 	}
 }

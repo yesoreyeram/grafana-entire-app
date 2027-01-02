@@ -80,3 +80,36 @@ func (m *Manifest) validateAuth() error {
 	}
 	return nil
 }
+
+// validateAuthorizationHeader refuses a request that sets the Authorization
+// header in a manifest whose authentication can set it too: one of them would
+// silently replace the other (AUTH-BIND-12).
+func (m *Manifest) validateAuthorizationHeader() error {
+	authType := m.authorizationAuthType()
+	if authType == "" {
+		return nil
+	}
+	authorization := Position{Kind: PositionHeader, Name: "Authorization"}
+	for _, t := range m.templates() {
+		if t.pos.same(authorization) {
+			return fmt.Errorf("%s: auth type %s sets this header too: remove the header from the request, or the type from auth.types", t.where, quote(authType))
+		}
+	}
+	return nil
+}
+
+// authorizationAuthType is the first auth type the manifest offers that sets
+// the Authorization header; empty when none does.
+func (m *Manifest) authorizationAuthType() string {
+	for _, t := range m.Auth.Types {
+		switch t {
+		case AuthBasic, AuthBearer:
+			return t
+		case AuthAPIKey:
+			if !m.Auth.APIKeyInQuery() && strings.EqualFold(m.Auth.APIKeyName(), "Authorization") {
+				return t
+			}
+		}
+	}
+	return ""
+}

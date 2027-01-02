@@ -6,6 +6,10 @@ Initial release.
 
 ### Security
 
+- A manifest can't set the `Authorization` header in a request when its `auth.types` can set it too
+  (`basic`, `bearer`, or an API key header of that name): one silently replaced the other. Publishing
+  such a manifest is refused, and a published one fails with `authorization_conflict` on connections
+  where both apply (RFC 0009, AUTH-BIND-12).
 - Queries no longer return the upstream's response headers or body, for any user. Before, anyone who
   could query a connection could read them by setting `inspect` on a query. They will come only from the
   manifest **Test** tab, to users who can edit manifests, and stay hidden for everyone until it is

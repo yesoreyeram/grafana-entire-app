@@ -110,13 +110,17 @@ func FromSettings(driver string, s *models.PluginSettings) (*Endpoint, error) {
 	if err := checkUsername(s.Username); err != nil {
 		return nil, err
 	}
+	password, err := s.Password.Use(&models.UsedSet{}, models.PositionSQLLogin)
+	if err != nil {
+		return nil, err
+	}
 	return &Endpoint{
 		Driver:   driver,
 		Host:     s.Host,
 		Port:     port,
 		Database: s.Database,
 		Username: s.Username,
-		Password: s.Password,
+		Password: password,
 		TLS:      tlsConfig,
 	}, nil
 }

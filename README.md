@@ -257,6 +257,7 @@ editor shows exactly what publishing would report:
           "from": "${__from}", // ISO; also ${__to}, ${__from:ms}, ${__to:ms}
         },
         // Host, Cookie, Content-Length, hop-by-hop and X-Grafana-* headers are rejected.
+        // Authorization too, if auth.types has basic, bearer or an API key header of that name.
         "headers": { "X-Tenant": "${config.tenant}" },
         "body": "", // optional JSON body template; see Request bodies
       },

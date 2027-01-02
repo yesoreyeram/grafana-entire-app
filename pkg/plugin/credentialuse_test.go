@@ -12,6 +12,7 @@ import (
 
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/yesoreyeram/grafana-entire-app/pkg/manifest"
+	"github.com/yesoreyeram/grafana-entire-app/pkg/models"
 )
 
 // carriedSecret is the credential every connection of these tests holds.
@@ -42,7 +43,11 @@ func (c credentialCase) manifest(t *testing.T) *manifest.Manifest {
 	if request == "" {
 		request = `{"path":"/start"}`
 	}
-	return mustManifest(t, strings.NewReplacer("APIKEYIN", apiKeyIn, "REQUEST", request).Replace(credentialManifest))
+	raw := strings.NewReplacer("APIKEYIN", apiKeyIn, "REQUEST", request).Replace(credentialManifest)
+	if strings.Contains(request, "Authorization") {
+		raw = strings.Replace(raw, `"basic","bearer",`, "", 1) // they set that header too
+	}
+	return mustManifest(t, raw)
 }
 
 func credentialCases(t *testing.T) map[string]credentialCase {
@@ -177,9 +182,23 @@ func TestUnsetSecretFieldIsNotACredential(t *testing.T) {
 	}
 }
 
+// useToken reads a bearer token the way setAuth does.
+func useToken(t *testing.T, used *models.UsedSet, token string) {
+	t.Helper()
+	s := &models.PluginSettings{}
+	s.SetSecrets(map[string]string{"token": token})
+	if _, err := s.Token.Use(used, models.PositionAuthorization); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCarriesCredential(t *testing.T) {
 	recorded := func(carried bool) context.Context {
-		return withCredentialUse(context.Background(), &credentialUse{carried: carried})
+		creds := &requestCredentials{}
+		if carried {
+			useToken(t, &creds.used, carriedSecret)
+		}
+		return withRequestCredentials(context.Background(), creds)
 	}
 	tests := []struct {
 		name   string
@@ -191,7 +210,7 @@ func TestCarriesCredential(t *testing.T) {
 		{"nothing recorded as carried", recorded(false), "https://api.example.com", "", false},
 		{"a credential recorded", recorded(true), "https://api.example.com", "", true},
 		{"no record at all", context.Background(), "https://api.example.com", "", true},
-		{"a nil record", withCredentialUse(context.Background(), nil), "https://api.example.com", "", true},
+		{"a nil record", withRequestCredentials(context.Background(), nil), "https://api.example.com", "", true},
 		{"an unrecorded Authorization header", recorded(false), "https://api.example.com", "Bearer abc", true},
 		{"user info in the URL", recorded(false), "https://bob@api.example.com", "", true},
 	}

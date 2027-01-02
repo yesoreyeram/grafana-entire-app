@@ -19,7 +19,9 @@ import (
 
 // valid returns settings every driver accepts; tests change one field.
 func valid() *models.PluginSettings {
-	return &models.PluginSettings{Host: "db.internal", Database: "shop", Username: "reader", Password: "s3cret", TLSMode: TLSDisable}
+	s := &models.PluginSettings{Host: "db.internal", Database: "shop", Username: "reader", TLSMode: TLSDisable}
+	s.SetSecrets(map[string]string{"password": "s3cret"})
+	return s
 }
 
 func TestFromSettingsDefaults(t *testing.T) {
@@ -191,9 +193,11 @@ func TestTLSVerifyFull(t *testing.T) {
 			},
 		},
 		{
-			name:   "custom CA and client certificate",
-			change: func(s *models.PluginSettings) { s.TLSCACert, s.TLSClientCert, s.TLSClientKey = caPEM, certPEM, keyPEM },
-			mode:   TLSVerifyFull,
+			name: "custom CA and client certificate",
+			change: func(s *models.PluginSettings) {
+				s.SetSecrets(map[string]string{"tlsCACert": caPEM, "tlsClientCert": certPEM, "tlsClientKey": keyPEM})
+			},
+			mode: TLSVerifyFull,
 			check: func(t *testing.T, c *tls.Config) {
 				if c.RootCAs == nil || len(c.Certificates) != 1 {
 					t.Error("expected the custom CA and one client certificate")
@@ -202,9 +206,13 @@ func TestTLSVerifyFull(t *testing.T) {
 		},
 		{name: "CA not PEM", change: func(s *models.PluginSettings) { s.TLSCACert = "nope" }, mode: TLSVerifyFull, want: "CA certificate must be", wantErr: true},
 		{name: "cert without key", change: func(s *models.PluginSettings) { s.TLSClientCert = certPEM }, mode: TLSVerifyFull, want: "without a client key", wantErr: true},
-		{name: "key without cert", change: func(s *models.PluginSettings) { s.TLSClientKey = keyPEM }, mode: TLSVerifyFull, want: "without a client certificate", wantErr: true},
-		{name: "mismatched pair", change: func(s *models.PluginSettings) { s.TLSClientCert, s.TLSClientKey = certPEM, otherKey }, mode: TLSVerifyFull, want: "matching PEM-encoded pair", wantErr: true},
-		{name: "pair from other PKI", change: func(s *models.PluginSettings) { s.TLSClientCert, s.TLSClientKey = otherCert, otherKey }, mode: TLSVerifyFull},
+		{name: "key without cert", change: func(s *models.PluginSettings) { s.SetSecrets(map[string]string{"tlsClientKey": keyPEM}) }, mode: TLSVerifyFull, want: "without a client certificate", wantErr: true},
+		{name: "mismatched pair", change: func(s *models.PluginSettings) {
+			s.SetSecrets(map[string]string{"tlsClientCert": certPEM, "tlsClientKey": otherKey})
+		}, mode: TLSVerifyFull, want: "matching PEM-encoded pair", wantErr: true},
+		{name: "pair from other PKI", change: func(s *models.PluginSettings) {
+			s.SetSecrets(map[string]string{"tlsClientCert": otherCert, "tlsClientKey": otherKey})
+		}, mode: TLSVerifyFull},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
