@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "kind": "sql",
+  "driver": "postgres",
+  "name": "postgres-sample",
+  "description": "PostgreSQL sample: generated time series, tables and sessions. Runs on any database without sample data; use a read-only database user.",
+  "queries": [
+    {
+      "id": "series",
+      "label": "Generated time series",
+      "params": [
+        {
+          "key": "hosts",
+          "label": "Hosts",
+          "type": "multiselect",
+          "options": ["web-1", "web-2", "db-1"],
+          "default": ["web-1", "web-2", "db-1"]
+        }
+      ],
+      "sql": "SELECT $__timeGroup(g.t, $__interval) AS time, g.host, avg(g.v) AS value\nFROM (\n  SELECT ${__from}::timestamptz + s.n * ((${__to}::timestamptz - ${__from}::timestamptz) / 1000) AS t,\n         h.host,\n         50 + 40 * sin(s.n / 50.0 + h.phase) AS v\n  FROM generate_series(0, 999) AS s(n)\n  CROSS JOIN (VALUES ('web-1', 0), ('web-2', 1), ('db-1', 2)) AS h(host, phase)\n) AS g\nWHERE g.host IN (${hosts})\nGROUP BY time, g.host\nORDER BY time",
+      "format": "time_series"
+    },
+    {
+      "id": "tables",
+      "label": "Tables",
+      "params": [
+        {
+          "key": "pattern",
+          "label": "Name pattern",
+          "type": "string",
+          "default": "%",
+          "description": "SQL LIKE pattern: % matches any text, _ one character."
+        }
+      ],
+      "sql": "SELECT table_schema, table_name, table_type\nFROM information_schema.tables\nWHERE table_name LIKE ${pattern}\nORDER BY table_schema, table_name"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions by state",
+      "sql": "SELECT coalesce(state, 'background') AS state, count(*) AS sessions\nFROM pg_stat_activity\nGROUP BY 1\nORDER BY sessions DESC, state"
+    }
+  ]
+}

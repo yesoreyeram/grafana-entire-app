@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "kind": "sql",
+  "driver": "clickhouse",
+  "name": "clickhouse-sample",
+  "description": "ClickHouse sample: generated time series, tables and running queries. Runs on any server without sample data; use a read-only user.",
+  "queries": [
+    {
+      "id": "series",
+      "label": "Generated time series",
+      "params": [
+        {
+          "key": "hosts",
+          "label": "Hosts",
+          "type": "multiselect",
+          "options": ["web-1", "web-2", "db-1"],
+          "default": ["web-1", "web-2", "db-1"]
+        }
+      ],
+      "sql": "SELECT $__timeGroup(g.t, $__interval) AS time, g.host AS host, avg(g.v) AS value\nFROM (\n  SELECT fromUnixTimestamp64Milli(toInt64(${__from:ms}) + toInt64(s.number) * intDiv(toInt64(${__to:ms}) - toInt64(${__from:ms}), 1000), 'UTC') AS t,\n         h.host AS host,\n         50 + 40 * sin(s.number / 50 + h.phase) AS v\n  FROM (SELECT number FROM system.numbers LIMIT 1000) AS s\n  CROSS JOIN (SELECT 'web-1' AS host, 0 AS phase UNION ALL SELECT 'web-2', 1 UNION ALL SELECT 'db-1', 2) AS h\n) AS g\nWHERE g.host IN (${hosts})\nGROUP BY time, host\nORDER BY time",
+      "format": "time_series"
+    },
+    {
+      "id": "tables",
+      "label": "Tables",
+      "params": [
+        {
+          "key": "pattern",
+          "label": "Name pattern",
+          "type": "string",
+          "default": "%",
+          "description": "SQL LIKE pattern: % matches any text, _ one character."
+        }
+      ],
+      "sql": "SELECT database AS table_schema, name AS table_name, engine AS table_type\nFROM system.tables\nWHERE name LIKE ${pattern}\nORDER BY table_schema, table_name"
+    },
+    {
+      "id": "sessions",
+      "label": "Running queries by user",
+      "sql": "SELECT user AS state, count() AS sessions\nFROM system.processes\nGROUP BY user\nORDER BY sessions DESC, state"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "kind": "sql",
+  "driver": "mysql",
+  "name": "mysql-sample",
+  "description": "MySQL and MariaDB sample: generated time series, tables and sessions. Runs on any database without sample data; use a read-only database user.",
+  "queries": [
+    {
+      "id": "series",
+      "label": "Generated time series",
+      "params": [
+        {
+          "key": "hosts",
+          "label": "Hosts",
+          "type": "multiselect",
+          "options": ["web-1", "web-2", "db-1"],
+          "default": ["web-1", "web-2", "db-1"]
+        }
+      ],
+      "sql": "WITH RECURSIVE seq (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 999)\nSELECT $__timeGroup(g.t, $__interval) AS time, g.host, AVG(g.v) AS value\nFROM (\n  SELECT DATE_ADD(CAST(${__from} AS DATETIME(6)), INTERVAL (seq.n * (${__to:ms} - ${__from:ms}) DIV 1000) * 1000 MICROSECOND) AS t,\n         h.host,\n         50 + 40 * SIN(seq.n / 50.0 + h.phase) AS v\n  FROM seq\n  CROSS JOIN (SELECT 'web-1' AS host, 0 AS phase UNION ALL SELECT 'web-2', 1 UNION ALL SELECT 'db-1', 2) AS h\n) AS g\nWHERE g.host IN (${hosts})\nGROUP BY time, g.host\nORDER BY time",
+      "format": "time_series"
+    },
+    {
+      "id": "tables",
+      "label": "Tables",
+      "params": [
+        {
+          "key": "pattern",
+          "label": "Name pattern",
+          "type": "string",
+          "default": "%",
+          "description": "SQL LIKE pattern: % matches any text, _ one character."
+        }
+      ],
+      "sql": "SELECT table_schema AS table_schema, table_name AS table_name, table_type AS table_type\nFROM information_schema.tables\nWHERE table_name LIKE ${pattern}\nORDER BY table_schema, table_name"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions by command",
+      "sql": "SELECT command AS state, COUNT(*) AS sessions\nFROM information_schema.processlist\nGROUP BY command\nORDER BY sessions DESC, state"
+    }
+  ]
+}

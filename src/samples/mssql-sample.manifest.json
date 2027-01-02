@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "kind": "sql",
+  "driver": "mssql",
+  "name": "mssql-sample",
+  "description": "SQL Server and Azure SQL sample: generated time series, tables and sessions. Runs on any database without sample data; use a read-only database user (db_datareader).",
+  "queries": [
+    {
+      "id": "series",
+      "label": "Generated time series",
+      "params": [
+        {
+          "key": "hosts",
+          "label": "Hosts",
+          "type": "multiselect",
+          "options": ["web-1", "web-2", "db-1"],
+          "default": ["web-1", "web-2", "db-1"]
+        }
+      ],
+      "sql": "SELECT $__timeGroup(g.t, $__interval) AS time, g.host, AVG(g.v) AS value\nFROM (\n  SELECT DATEADD(millisecond, CAST(s.n * ((${__to:ms} - ${__from:ms}) / 1000) % 1000 AS int),\n           DATEADD(second, CAST(s.n * ((${__to:ms} - ${__from:ms}) / 1000) / 1000 AS int), CAST(${__from} AS datetime2))) AS t,\n         h.host,\n         50 + 40 * SIN(s.n / 50.0 + h.phase) AS v\n  FROM (SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) - 1 AS n\n        FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b) AS s\n  CROSS JOIN (VALUES ('web-1', 0), ('web-2', 1), ('db-1', 2)) AS h (host, phase)\n) AS g\nWHERE g.host IN (${hosts})\nGROUP BY $__timeGroup(g.t, $__interval), g.host\nORDER BY time",
+      "format": "time_series"
+    },
+    {
+      "id": "tables",
+      "label": "Tables",
+      "params": [
+        {
+          "key": "pattern",
+          "label": "Name pattern",
+          "type": "string",
+          "default": "%",
+          "description": "SQL LIKE pattern: % matches any text, _ one character."
+        }
+      ],
+      "sql": "SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, TABLE_TYPE AS table_type\nFROM INFORMATION_SCHEMA.TABLES\nWHERE TABLE_NAME LIKE ${pattern}\nORDER BY table_schema, table_name"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions by status",
+      "sql": "SELECT status AS state, COUNT(*) AS sessions\nFROM sys.dm_exec_sessions\nGROUP BY status\nORDER BY sessions DESC, state"
+    }
+  ]
+}

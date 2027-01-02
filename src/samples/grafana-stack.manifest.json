@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "kind": "http",
+  "name": "grafana-stack",
+  "description": "Dashboards and data sources of a Grafana Cloud stack. The URL is built from the stack slug.",
+  "url": {
+    "type": "template",
+    "value": "https://${config.stack}.grafana.net",
+    "description": "Built from the stack slug"
+  },
+  "auth": {
+    "types": ["bearer"]
+  },
+  "connection": {
+    "fields": [
+      {
+        "key": "stack",
+        "label": "Stack slug",
+        "type": "string",
+        "placeholder": "mystack",
+        "description": "The part before .grafana.net",
+        "required": true
+      }
+    ]
+  },
+  "health": {
+    "path": "/api/health"
+  },
+  "queries": [
+    {
+      "id": "dashboards",
+      "label": "Dashboards",
+      "params": [
+        {
+          "key": "q",
+          "label": "Search",
+          "type": "string",
+          "placeholder": "any"
+        }
+      ],
+      "request": {
+        "path": "/api/search",
+        "query": {
+          "type": "dash-db",
+          "query": "${q}"
+        }
+      },
+      "frame": {
+        "fields": [
+          {
+            "name": "title",
+            "path": "$.title"
+          },
+          {
+            "name": "folder",
+            "path": "$.folderTitle"
+          },
+          {
+            "name": "uid",
+            "path": "$.uid"
+          },
+          {
+            "name": "url",
+            "path": "$.url"
+          }
+        ]
+      }
+    },
+    {
+      "id": "datasources",
+      "label": "Data sources",
+      "request": {
+        "path": "/api/datasources"
+      },
+      "frame": {
+        "fields": [
+          {
+            "name": "name",
+            "path": "$.name"
+          },
+          {
+            "name": "type",
+            "path": "$.type"
+          },
+          {
+            "name": "uid",
+            "path": "$.uid"
+          }
+        ]
+      }
+    }
+  ]
+}
